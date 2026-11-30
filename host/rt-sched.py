@@ -32,6 +32,9 @@ GH_READ_TIMEOUT = 60   # s per gh read call (#652)
 GH_JITTER = 2.0        # s, upper bound of the pause before the one retry of a failed read
 BRIDGE = os.path.join(HERE, "outbox-bridge.mjs")
 TIMER_CLI = os.path.join(HERE, "bin", "rt-timers.mjs")
+INBOX_CLI = os.path.join(HERE, "bin", "rt-inbox.mjs")
+CADENCE_LINE = re.compile(r"^cadence:\s*(\d+)\s*([mhd])\s*$", re.I | re.M)   # card syntax, e.g. `cadence: 2h`
+CADENCE_UNIT_MS = {"m": 60000, "h": 3600000, "d": 86400000}
 
 TERMINAL = {"done", "stop", "error", "out-of-scope"}
 BACKOFF_MIN = (15, 60, 240)   # minutes before the 1st / 2nd / 3rd retry of a crashed worker; the 4th crash blocks (#647)
@@ -639,29 +642,69 @@ class Sched:
             return self.log("ERROR timers %s" % e)
         if r.returncode != 0:
             return self.log("ERROR timers exit %d: %s" % (r.returncode, r.stderr.strip().split("\n")[-1]))
-        n = int(r.stdout)
+        n, dropped = int(r.stdout), int(r.stderr.split()[-1])
         if n:
             self.log("timers fired %d event(s) into the inbox" % n)
+        if dropped:
+            self.log("timers dropped %d duplicate firing(s) (source_event_id already in the inbox)" % dropped)
+
+    def cadence_timers(self, issues):
+        """Card syntax: a `cadence: <N>m|h|d` line in an issue body makes that card recurring (no line: one-shot). The
+        timer `cadence:<n>` first fires one cadence from now and then each cadence; the CLI keeps an existing one."""
+        if self.dry:
+            return
+        for i in issues:
+            m = CADENCE_LINE.search(i.get("body") or "")
+            if not m:
+                continue
+            ms = int(m.group(1)) * CADENCE_UNIT_MS[m.group(2).lower()]
+            at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + ms / 1000))
+            try:
+                r = subprocess.run(["node", TIMER_CLI, "recurring", RT_HOME, str(i["number"]), at, str(ms)], capture_output=True, text=True, timeout=60)
+            except (OSError, subprocess.SubprocessError) as e:
+                return self.log("ERROR cadence #%d %s" % (i["number"], e))
+            if r.returncode != 0:
+                self.log("ERROR cadence #%d exit %d: %s" % (i["number"], r.returncode, r.stderr.strip().split("\n")[-1]))
 
     def resume_waits(self, status):
-        """Timer-wait release (state `waiting`, written by rt-work.sh): an unacked inbox event routed to the issue (its due
-        timer, or an awaited event such as CI) makes it queued, so the claim step resumes it. Acked here, so each wakes once."""
+        """Inbox drain (after fire_timers): pending events of the drained kinds are matched to the issues in status by
+        bin/rt-inbox.mjs (matchEvents). An event routed to a `waiting` issue (its due timer, or an awaited event such as CI)
+        queues it for the claim step, and is acked, so each wakes once. A cadence tick is acked (consumed) in any state and never
+        releases a wait. Any other event for a non-waiting issue stays pending. An unmatched event
+        is listed in state/inbox-unmatched.tsv (rewritten each cycle) for the Chief."""
         state = os.path.join(RT_HOME, ".roundtable", "state")
-        acked = set(read_lines(os.path.join(state, "acked.jsonl")))
+        try:
+            r = subprocess.run(["node", INBOX_CLI, RT_HOME] + [str(n) for n in sorted(status)], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as e:
+            return self.log("ERROR inbox %s" % e)
+        if r.returncode != 0:
+            return self.log("ERROR inbox exit %d: %s" % (r.returncode, r.stderr.strip().split("\n")[-1]))
+        drained = json.loads(r.stdout)
         routed = {}
-        for line in read_lines(os.path.join(state, "event-inbox.jsonl")):
-            e = json.loads(line)
-            if "type" not in e and e["issue"] is not None and e["source_event_id"] not in acked:
-                routed.setdefault(e["issue"], []).append(e["source_event_id"])
+        for e in drained["routed"]:
+            routed.setdefault(e["line"], []).append(e["source_event_id"])
+        unmatched = drained["unmatched"]
+        if not self.dry:
+            with open(os.path.join(state, "inbox-unmatched.tsv"), "w", encoding="utf-8") as f:
+                f.write("".join("%s\t%s\t%s\n" % (e["source_event_id"], e["kind"], e["issue"]) for e in unmatched))
+        if unmatched:
+            self.log("%s%d unmatched inbox event(s) listed in state/inbox-unmatched.tsv" % ("DRY " if self.dry else "", len(unmatched)))
+        acks = []
         for n, ids in routed.items():
-            if (status.get(n) or {}).get("state") != "waiting":
-                continue
-            self.log("%s#%d: wait released by inbox event %s; queued to resume" % ("DRY " if self.dry else "", n, ids[0]))
-            self.set_status(n, "queued", status[n]["wake"], "resumed by inbox event %s" % ids[0])
-            status[n]["state"] = "queued"
-            if not self.dry:
-                with open(os.path.join(state, "acked.jsonl"), "a", encoding="utf-8") as f:
-                    f.write("".join(i + "\n" for i in ids))
+            ticks = [i for i in ids if i.startswith("timer:cadence:")]   # a heartbeat: consumed in any state, never releases a wait
+            events = [i for i in ids if i not in ticks]
+            waiting = (status.get(n) or {}).get("state") == "waiting"
+            if ticks:
+                self.log("%s#%d: %d cadence tick(s) consumed%s" % ("DRY " if self.dry else "", n, len(ticks), "" if waiting else " (issue not waiting)"))
+                acks += ticks
+            if events and waiting:
+                self.log("%s#%d: wait released by inbox event %s; queued to resume" % ("DRY " if self.dry else "", n, events[0]))
+                self.set_status(n, "queued", status[n]["wake"], "resumed by inbox event %s" % events[0])
+                status[n]["state"] = "queued"
+                acks += events
+        if acks and not self.dry:
+            with open(os.path.join(state, "acked.jsonl"), "a", encoding="utf-8") as f:
+                f.write("".join(i + "\n" for i in acks))
 
     def cycle(self):
         self.cycle_no += 1
@@ -833,6 +876,7 @@ class Sched:
                 self.add_label(n, "rt:blocked")
 
         # 3. intake
+        self.cadence_timers(issues)
         self.resume_waits(status)
         cands, skips = [], []
         for i in issues:
