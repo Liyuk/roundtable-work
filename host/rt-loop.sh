@@ -24,8 +24,9 @@ git -C "$REPO" fetch -q origin
 for n in $(grep -E '^[0-9]+' "$RT_HOME/queue.txt"); do
   stopped && { log "STOP file present, exiting"; break; }
   if grep -qE "^$n	(done|ask|stop|error)	" "$STATUS" 2>/dev/null; then log "#$n already finished, skip"; continue; fi
-  br="rt/$n-pi"; wt="$RT_HOME/wt/$n"
+  br="rt/$n-pi"; wt="$(dirname "$RT_HOME")/rt-wt/$n"
   if [ ! -d "$wt" ]; then
+    mkdir -p "$(dirname "$wt")"
     if git -C "$REPO" rev-parse -q --verify "refs/remotes/origin/$br" >/dev/null; then
       git -C "$REPO" worktree add -q "$wt" -B "$br" "origin/$br"
     else
@@ -43,7 +44,7 @@ for n in $(grep -E '^[0-9]+' "$RT_HOME/queue.txt"); do
     clog="$RT_HOME/logs/chief/$n-wake$wake-$(date +%Y%m%d-%H%M%S).log"
     prompt=$(sed -e "s|__N__|$n|g" -e "s|__WAKE__|$wake|g" -e "s|__MAXWAKE__|$MAXWAKE|g" -e "s|__TS__|$(date '+%F %T %Z')|g" -e "s|__BRANCH__|$br|g" -e "s|__WT__|$wt|g" -e "s|__MODEL__|$RT_MODEL|g" "$RT_HOME/chief-prompt.md")
     log "#$n wake $wake start log=$clog"
-    (cd "$wt" && timeout --kill-after=60 "$CHIEF_TMO" pi -p --model "$RT_MODEL" --session-dir "$RT_HOME/sessions/$n" $( [ "$wake" -gt 1 ] && echo --continue ) "$prompt" </dev/null >"$clog" 2>&1)
+    (cd "$wt" && timeout --kill-after=60 "$CHIEF_TMO" "$RT_HOME/bin/rt-sandbox" rw "$wt" pi -p --model "$RT_MODEL" --session-dir "$RT_HOME/sessions/$n" $( [ "$wake" -gt 1 ] && echo --continue ) "$prompt" </dev/null >"$clog" 2>&1)
     rc=$?
     dec=$(head -1 "$wt/.roundtable/state/DECISION" 2>/dev/null | tr -dc 'a-z')
     why=$(sed -n 2p "$wt/.roundtable/state/DECISION" 2>/dev/null | cut -c1-200)

@@ -2,10 +2,12 @@
 # rt-agent <role> <workdir> <outfile> [--session-dir DIR] [--system FILE]...    (prompt on stdin)
 # The ONLY place that starts a model process for the loop. The harness is chosen by RT_HARNESS in config.env
 # (codex | pi; default pi) and the model per role is resolved here, so callers never name a harness or model.
-#   roles  chief                          : orchestrates, commits, pushes, opens PRs (multi-wake session, no sandbox)
-#          developer|fixer|researcher     : edits the worktree (no sandbox, like pi)
+# Every model process runs under bin/rt-sandbox (bwrap mount namespace; a missing bwrap refuses the role). rw roles get the
+# RT_HOME write paths, ro roles only their worktree and the harness dir.
+#   roles  chief                          : orchestrates, commits, pushes, opens PRs (multi-wake session, rw)
+#          developer|fixer|researcher     : edits the worktree (rw)
 #          reviewer                       : Gate 1 independent review (own session; codex: no sandbox so tests run, verdict void if the tree changes; pi: no edit/write tools)
-#          verifier|security              : read-only judgments (codex: read-only sandbox; pi: no edit/write tools)
+#          verifier|security              : read-only judgments (codex: read-only sandbox; pi: no edit/write tools; ro rt-sandbox)
 #          legacy names (decider, threat, ...) map to the standing roles through bin/rt-policy.mjs (runtime/lib/routing.mjs)
 #          opus-fix                       : the escalation fix round after the regular fix rounds fail: runs as fixer
 #                                           (same permissions) but on the decider tier (model below)
@@ -111,6 +113,8 @@ if [ "${RT_ROLE_MEMORY:-0}" = 1 ]; then   # #605: same memory section rtd append
   prompt2=$(printf '%s' "$prompt" | "$RT_HOME/bin/rt-role-memory.mjs" "$role") && prompt=$prompt2 || echo "[rt-agent] role memory preload failed; launching without it" >&2
 fi
 cd "$wd" || { : >"$out"; exit 2; }
+case "$role" in chief|developer|fixer|researcher|opus-fix) sbm=rw;; *) sbm=ro;; esac
+jail(){ "$RT_HOME/bin/rt-sandbox" "$sbm" "$wd" "$@"; }
 # Inject the routing facts for this start (new starts only; a call already running keeps its prompt).
 rf="$out.routing.md"; routing_facts "$mtier" >"$rf" 2>/dev/null && [ -s "$rf" ] && sys+=("$rf")
 
@@ -128,12 +132,12 @@ if [ "$H" = pi ]; then
   if [ "${model%%/*}" = deepseek ] && [ -f "$nf" ] && [ $(( $(date +%s) - $(stat -c %Y "$nf") )) -lt "${RT_NOFUNDS_TTL:-21600}" ]; then
     a=("${a[@]/#$model/$fb}"); model="$fb"
   fi
-  pi "${a[@]}" "$prompt" </dev/null >"$out" 2>&1
+  jail pi "${a[@]}" "$prompt" </dev/null >"$out" 2>&1
   rc=$?
   if [ "$rc" -ne 0 ] && [ "${model%%/*}" = deepseek ] && tail -n 40 "$out" | grep -qiE 'insufficient[ _]balance|\b402\b|payment required|余额不足'; then
     date '+%F %T %Z' >"$nf"; echo "[rt-agent] deepseek out of balance -> $fb" >&2
     a=("${a[@]/#$model/$fb}"); model="$fb"
-    pi "${a[@]}" "$prompt" </dev/null >"$out" 2>&1
+    jail pi "${a[@]}" "$prompt" </dev/null >"$out" 2>&1
     rc=$?
   fi
   if [ "$rc" -ne 0 ]; then   # a usage limit / 429 is a wait, never a verdict: flag it and exit 75 (EX_TEMPFAIL)
@@ -147,7 +151,7 @@ fi
 CODEX="${RT_CODEX:-codex}"
 case "$role" in
   verifier|security) sb=read-only;;
-  # Same reach as the unsandboxed pi agent. The workspace-write sandbox broke real work on this host: child processes
+  # Same reach as the pi agent (both run inside rt-sandbox). The workspace-write sandbox broke real work on this host: child processes
   # (spawnSync EPERM), loopback listeners and namespaces are denied and gh has no network, so npm test fails and
   # reviewers answer block. The reviewer stays independent (own session) and rt-delegate discards its verdict if it
   # changes the worktree.
@@ -166,17 +170,17 @@ if [ "$role" = chief ] && [ -n "$sdir" ]; then
   mkdir -p "$sdir"; tidf="$sdir/codex-thread-id"; j="$out.jsonl"; rc=1; started=0
   tid=$(cat "$tidf" 2>/dev/null | tr -dc '0-9a-zA-Z-')
   if [ -n "$tid" ]; then
-    printf '%s' "$prompt" | "$CODEX" exec resume "$tid" "${common[@]}" --json - >"$j" 2>"$err"; rc=$?
+    printf '%s' "$prompt" | jail "$CODEX" exec resume "$tid" "${common[@]}" --json - >"$j" 2>"$err"; rc=$?
     grep -q '"type":"turn.started"' "$j" 2>/dev/null && started=1
     [ "$started" = 1 ] || echo "[rt-agent] resume of $tid did not start a turn (rc=$rc); starting a fresh session" >>"$err"
   fi
   if [ "$started" = 0 ]; then
-    printf '%s' "$prompt" | "$CODEX" exec "${common[@]}" -C "$wd" --color never --json - >"$j" 2>>"$err"; rc=$?
+    printf '%s' "$prompt" | jail "$CODEX" exec "${common[@]}" -C "$wd" --color never --json - >"$j" 2>>"$err"; rc=$?
     nt=$(jq -r 'select(.type=="thread.started")|.thread_id' "$j" 2>/dev/null | head -1 | tr -dc '0-9a-zA-Z-')
     [ -n "$nt" ] && printf '%s\n' "$nt" >"$tidf"
   fi
 else
-  printf '%s' "$prompt" | "$CODEX" exec "${common[@]}" -C "$wd" --color never --ephemeral - >/dev/null 2>"$err"; rc=$?
+  printf '%s' "$prompt" | jail "$CODEX" exec "${common[@]}" -C "$wd" --color never --ephemeral - >/dev/null 2>"$err"; rc=$?
 fi
 # Answer text = last message. Strip pure markdown fence lines and bold/backtick wrapping around a whole
 # machine line (e.g. **DECIDE: resolve**) so the strict line parsers see the same text pi produced. Nothing else is rewritten.

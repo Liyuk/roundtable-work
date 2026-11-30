@@ -40,7 +40,7 @@ function launch(sb, prompt = PROMPT) {
   mkdirSync(wd, { recursive: true });
   const r = spawnSync(join(sb.rtHome, 'bin', 'rt-agent'), ['developer', wd, join(sb.root, 'out.txt')], {
     input: prompt,
-    env: { ...process.env, RT_HOME: sb.rtHome, PATH: `${sb.fakeBin}:${process.env.PATH}`, FAKE_PI_PROMPT: sb.promptFile },
+    env: { ...process.env, RT_AGENT_SANDBOX: '0', RT_HOME: sb.rtHome, PATH: `${sb.fakeBin}:${process.env.PATH}`, FAKE_PI_PROMPT: sb.promptFile },
     encoding: 'utf8',
   });
   return { status: r.status, prompt: existsSync(sb.promptFile) ? readFileSync(sb.promptFile, 'utf8') : null };
