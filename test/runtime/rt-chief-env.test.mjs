@@ -28,6 +28,13 @@ async function fakeChild(dir, body) {
   return bin;
 }
 
+// The chief launches only as a dispatch row: this table names pi for chief; RT_AGENT_BIN stands in for its executable.
+async function chiefDispatch(dir) {
+  const harnessConfig = join(dir, 'harness.config.json');
+  await writeFile(harnessConfig, JSON.stringify({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles: { chief: { mode: 'dispatch', harness: 'pi', model: 'example/chief-model' } }, implementerRole: 'developer' }));
+  return harnessConfig;
+}
+
 function roleFile(dir) {
   return writeFile(join(dir, 'role.md'), '# Chief role\nYou are the front Chief.').then(() => join(dir, 'role.md'));
 }
@@ -41,7 +48,7 @@ test('start: the real launch path gives the child no GH_ or GITHUB_ keys', async
   const log = join(dir, 'keys.json');
   const bin = await fakeChild(dir, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(log)}, JSON.stringify(Object.keys(process.env)));\n`);
   const env = { PATH: process.env.PATH, RT_AGENT_BIN: bin, RT_GH_REPO: REPO, GH_TOKEN: 'secret', GITHUB_TOKEN: 'secret' };
-  const code = await main(['start', '--workspace', ws, '--role-prompt', await roleFile(dir)], { env, stdout: quiet(), stderr: quiet(), execute: async () => '' });
+  const code = await main(['start', '--workspace', ws, '--role-prompt', await roleFile(dir)], { env, harnessConfig: await chiefDispatch(dir), stdout: quiet(), stderr: quiet(), execute: async () => '' });
   assert.equal(code, 0);
   const keys = JSON.parse(await readFile(log, 'utf8'));
   assert.deepEqual(GH_KEYS(keys), []);
@@ -61,7 +68,7 @@ writeFileSync(${JSON.stringify(log)}, JSON.stringify({ keys: Object.keys(process
   const calls = [];
   const execute = async (call) => { calls.push(call); return 'ok'; };
   const env = { PATH: process.env.PATH, RT_AGENT_BIN: bin, RT_GH_REPO: REPO, GH_TOKEN: 'secret' };
-  const code = await main(['start', '--workspace', ws, '--role-prompt', await roleFile(dir)], { env, stdout: quiet(), stderr: quiet(), execute });
+  const code = await main(['start', '--workspace', ws, '--role-prompt', await roleFile(dir)], { env, harnessConfig: await chiefDispatch(dir), stdout: quiet(), stderr: quiet(), execute });
   assert.equal(code, 0);
   const { keys, response } = JSON.parse(await readFile(log, 'utf8'));
   assert.equal(keys.includes('GH_TOKEN'), false);

@@ -34,13 +34,21 @@ async function fakePi(dir) {
 
 const sinks = () => ({ stdout: { write: () => true }, stderr: { write: () => true } });
 
+// The repo default is native (no launch), so these runs name a settings table with developer dispatched to pi on the routed model.
+async function dispatchTable(dir) {
+  const { roles } = JSON.parse(await readFile(ROUTING, 'utf8')).windows[0];
+  const file = join(dir, 'harness.config.json');
+  await writeFile(file, JSON.stringify({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles: { developer: { mode: 'dispatch', harness: 'pi', model: roles.developer.model } }, implementerRole: 'developer' }));
+  return file;
+}
+
 test('rt-fix: a production run with RT_ISSUE writes one usage row to the workspace state root', async () => {
   const dir = await tempDir();
   const workspace = join(dir, 'ws');
   await mkdir(join(workspace, '.roundtable'), { recursive: true });
   const bin = await fakePi(dir);
   const env = { PATH: `${bin}:${process.env.PATH}`, RT_ISSUE: '336' };
-  assert.equal(await fixMain(['--workspace', workspace, '--task', TASK, '--routing', ROUTING], { env, ...sinks() }), 0);
+  assert.equal(await fixMain(['--workspace', workspace, '--task', TASK, '--routing', ROUTING, '--config', await dispatchTable(dir)], { env, ...sinks() }), 0);
 
   const { rows } = await loadUsageLedger(join(workspace, '.roundtable'), '336');
   const fixture = JSON.parse(await readFile(ROUTING, 'utf8'));
@@ -58,7 +66,7 @@ test('rt-fix: without RT_ISSUE no usage row is recorded and nothing is written u
   await mkdir(join(workspace, '.roundtable'), { recursive: true });
   const bin = await fakePi(dir);
   const env = { PATH: `${bin}:${process.env.PATH}` };
-  assert.equal(await fixMain(['--workspace', workspace, '--task', TASK, '--routing', ROUTING], { env, ...sinks() }), 0);
+  assert.equal(await fixMain(['--workspace', workspace, '--task', TASK, '--routing', ROUTING, '--config', await dispatchTable(dir)], { env, ...sinks() }), 0);
   await assert.rejects(access(join(workspace, '.roundtable', 'state')), { code: 'ENOENT' });
   await rm(dir, { recursive: true, force: true });
 });

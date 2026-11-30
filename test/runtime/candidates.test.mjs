@@ -25,7 +25,9 @@ const routing = validateRouting({
     roles: { ...Object.fromEntries(ROLES.map((role) => [role, { harness: 'pi', model: PI_MODEL, tier: 'strong' }])), reviewer: { harness: 'host-agent', model: HOST_MODEL, tier: 'strong' } },
   }],
 });
-const config = { roles: { ...Object.fromEntries(ROLES.map((role) => [role, 'pi'])), reviewer: 'host-agent' }, implementerRole: 'developer', deny: [] };
+// Dispatch rows for every role but reviewer, which is native (runs in the main session, the host agent).
+const dispatchRow = { mode: 'dispatch', harness: 'pi', model: PI_MODEL };
+const config = { version: 1, defaultMode: 'native', mainSession: 'host-agent', roles: Object.fromEntries(ROLES.filter((role) => role !== 'reviewer').map((role) => [role, dispatchRow])), implementerRole: 'developer', deny: [] };
 
 const withTmp = (fn) => async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rt307-'));
@@ -101,5 +103,6 @@ test('doctor --json prints the effective per-role candidate list', withTmp((dir)
   mkdirSync(target);
   execFileSync(process.execPath, [installer, '--target', target, '--routing', routingFile, '--harness', 'claude']);
   const report = JSON.parse(execFileSync(process.execPath, [doctor, '--target', target, '--routing', routingFile, '--json'], { encoding: 'utf8' }));
-  assert.deepEqual(report.installation.candidates.developer, ['pi/example/pi-model', 'host-agent/example/host-model']);
+  // The repo default is native: developer runs in the main session on its routed model, then the host model.
+  assert.deepEqual(report.installation.candidates.developer, ['host-agent/example/pi-model', 'host-agent/example/host-model']);
 }));
