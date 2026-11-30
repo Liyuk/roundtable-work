@@ -35,3 +35,24 @@ test('gate2Triggers adds security only for trigger paths', () => {
   assert.deepEqual(gate2Triggers({ changedFiles: ['runtime/lib/auth-check.mjs'], gate1 }), ['security']);
   assert.deepEqual(gate2Triggers({ changedFiles: ['docs/17-model-routing.md'], gate1 }), []);
 });
+
+test('category words match longer words in the path (auth, secrets, webhook, deploy, ...)', () => {
+  for (const file of ['src/authentication.ts', 'lib/authorize.mjs', 'src/webhooks/handler.mjs', 'src/passwords.js',
+    'src/keystore.ts', 'config/secrets.yaml', 'deploy/docker-compose.yml', 'src/proxy/index.ts', 'src/http/client.ts',
+    'lib/credentials.mjs']) {
+    assert.equal(securityTriggers([file]), true, file);
+  }
+});
+
+test('trigger words match as substrings anywhere in the path', () => {
+  for (const file of ['src/mytoken.ts', 'src/xauthy.mjs', 'src/authentication.ts', 'lib/networking/relay.mjs',
+    'docs/tokenizer.md', 'src/OAuthClient.ts', 'config/keys.yaml', 'config/.env.example']) {
+    assert.equal(securityTriggers([file]), true, file);
+  }
+});
+
+test('unrelated paths do not trigger', () => {
+  for (const file of ['docs/keyboard.md', 'docs/architecture.md', 'lib/format.mjs', 'README.md']) {
+    assert.equal(securityTriggers([file]), false, file);
+  }
+});
