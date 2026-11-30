@@ -220,3 +220,22 @@ test('F1d: rt-decide without wt/<n> uses a scratch dir outside RT_HOME as the de
   assert.equal(wd, realpathSync(join(f.root, 'rt-wt', 'decide-7')), 'workdir is the scratch dir next to RT_HOME');
   assert.ok(!wd.startsWith(realpathSync(f.rt)), 'workdir is outside RT_HOME');
 });
+
+// F1d with a plain directory at RT_HOME/wt/<n> (not a link): still must not be the decider workdir.
+test('F1d: rt-decide with a plain directory at RT_HOME/wt/<n> uses a workdir outside RT_HOME', (t) => {
+  const f = fakeLoop(t, 'pi');
+  const seen = join(f.root, 'decider-wd.txt');
+  mkdirSync(join(f.rt, 'wt', '7'), { recursive: true });
+  symlinkSync(join(BIN, 'rt-decide'), join(f.rt, 'bin', 'rt-decide'));
+  symlinkSync(join(BIN, 'rt-stage-run'), join(f.rt, 'bin', 'rt-stage-run'));
+  rmSync(join(f.rt, 'bin', 'rt-agent'));
+  exe(join(f.rt, 'bin', 'rt-agent'), `#!/bin/sh\necho "$2" >"${seen}"\necho "DECIDE: resolve" >"$3"\n`);
+  exe(join(f.fb, 'gh'), '#!/bin/sh\nexit 0\n');
+  const qf = join(f.root, 'q.md');
+  writeFileSync(qf, 'question\n');
+  const env = { ...process.env, RT_HOME: f.rt, RT_GH_REAL: join(f.fb, 'gh'), RT_DECIDE_RETRIES: '1' };
+  const r = spawnSync(join(f.rt, 'bin', 'rt-decide'), ['7', qf], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const wd = readFileSync(seen, 'utf8').trim();
+  assert.ok(!wd.startsWith(realpathSync(f.rt)), `workdir ${wd} is outside RT_HOME`);
+});

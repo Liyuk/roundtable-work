@@ -30,3 +30,10 @@ test('F3: rt-revert WT path is outside RT_HOME and its parent is created before 
   assert.ok(!r.stdout.startsWith(rt + '/'), 'worktree path is not under RT_HOME');
   assert.match(src, /mkdir -p "\$\(dirname "\$WT"\)"/);
 });
+
+test('F4: rt-loop.sh creates its worktree outside RT_HOME, with the parent created before git worktree add', () => {
+  const src = readFileSync(join(hostDir, 'rt-loop.sh'), 'utf8');
+  assert.match(src, /^\s*br="rt\/\$n-pi"; wt="\$\(dirname "\$RT_HOME"\)\/rt-wt\/\$n"$/m);
+  assert.doesNotMatch(src, /wt="\$RT_HOME\/wt/);
+  assert.match(src, /mkdir -p "\$\(dirname "\$wt"\)"\n\s*if git -C/);
+});

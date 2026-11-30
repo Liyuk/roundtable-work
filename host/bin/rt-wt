@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # rt-wt <n> [base-branch]   Ensure the worker worktree $(dirname RT_HOME)/rt-wt/<n> (branch rt/<n>-pi). Never deletes anything.
 #   - outside RT_HOME, so no role cwd is under RT_HOME. $RT_HOME/wt/<n> is a symlink to it (callers that use that path keep working)
-#   - a legacy worktree at $RT_HOME/wt/<n> is moved out with git worktree move (a plain directory there is reused in place)
+#   - a legacy worktree at $RT_HOME/wt/<n> is moved out with git worktree move; a plain directory there that cannot be moved is an error
 #   - existing worktree: reused as is
 #   - local branch exists: attached; origin branch exists: created from it; otherwise from origin/<base|main>
 # Prints the worktree path. Exit 1 on failure (message on stderr).
@@ -11,8 +11,8 @@ RT_HOME="${RT_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 REPO_DIR="${RT_REPO_DIR:-$(dirname "$RT_HOME")/roundtable-work}"
 BRANCH="rt/$n-pi"; WT="$(dirname "$RT_HOME")/rt-wt/$n"; LINK="$RT_HOME/wt/$n"
 mkdir -p "$RT_HOME/wt" "$(dirname "$WT")"
-if [ -d "$LINK" ] && [ ! -L "$LINK" ]; then   # legacy directory inside RT_HOME: moved out; if not a registered worktree, reused in place
-  git -C "$REPO_DIR" worktree move "$LINK" "$WT" 2>/dev/null || WT="$LINK"
+if [ -d "$LINK" ] && [ ! -L "$LINK" ]; then   # legacy directory inside RT_HOME: moved out, never reused in place
+  git -C "$REPO_DIR" worktree move "$LINK" "$WT" 2>/dev/null || { echo "cannot move $LINK to $WT; move it out of RT_HOME by hand" >&2; exit 1; }
 fi
 if [ ! -d "$WT" ]; then
   git -C "$REPO_DIR" rev-parse -q --verify "refs/remotes/origin/$base" >/dev/null || { echo "base branch origin/$base not found" >&2; exit 1; }
@@ -26,6 +26,6 @@ if [ ! -d "$WT" ]; then
   (cd "$WT" && node scripts/install.mjs --target . --harness codex >/dev/null && mkdir -p .roundtable/state .roundtable/tickets .roundtable/scratch) \
     || { echo "install failed" >&2; exit 1; }
 fi
-[ "$WT" = "$LINK" ] || ln -sfn "$WT" "$LINK"
+ln -sfn "$WT" "$LINK"
 mkdir -p "$WT/.roundtable/state" "$WT/.roundtable/tickets" "$WT/.roundtable/scratch"
 echo "$WT"

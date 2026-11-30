@@ -12,7 +12,7 @@ set -a; . "$RT_HOME/config.env"; set +a
 export PATH="$RT_HOME/bin:$PATH"          # guarded gh for the model
 GH="${RT_GH_REAL:-/usr/bin/gh}"
 TMO="${RT_DECIDE_TIMEOUT:-900}"
-wt="$RT_HOME/wt/$n"; [ -d "$wt" ] || { wt="$(dirname "$RT_HOME")/rt-wt/decide-$n"; mkdir -p "$wt"; }
+wt="$(dirname "$RT_HOME")/rt-wt/$n"; [ -d "$wt" ] || { wt="$(dirname "$RT_HOME")/rt-wt/decide-$n"; mkdir -p "$wt"; }
 mkdir -p "$RT_HOME/logs/decide"
 log="$RT_HOME/logs/decide/$n-$(date +%Y%m%d-%H%M%S).log"
 issue=$("$GH" issue view "$n" -R "${RT_REPO:-Liyuk/roundtable-work}" --json title,body --jq '"TITLE: " + .title + "\n\n" + .body' 2>/dev/null | head -c 6000)

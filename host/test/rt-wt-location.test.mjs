@@ -56,3 +56,13 @@ test('A4: a legacy worktree at RT_HOME/wt/<n> is moved out to rt-wt/<n>, with a 
   assert.ok(lstatSync(join(s.rt, 'wt', '6')).isSymbolicLink(), 'RT_HOME/wt/6 is a link to the worktree');
   assert.equal(realpathSync(join(s.rt, 'wt', '6')), p);
 });
+
+test('F4: a plain directory at RT_HOME/wt/<n> that cannot be moved fails loudly, it is not reused as the role cwd', (t) => {
+  const s = setup(t);
+  mkdirSync(join(s.rt, 'wt', '7'), { recursive: true });
+  const r = spawnSync(RT_WT, ['7'], { env: s.env, encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /cannot move .* by hand/);
+  assert.equal(r.stdout, '');
+  assert.ok(!existsSync(join(s.root, 'rt-wt', '7')), 'no worktree was created');
+});

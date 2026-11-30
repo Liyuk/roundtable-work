@@ -24,8 +24,9 @@ git -C "$REPO" fetch -q origin
 for n in $(grep -E '^[0-9]+' "$RT_HOME/queue.txt"); do
   stopped && { log "STOP file present, exiting"; break; }
   if grep -qE "^$n	(done|ask|stop|error)	" "$STATUS" 2>/dev/null; then log "#$n already finished, skip"; continue; fi
-  br="rt/$n-pi"; wt="$RT_HOME/wt/$n"
+  br="rt/$n-pi"; wt="$(dirname "$RT_HOME")/rt-wt/$n"
   if [ ! -d "$wt" ]; then
+    mkdir -p "$(dirname "$wt")"
     if git -C "$REPO" rev-parse -q --verify "refs/remotes/origin/$br" >/dev/null; then
       git -C "$REPO" worktree add -q "$wt" -B "$br" "origin/$br"
     else
