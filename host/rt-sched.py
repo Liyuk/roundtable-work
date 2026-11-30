@@ -57,6 +57,14 @@ def load_config(path):
 
 
 
+def home_gone(ino):
+    """True when RT_HOME no longer exists or is not the directory (inode) the scheduler started with (#687)."""
+    try:
+        return os.stat(RT_HOME).st_ino != ino
+    except OSError:
+        return True
+
+
 def read_lines(path):
     try:
         return [x for x in open(path, encoding="utf-8", errors="replace").read().split("\n") if x]
@@ -1182,7 +1190,11 @@ class Sched:
         self.log("rt-sched start pid=%d dry=%s once=%s workers=%d poll=%ds repo=%s owner=%s" % (
             os.getpid(), self.dry, self.once, self.workers_max, self.poll, self.repo, self.owner))
         stop_file = os.path.join(RT_HOME, "STOP")
+        home_ino = os.stat(RT_HOME).st_ino
         while True:
+            if home_gone(home_ino):   # #687: RT_HOME removed or replaced; one stall alert on stderr, no retry loop
+                print("STALL rt-sched: RT_HOME %s is gone or was replaced; exiting" % RT_HOME, file=sys.stderr)
+                return 3
             if os.path.exists(stop_file) or self.stop_flag:
                 break
             try:

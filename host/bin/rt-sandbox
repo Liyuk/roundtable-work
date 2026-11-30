@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# rt-sandbox <ro|rw> <workdir> <command...>   Run one model process in a bwrap mount namespace (fail closed).
+#   ro (reviewer, xcheck, decider, threat, exploit): root read-only; writable = the workdir and the harness dir (~/.pi, ~/.codex).
+#   rw (chief, developer, fixer, researcher, opus-fix): also RT_HOME/{wt,state,logs,locks,sessions}, the sibling rt-wt/
+#       worktree root and the repo .git (commits need it).
+#   Always: RT_HOME scripts and config.env are read-only (keep a live RT_HOME out of /tmp), RT_NOTIFY_WEBHOOK_* are unset.
+# No bwrap -> exit 3 with a message; the command never runs unsandboxed. RT_BWRAP overrides the binary (tests).
+set -uo pipefail
+RT_HOME="${RT_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+mode="${1:?mode ro|rw}"; wd="${2:?workdir}"; shift 2
+[ $# -gt 0 ] || { echo "rt-sandbox: no command" >&2; exit 2; }
+bw="${RT_BWRAP:-bwrap}"
+command -v "$bw" >/dev/null 2>&1 || { echo "rt-sandbox: bwrap not found; refusing to run unsandboxed (install bubblewrap)" >&2; exit 3; }
+wd=$(realpath "$wd")
+rh=$(realpath "$RT_HOME")
+inside(){ case "$1/" in "${2%/}/"*) return 0;; esac; return 1; }   # $1 is $2 or under it
+# A writable workdir must not expose protected files: it may not be RT_HOME or an ancestor of it, nor RT_HOME/bin or RT_HOME/lib (or inside them).
+if inside "$rh" "$wd" || inside "$wd" "$rh/bin" || inside "$wd" "$rh/lib"; then
+  echo "rt-sandbox: workdir $wd would expose RT_HOME scripts or config for writing; refusing" >&2; exit 2
+fi
+a=(--ro-bind / / --dev-bind /dev /dev --proc /proc --bind /tmp /tmp --die-with-parent --bind "$wd" "$wd")
+for v in $(compgen -e | grep '^RT_NOTIFY_WEBHOOK_'); do a+=(--unsetenv "$v"); done
+for d in "$HOME/.pi" "$HOME/.codex"; do [ -d "$d" ] && a+=(--bind "$d" "$d"); done
+if [ "$mode" = rw ]; then
+  for d in "$RT_HOME/wt" "$RT_HOME/state" "$RT_HOME/logs" "$RT_HOME/locks" "$RT_HOME/sessions" "$(dirname "$RT_HOME")/rt-wt"; do
+    mkdir -p "$d"; a+=(--bind "$d" "$d")
+  done
+  g="${RT_REPO_DIR:-$(dirname "$RT_HOME")/roundtable-work}/.git"; [ -d "$g" ] && a+=(--bind "$g" "$g")
+fi
+exec "$bw" "${a[@]}" -- "$@"
