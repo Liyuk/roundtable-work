@@ -371,6 +371,7 @@ handle_ask(){
   esac
   [ -n "$q" ] || q="(the Chief gave no question text)"
   case "$cat" in credentials|destructive|production) direct=1;; esac
+  if [ "$direct" -eq 0 ] && [ "$(node "$RT_HOME/bin/rt-policy.mjs" ask "$SD/DECISION" | jq -r 'select(.reason=="owner-question") | .reason')" = owner-question ]; then direct=1; fi   # red-line content under a non-red-line label still stops for the owner
   if [ "$direct" -eq 0 ] && [[ "$cat" =~ ^(scope|direction)$ ]]; then   # in-scope ask with a recommendation in its options: chief resolves it (ask policy)
     ch=$(node "$RT_HOME/bin/rt-policy.mjs" ask "$SD/DECISION" | jq -r 'select(.outcome=="resolve") | .choice // empty')
     if [ -n "$ch" ]; then write_supervisor "Chief resolved an in-scope question with its recommendation (ask policy; the owner and rt-decide were not used):" "$ch"; extra=1; return 0; fi

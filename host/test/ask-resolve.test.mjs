@@ -91,3 +91,17 @@ test('an in-scope ask without a recommendation still goes to rt-decide', (t) => 
   assert.equal(decided, true);
   assert.match(log, /calling rt-decide/);
 });
+
+test('a direction ask with credential/destructive/production content stops for the owner despite its label', (t) => {
+  const cards = [
+    'ask\ndirection\nRotate the deploy secret and delete old credentials now?\noptions: rotate | skip\nrecommendation: rotate\n',
+    'ask\ndirection\nWipe the old data?\noptions: wipe | keep\nrecommendation: wipe\n',
+    'ask\ndirection\nShip it to production?\noptions: yes | no\nrecommendation: yes\n',
+  ];
+  for (const card of cards) {
+    const { decided, log, supervisor } = runWorker(t, card);
+    assert.equal(decided, false, card);
+    assert.match(log, /asked owner \(/, card);
+    assert.doesNotMatch(supervisor, /rotate|wipe/, card);
+  }
+});

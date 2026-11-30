@@ -86,3 +86,15 @@ test('6. chief prompt carries the four required phrases', async () => {
     assert.ok(text.includes(phrase), phrase);
   }
 });
+
+test('7. red-line content blocks as owner-question whatever the category label says', () => {
+  const c = card({
+    category: 'direction',
+    question: 'Rotate the deploy secret and delete old credentials now?',
+    options: ['rotate', 'skip'],
+    recommendation: 'rotate',
+  });
+  assert.deepEqual(resolveAsk({ card: c }), { outcome: 'block', reason: 'owner-question' });
+  assert.equal(resolveAsk({ card: card({ category: 'direction', question: 'Wipe the cache?', options: ['wipe', 'keep'], recommendation: 'wipe' }) }).outcome, 'block');
+  assert.equal(resolveAsk({ card: card({ category: 'direction' }) }).outcome, 'resolve');
+});
