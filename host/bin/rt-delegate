@@ -41,7 +41,7 @@ skill="$wd/.agents/skills/roundtable-work"
 ts=$(date +%Y%m%d-%H%M%S)
 logdir="$RT_HOME/logs/delegate"; mkdir -p "$logdir"
 log="$logdir/$(basename "$wd")-$role-$ts.log"
-echo "[rt-delegate] $(date -Is) role=$role wd=$wd card=$card harness=$HARNESS model=$MODEL log=$log" >&2
+echo "[rt-delegate] $(date +%Y-%m-%dT%H:%M:%S%z) role=$role wd=$wd card=$card harness=$HARNESS model=$MODEL log=$log" >&2
 cd "$wd" || exit 2
 focus=""
 if [ "$role" = reviewer ]; then
@@ -86,7 +86,7 @@ if [ "$role" = reviewer ]; then
     vv=unavailable
   fi
   mkdir -p "$wd/.roundtable/state"
-  printf '%s\t%s\t%s\t%s\t%s\n' "$(date -Is)" "$tree_after" "$(git -C "$wd" rev-parse HEAD 2>/dev/null)" "$vv" "$HARNESS:$MODEL" >>"$wd/.roundtable/state/reviews.log"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$tree_after" "$(git -C "$wd" rev-parse HEAD 2>/dev/null)" "$vv" "$HARNESS:$MODEL" >>"$wd/.roundtable/state/reviews.log"
 fi
 cat "$log"
 [ -s "$log" ] || echo "[rt-delegate] EMPTY OUTPUT (transport failure, not a verdict)"
