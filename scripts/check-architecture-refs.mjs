@@ -27,11 +27,23 @@ export async function checkArchitectureRefs({ doc, root, issueExists }) {
   return problems;
 }
 
-/** True when `#n` exists in `repo`. A 404 is false; any other failure throws, so an outage is never read as a pass. */
-export async function githubIssueExists(repo, n, token = process.env.GITHUB_TOKEN) {
-  const res = await fetch(`https://api.github.com/repos/${repo}/issues/${n}`, {
-    headers: { Accept: 'application/vnd.github+json', ...(token && { Authorization: `Bearer ${token}` }) },
-  });
+/**
+ * True when `#n` exists in `repo`. A 404 is false; any other HTTP error throws. A network-level failure (fetch rejects)
+ * is retried after 1 s and 2 s, at most 3 attempts in total, then rethrown, so an outage is never read as a pass.
+ */
+export async function githubIssueExists(repo, n, token = process.env.GITHUB_TOKEN, fetchFn = fetch, wait = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  const init = { headers: { Accept: 'application/vnd.github+json', ...(token && { Authorization: `Bearer ${token}` }) } };
+  const backoff = [1000, 2000];
+  let res;
+  for (let i = 0; ; i++) {
+    try {
+      res = await fetchFn(`https://api.github.com/repos/${repo}/issues/${n}`, init);
+      break;
+    } catch (err) {
+      if (i === backoff.length) throw err;
+      await wait(backoff[i]);
+    }
+  }
   if (res.status === 404) return false;
   if (!res.ok) throw new Error(`issue #${n}: GitHub answered ${res.status}`);
   return true;
