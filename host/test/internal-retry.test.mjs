@@ -57,8 +57,10 @@ const body = args[0] === 'comment' ? ' BODY=' + JSON.stringify(readFileSync(args
 appendFileSync(process.env.FAKE_BRIDGE_LOG, JSON.stringify(args) + body + '\\n');
 `;
 
+// Pinned commit dates make every SHA in the fixture deterministic (the numeric-SHA test below depends on it).
+const DATE = '2020-01-01T00:00:00Z';
 function git(cwd, ...args) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_AUTHOR_DATE: DATE, GIT_COMMITTER_DATE: DATE } });
   assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
 }
@@ -104,6 +106,26 @@ function setup(t, { seq = {}, wakes = {}, env = {} }) {
   const merges = () => (existsSync(join(fake, 'merge.n')) ? Number(readFileSync(join(fake, 'merge.n'), 'utf8')) : 0);
   return { home, wt, run, bridge, status, issue, ledger, merges, wlog };
 }
+
+// Finds a commit whose 7-char short SHA is `1e` + 5 digits (a numeric-looking SHA that rt-state would parse as a float).
+// Deterministic: the pinned dates fix every candidate, so the same nonce is found on every run.
+function numericShaHead(wt) {
+  for (let k = 0; k < 20000; k++) {
+    git(wt, 'commit', '-q', '--allow-empty', '-m', `nonce ${k}`);
+    if (/^1e\d{5}$/.test(git(wt, 'rev-parse', '--short=7', 'HEAD'))) return git(wt, 'rev-parse', '--short=7', 'HEAD');
+  }
+  throw new Error('no numeric-looking SHA found');
+}
+
+test('retry_head is stored as a JSON string when the head SHA is numeric-looking (#696)', (t) => {
+  // Same entry as AC2: a fourth gate-pipeline entry calls retry_ok with the worktree HEAD, then queues.
+  const s = setup(t, { seq: { g0: ['pass'], merge: ['0'] }, env: { GATE_PIPE_DEPTH: '3' } });
+  const sha = numericShaHead(s.wt);
+  const r = s.run(['--gate-only']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(s.issue().retry_head, sha);
+  assert.equal(s.issue().retry_n, 1);
+});
 
 test('AC1: the #598 sequence (sync conflict, Gate 0 fail, fix, unpushed fix, done) reaches merge with no rt:blocked', (t) => {
   const s = setup(t, {
