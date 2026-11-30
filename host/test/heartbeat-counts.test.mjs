@@ -32,7 +32,7 @@ test('heartbeat carries integer backlog, claimable and idle_cycles after the exi
   assert.equal(r.status, 0, r.stderr);
   const lines = readFileSync(join(home, 'state', 'heartbeat'), 'utf8').split('\n').filter(Boolean);
   const keys = lines.map((l) => l.split('=')[0]);
-  assert.deepEqual(keys, ['ts', 'epoch', 'pid', 'dry', 'slots', 'running', 'main_red', 'workers', 'backlog', 'claimable', 'idle_cycles']);
+  assert.deepEqual(keys, ['ts', 'epoch', 'pid', 'dry', 'slots', 'running', 'main_red', 'workers', 'drift', 'backlog', 'claimable', 'idle_cycles']);
   const get = (k) => lines.find((l) => l.startsWith(k + '=')).slice(k.length + 1);
   assert.equal(get('backlog'), '1');
   assert.equal(get('claimable'), '0');
