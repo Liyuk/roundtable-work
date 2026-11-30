@@ -50,6 +50,8 @@ Rules, all fail-closed (an error names the role or file and nothing is started):
 - At launch, `dispatchTarget` is the only gate. It refuses a native role, and any attempt whose harness or model differs from the row (a `--config` flag, the routed facts, or an env override cannot widen it). It also refuses a dispatch harness that is not on PATH, or an explicit executor path that does not exist.
 - `rt-fix`, `rt-review`, and `rt-chief start` launch processes, so they need a dispatch row. Under the repo default they refuse, because every role is native.
 
+Native roles on Claude Code. When `mainSession` is `claude-code`, a native role is launched by the Claude Code native subagent adapter, `runtime/lib/claude-code-native.mjs`, through `nativeLaunch` in `runtime/lib/harness.mjs`. It returns a subagent spec `{ role, model, prompt }` and spawns no process. The model is the role's family from `DEFAULT_MODEL_FAMILY`: `sonnet` for `chief` and `researcher`, `haiku` for `developer`, `fixer`, `reviewer`, `verifier` and `security`. A native row may set its own `model` family, which wins over the default; that override is accepted only under `claude-code` and never names a harness. A dispatch row is refused by the adapter. `nativeLaunch` fails closed unless the host reports native subagent capability (`{ nativeSubagents: true }`).
+
 The repo default (`runtime/harness.config.json`) is `defaultMode: native` with no dispatch rows: every role runs in the main session. The example `examples/operator/harness.json` declares today's all-roles-on-pi behaviour as explicit dispatch on `pi`, with placeholder model ids. The force-pin `RT_FORCE_HARNESS=pi` in `host/config.env.example` is equivalent to that declaration.
 
 ## Legacy role aliases and the alias window

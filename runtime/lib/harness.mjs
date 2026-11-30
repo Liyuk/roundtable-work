@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADAPTERS, createAdapterLauncher } from './agent-adapter.mjs';
+import { nativeSubagentSpec } from './claude-code-native.mjs';
 import { ROLE_ALIASES, ROLES, routingFacts } from './routing.mjs';
 import { recordUsageRow } from './usage-ledger.mjs';
 
@@ -16,10 +17,12 @@ export const CANDIDATES_FILE = join('.roundtable', 'harness-candidates.json');
 // codex: `codex exec` is likewise a separate process, so subSession is false.
 // host-agent: the in-process host. It applies the settings table and spawns nothing, so it is never launched by
 // createAdapterLauncher. It is the mainSession (native subagents), never a dispatch target.
+// claude-code: the in-process Claude Code main session. Native roles run as its subagents via claude-code-native.mjs.
 export const HARNESSES = Object.freeze({
   pi: Object.freeze({ name: 'pi', capabilities: Object.freeze({ subSession: false, writeFiles: true, invocation: 'bash-wrapped' }), buildArgs: ADAPTERS.pi.buildArgs }),
   codex: Object.freeze({ name: 'codex', capabilities: Object.freeze({ subSession: false, writeFiles: true, invocation: 'exec' }), buildArgs: ADAPTERS.codex.buildArgs }),
   'host-agent': Object.freeze({ name: 'host-agent', capabilities: Object.freeze({ subSession: true, writeFiles: true, invocation: 'in-process' }), buildArgs: () => null }),
+  'claude-code': Object.freeze({ name: 'claude-code', capabilities: Object.freeze({ subSession: true, writeFiles: true, invocation: 'in-process' }), buildArgs: () => null }),
 });
 
 // Execution modes, set per role in the settings table (runtime/harness.config.json). They are NOT harness ids:
@@ -32,16 +35,19 @@ const nonEmpty = (value) => typeof value === 'string' && value.trim().length > 0
 const fail = (message) => { throw new Error(`harness config: ${message}`); };
 const harnessOf = (name) => (Object.hasOwn(HARNESSES, name) ? HARNESSES[name] : undefined);
 
-function validateRow(role, row) {
+function validateRow(role, row, mainSession) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) fail(`role "${role}" must be an object`);
   if (row.mode === 'native') {
-    if (row.harness !== undefined || row.model !== undefined) fail(`role "${role}" is native and must not name a harness or model`);
-    return { mode: 'native' };
+    // Under a Claude Code main session a native row may set the subagent's model family; it never names a harness.
+    const override = mainSession === 'claude-code' && row.model !== undefined;
+    if (row.harness !== undefined || (row.model !== undefined && !override)) fail(`role "${role}" is native and must not name a harness or model`);
+    if (override && !nonEmpty(row.model)) fail(`role "${role}" native model must be a non-empty model family`);
+    return override ? { mode: 'native', model: row.model } : { mode: 'native' };
   }
   if (row.mode !== 'dispatch') fail(`role "${role}" has unknown mode "${row.mode}"; use ${MODES.join(' or ')}`);
   if (!nonEmpty(row.harness)) fail(`role "${role}" dispatch requires a non-empty harness`);
   if (!harnessOf(row.harness)) fail(`unknown harness: ${row.harness}`);
-  if (row.harness === 'host-agent') fail(`role "${role}" cannot dispatch to the in-process host-agent; use mode native`);
+  if (harnessOf(row.harness).capabilities.invocation === 'in-process') fail(`role "${role}" cannot dispatch to the in-process ${row.harness}; use mode native`);
   if (!nonEmpty(row.model)) fail(`role "${role}" dispatch requires a non-empty model`);
   return { mode: 'dispatch', harness: row.harness, model: row.model };
 }
@@ -64,7 +70,7 @@ export function validateModes(config) {
     if (!Object.hasOwn(ROLE_ALIASES, name)) fail(`unknown role "${name}"`);
     const role = ROLE_ALIASES[name];
     if (Object.hasOwn(canonical, role)) fail(`has more than one key for role "${role}"`);
-    canonical[role] = validateRow(role, row);
+    canonical[role] = validateRow(role, row, config.mainSession);
   }
   return { ...config, roles: canonical };
 }
@@ -108,6 +114,15 @@ export function dispatchTarget(config, role, { harness, model } = {}, { env = pr
 export function nativeTarget(config, role, model) {
   if (roleMode(config, role).mode !== 'native') throw new Error(`role "${role}" is dispatch: it is launched as a process, not run as a native subagent`);
   return { harness: config.mainSession, model };
+}
+
+/**
+ * Native launch for a Claude Code main session: returns the subagent spec `{ role, model, prompt }`, spawns nothing.
+ * Fails closed unless the main session is claude-code and the host reports native subagent capability (`capability`).
+ */
+export function nativeLaunch({ config, role, prompt, capability }) {
+  if (config.mainSession !== 'claude-code') throw new Error(`native role "${role}": main session "${config.mainSession}" has no native subagent adapter`);
+  return nativeSubagentSpec({ role, row: roleMode(config, role), prompt, capability });
 }
 
 /** Launcher for the implementer role: its dispatch target and the model it is launched on. Usage goes to `workRoot` when given. */
