@@ -14,6 +14,10 @@ User ↔ Chief (main session)
 
 When the same host can handle dispatching, sending messages, waiting, and collecting results, use its native tools. Roundtable Work provides the Chief, roles, assignment cards, continuation, and acceptance discipline; it does not introduce gRPC, a message server, or a second scheduler. Sub-sessions are created only when a task needs multiple roles; simple work is finished in a single session.
 
+### Native first: modes and registry names
+
+The default is native. The settings table (see [model routing](17-model-routing.md#execution-modes-the-settings-table)) resolves each role to one of two modes: `native`, where the role is a subagent of the main session, and `dispatch`, where the role is a process on a named harness and model. Modes are not harness ids. `host-agent` is the in-process host that applies the table and runs native roles as the `mainSession`; it is not a third mode and not a synonym for dispatch. A dispatch row may not name it. Only a role that a table declares as dispatch is launched as a process, and a launch on any other harness or model is refused.
+
 ### Minimal messaging convention
 
 A dispatch carries the task ID, goal version, the executor, goal/acceptance criteria, workspace, permission boundary, and the place to return results; a result carries status, artifacts, evidence, unfinished items, and next step. The Chief judges whether something was created, sent, and completed by what the host actually returns; sent does not mean read, and a reply does not mean acceptance. If the host cannot prove an event, mark it unknown (`unknown`) rather than forging it from a prompt.
