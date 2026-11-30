@@ -37,8 +37,8 @@ test('INCONCLUSIVE on its own line is unavailable', () => {
   assert.equal(parse('INCONCLUSIVE\n'), 'unavailable');
 });
 
-test('legacy 审查结论：通过 is pass', () => {
-  assert.equal(parse('审查结论：通过\n'), 'pass');
+test('legacy Chinese verdict line is pass', () => {
+  assert.equal(parse('\u5ba1\u67e5\u7ed3\u8bba\uff1a\u901a\u8fc7\n'), 'pass');
 });
 
 test('Verdict: pass only after line 8 is unavailable', () => {
