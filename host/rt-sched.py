@@ -257,6 +257,7 @@ class Sched:
         self.handsoff = {int(x) for x in re.split(r"[\s,]+", c.get("RT_HANDS_OFF_PRS", "")) if x.isdigit()}
         self.sweep_retry = int(c.get("RT_SWEEP_RETRY", "900"))
         self.main_red = False
+        self.main_green = False   # latest completed main CI run succeeded; neither red nor green = pending/unknown
         self.cycle_no = 0
         self.backlog = self.claimable = self.idle_cycles = 0   # heartbeat counters, set by cycle()
         self.gh_good = {}     # key -> (cycle no, last good read), see gh_read_cached
@@ -1012,6 +1013,28 @@ class Sched:
         hb = act if self.dry else self.active_workers()
         self.idle_cycles = self.idle_cycles + 1 if not hb and not self.claimable else 0
         self.heartbeat(hb)
+        if not self.dry:   # #668: claimable = candidates that passed the claim gates; awake = claims were not held or unreadable
+            self.stall_cycle(issues, allst, prs_of, status, len(cands), claims_ok and not hold)
+
+    # ---- self-judgment (#668): loop-stall.observeCycle through host/outbox-bridge.mjs, from data this cycle already read
+    def stall_cycle(self, issues, allst, prs_of, status, claimable, awake):
+        """`since` is the issue's status.tsv timestamp: a proxy for when its current label was set (createdAt when it has no status row)."""
+        byn = {n: {"number": n, "state": s, "labels": [], "deps": [], "hasOpenPr": False, "since": 0} for n, s in allst.items()}
+        for i in issues:
+            n, st = i["number"], status.get(i["number"]) or {}
+            since = parse_status_ts(st["ts"]) if st.get("ts") else parse_iso(i["createdAt"])
+            byn[n] = {"number": n, "state": "OPEN", "labels": sorted(i["names"]), "deps": i["deps"], "hasOpenPr": bool(prs_of(n)), "since": since * 1000}
+        freezes = []
+        ledger = os.path.join(RT_HOME, ".roundtable", "state", "freeze-ledger.jsonl")
+        if os.path.exists(ledger):
+            freezes = [{"start": e["start"], "end": e["end"]} for e in map(json.loads, open(ledger))]
+        snapshot = {"at": int(time.time() * 1000), "awake": awake, "claimable": claimable, "activeWorkers": len(self.active_workers()),
+                    "issues": list(byn.values()), "mainRed": self.main_red, "mainGreen": self.main_green, "freezes": freezes,
+                    "verifiedComplete": [n for n, st in status.items() if "verified complete" in st.get("detail", "")]}
+        r = subprocess.run(["node", BRIDGE, RT_HOME, self.repo, "stall-cycle"], input=json.dumps(snapshot), capture_output=True, text=True,
+                           timeout=120, env=dict(os.environ, RT_GH_REAL=GH))
+        if r.returncode != 0:
+            self.log("WARN stall cycle failed: %s" % r.stderr.strip()[:200])
 
     # ---- main CI health / auto-revert
     def merged_row(self, sha):
@@ -1027,6 +1050,7 @@ class Sched:
     def check_main(self):
         """Latest completed CI run on main. Red => pause new claims/merges (state/main_red); red right after one of
         our auto-merges => spawn bin/rt-revert."""
+        self.main_green = False
         for sha7, pr in list(self.aux.items()):
             if pr.poll() is not None:
                 self.log("revert helper %s exited rc=%s" % (sha7, pr.returncode))
@@ -1052,6 +1076,7 @@ class Sched:
                 self.main_red = True   # flagged sha is being re-run: stay paused until it completes
                 return
         self.main_red = latest.get("conclusion") == "failure"
+        self.main_green = latest.get("conclusion") == "success"
         if self.main_red and not self.dry:
             # one automatic re-run of failed jobs per sha (flaky tests) before treating red as real
             rr = os.path.join(self.state, "ci_rerun")
