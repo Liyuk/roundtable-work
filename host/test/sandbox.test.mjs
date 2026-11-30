@@ -35,7 +35,7 @@ function fakeLoop(t, harness) {
   const root = scratch(t, 'sbx-');
   const rt = join(root, 'rt-loop');
   mkdirSync(join(rt, 'bin'), { recursive: true });
-  for (const f of ['rt-agent', 'rt-sandbox', 'rt-xcheck']) symlinkSync(join(BIN, f), join(rt, 'bin', f));
+  for (const f of ['rt-agent', 'rt-sandbox', 'rt-xcheck', 'rt-policy.mjs']) symlinkSync(join(BIN, f), join(rt, 'bin', f));
   exe(join(rt, 'bin', 'rt-window'), '#!/bin/sh\ncase "$1" in --harness) echo pi;; *) echo m/x;; esac\n');
   writeFileSync(join(rt, 'config.env'), `RT_HARNESS=${harness}\nRT_MODEL=m/x\nRT_DECIDER_MODEL=m/y\nRT_CODEX_MODEL=m/z\nRT_XCHECK_MODEL=m/z\n`);
   const fb = join(root, 'fakebin');

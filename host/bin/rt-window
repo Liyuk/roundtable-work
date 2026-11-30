@@ -43,7 +43,11 @@ RT_HOME = os.path.abspath(os.path.expanduser(os.environ.get("RT_HOME") or os.pat
 DOW = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6,
        "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4,
        "saturday": 5, "sunday": 6}
-PI_DECIDER_ROLES = {"decider", "threat", "exploit", "opus-fix"}
+# pi roles that fall back to RT_DECIDER_MODEL: verifier, security and their legacy aliases (runtime/lib/routing.mjs),
+# plus opus-fix (the escalation fix round; an ordinary fixer uses RT_MODEL), matching bin/rt-agent.
+PI_DECIDER_ROLES = {"verifier", "security",
+                    "opus-fix", "decider", "acceptor", "tester",
+                    "threat", "exploit", "threat-modeler", "red-teamer"}
 
 
 def load_config(path):
