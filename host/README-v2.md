@@ -43,7 +43,7 @@ Standing roles: `chief`, `researcher`, `developer`, `fixer`, `reviewer`, `verifi
 ## Gate 2 (high-risk second pass)
 Gate 2 is the second pass of the reviewer role (`bin/rt-xcheck`, reviewer model from `rt-window --model reviewer`). It runs only when `bin/rt-risk <wt> origin/<base> <issue-title>` prints a reason; a low-risk diff gets one review pass (Gate 1) only. Triggers, checked in this order:
 - Paths: `scripts/`, `.github/`, `runtime/`, `.agents/skills/`, `profiles/`, and any `templates/` path.
-- Security tokens (`runtime/lib/security-triggers.mjs`): a changed path triggers when one of its tokens, split on `/` `.` `_` `-` and compared case-insensitively as a whole token, is one of: auth, oauth, login, session, password, rbac, permission, permissions (auth); network, http, https, socket, proxy, webhook, listener (network); secret, secrets, credential, credentials, token, tokens, env, key, keys, pem (secrets); intake, ingest, inbox, parse, parser, input, inputs (external input); deploy, deployment, docker, dockerfile, systemd, launchd (deployment).
+- Security tokens (`runtime/lib/security-triggers.mjs`): a changed path triggers when one of its tokens, split on `/` `.` `_` `-` and compared case-insensitively, starts with a category stem: auth, oauth, login, session, password, rbac, permission (auth); network, http, socket, proxy, webhook, listener (network); secret, credential, keystore (secrets); intake, ingest, inbox, parse, input (external input); deploy, docker, systemd, launchd (deployment). Short words match the whole token only: key, keys, env, pem, token, tokens (so `tokenizer` and `keyboard` do not trigger).
 - High blast radius: more than 400 changed lines (added + deleted, `git diff --numstat`).
 - Issue title containing `I18N`.
 
