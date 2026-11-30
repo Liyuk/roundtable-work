@@ -50,7 +50,7 @@ function sandbox(t) {
     FAKE_MODEL_LOG: join(root, 'model-calls.log'),
     PYTHONDONTWRITEBYTECODE: '1',
   };
-  const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { cwd: root, env, encoding: 'utf8', timeout: 30_000, ...opts });
+  const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { cwd: root, encoding: 'utf8', timeout: 30_000, ...opts, env: { ...env, ...opts.env } });
   return {
     root,
     run,
@@ -95,7 +95,7 @@ test('rt-agent reviewer call goes through fake pi and returns its Verdict line',
   const { root, run, modelCalls } = sandbox(t);
   mkdirSync(join(root, 'wd'));
   const out = join(root, 'review.out');
-  const r = run('bin/rt-agent', ['reviewer', join(root, 'wd'), out], { input: 'please review this change\n' });
+  const r = run('bin/rt-agent', ['reviewer', join(root, 'wd'), out], { input: 'please review this change\n', env: { RT_AGENT_SANDBOX: '0' } });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(readFileSync(out, 'utf8').split('\n')[0], 'Verdict: pass');
   assert.ok(modelCalls().some((l) => l.startsWith('pi -p --model tokenarmy/claude-haiku-5-5')));

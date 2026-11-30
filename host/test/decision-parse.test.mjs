@@ -89,7 +89,7 @@ function sandbox(t) {
   mkdirSync(fakebin);
   writeFileSync(join(fakebin, 'gh'), FAKE_GH, { mode: 0o755 });
   writeFileSync(join(fakebin, 'flock'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
-  mkdirSync(join(rt, 'wt', '521', '.roundtable', 'state'), { recursive: true });
+  mkdirSync(join(dirname(rt), 'rt-wt', '521', '.roundtable', 'state'), { recursive: true });
   writeFileSync(join(dir, 'steps'), '');
   return { dir, src, rt, fakebin };
 }
@@ -101,9 +101,9 @@ const FAKE_AGENT = `#!/usr/bin/env bash
 case "$1" in --harness) echo pi;; --model) echo tokenarmy/fake;; chief)
   n=$(( $(cat "$CALLS" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$CALLS"
   cat >"$PROMPTS/wake$n.txt"
-  cat "$RT_HOME/wt/521/.roundtable/state/DECISION" >"$PROMPTS/decision$n.txt" 2>/dev/null || true
+  wts="$(dirname "$RT_HOME")/rt-wt"; cat "$wts/521/.roundtable/state/DECISION" >"$PROMPTS/decision$n.txt" 2>/dev/null || true
   step=$(sed -n "\${n}p" "$STEPS")
-  printf '%b\\n' "\${step% STOP}" >"$RT_HOME/wt/521/.roundtable/state/DECISION"
+  printf '%b\\n' "\${step% STOP}" >"$wts/521/.roundtable/state/DECISION"
   case "$step" in *" STOP") touch "$RT_HOME/STOP";; esac;;
 esac
 `;
@@ -129,7 +129,7 @@ function runWorker(t, steps) {
   const calls = Number(readFileSync(env.CALLS, 'utf8'));
   const prompt = (n) => readFileSync(join(sb.dir, 'prompts', `wake${n}.txt`), 'utf8');
   const seen = (n) => readFileSync(join(sb.dir, 'prompts', `decision${n}.txt`), 'utf8');
-  const history = join(sb.rt, 'wt', '521', '.roundtable', 'state', 'supervisor-history');
+  const history = join(dirname(sb.rt), 'rt-wt', '521', '.roundtable', 'state', 'supervisor-history');
   const notes = !existsSync(history) ? '' : readdirSync(history).map((f) => readFileSync(join(history, f), 'utf8')).join('\n');
   return { r, log, gh, calls, prompt, seen, notes };
 }

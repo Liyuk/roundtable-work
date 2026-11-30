@@ -38,7 +38,8 @@ function sandbox(t, extraConfig = '') {
     writeFileSync(join(fakebin, 'timeout'), '#!/bin/sh\nwhile case "$1" in -*) true;; *) false;; esac; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
   }
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(RT_|GH_|GITHUB_)/.test(k)));
-  const env = { ...inherited, PATH: `${fakebin}:${process.env.PATH}`, RT_HOME: root, FAKE_MODEL_LOG: join(base, 'model.log') };
+  // Routing only: RT_AGENT_SANDBOX=0 runs the fake pi directly (bwrap is Linux-only; the sandbox has its own tests in sandbox.test.mjs).
+  const env = { ...inherited, PATH: `${fakebin}:${process.env.PATH}`, RT_HOME: root, RT_AGENT_SANDBOX: '0', FAKE_MODEL_LOG: join(base, 'model.log') };
   const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { cwd: root, env, encoding: 'utf8', timeout: 30_000, ...opts });
   const wd = join(base, 'wd');
   mkdirSync(wd);

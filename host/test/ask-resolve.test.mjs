@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,7 +47,10 @@ function runWorker(t, decision) {
   mkdirSync(fakebin);
   writeFileSync(join(fakebin, 'gh'), FAKE_GH, { mode: 0o755 });
   writeFileSync(join(fakebin, 'flock'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
-  mkdirSync(join(root, 'wt', '521', '.roundtable', 'state'), { recursive: true });
+  // Worktrees live outside RT_HOME (#687): the real one is the sibling rt-wt/521, RT_HOME/wt/521 links to it.
+  mkdirSync(join(base, 'rt-wt', '521', '.roundtable', 'state'), { recursive: true });
+  mkdirSync(join(root, 'wt'));
+  symlinkSync(join(base, 'rt-wt', '521'), join(root, 'wt', '521'));
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(RT_|GH_|GITHUB_)/.test(k)));
   const env = {
     ...inherited,
