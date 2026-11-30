@@ -275,11 +275,12 @@ test('A6: RT_HOME/.notify.env reads as empty and RT_NOTIFY_WEBHOOK_* are unset i
   assert.equal(r.stdout, '[]{}', r.stderr);
 });
 
-test('A7: an ro sandbox nested inside rw cannot write RT_HOME/state; the rw parent can', realBwrap, (t) => {
+test('A7: an ro sandbox nested inside rw cannot write RT_HOME/state (blocked, or refused where nesting is denied); the rw parent can', realBwrap, (t) => {
   const { rt, wd, sb } = realHome(t);
   const inner = `"${join(BIN, 'rt-sandbox')}" ro "${wd}" sh -c 'echo x > "$RT_HOME/state/inner" 2>/dev/null && echo inner-wrote || echo inner-blocked'`;
   const r = sb('rw', `echo x > "$RT_HOME/state/outer" && echo outer-wrote; ${inner}`);
   assert.match(r.stdout, /outer-wrote/, r.stderr);
-  assert.match(r.stdout, /inner-blocked/, r.stdout + r.stderr);
+  // Where nested user namespaces are denied (some CI kernels), the inner bwrap fails and its command never runs: still no write.
+  assert.doesNotMatch(r.stdout, /inner-wrote/, r.stdout + r.stderr);
   assert.equal(existsSync(join(rt, 'state', 'inner')), false);
 });
