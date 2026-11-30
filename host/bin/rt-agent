@@ -95,7 +95,7 @@ if [ "$H" = pi ]; then
   a=(-p --model "$model")
   for f in "${sys[@]}"; do a+=(--append-system-prompt "$f"); done
   case "$role" in
-    chief) cont=(); ls "$sdir/"*.jsonl >/dev/null 2>&1 && cont=(--continue); a+=(--session-dir "$sdir" "${cont[@]}");;
+    chief) cont=(); ls "$sdir/"*.jsonl >/dev/null 2>&1 && cont=(--continue); a+=(--session-dir "$sdir" ${cont[@]+"${cont[@]}"});;
     reviewer|decider|threat|exploit) a+=(--no-session --exclude-tools edit,write);;
     *) a+=(--no-session);;
   esac

@@ -1,30 +1,43 @@
 #!/usr/bin/env bash
-# rt-sandbox <ro|rw> <workdir> <command...>   Run one model process in a bwrap mount namespace (fail closed).
-#   ro (reviewer, xcheck, decider, threat, exploit): root read-only; writable = the workdir and the harness dir (~/.pi, ~/.codex).
-#   rw (chief, developer, fixer, researcher, opus-fix): also RT_HOME/{wt,state,logs,locks,sessions}, the sibling rt-wt/
-#       worktree root and the repo .git (commits need it).
-#   Always: RT_HOME scripts and config.env are read-only (keep a live RT_HOME out of /tmp), RT_NOTIFY_WEBHOOK_* are unset.
-# No bwrap -> exit 3 with a message; the command never runs unsandboxed. RT_BWRAP overrides the binary (tests).
+# rt-sandbox <ro|rw> <workdir> [--] <command...>   Run one model process with RT_HOME mounted read-only (bwrap, fail closed).
+#   The rest of the filesystem keeps its normal permissions (--dev-bind / /), so caches, git, gh and the harness keep working.
+#   Writable under RT_HOME (paths resolved with pwd -P; only paths under RT_HOME are re-bound):
+#     ro (reviewer, xcheck, decider, threat, exploit): the workdir (when under RT_HOME) and RT_HOME/.pi-agent
+#     rw (chief, developer, fixer, researcher, opus-fix): also RT_HOME/{wt,state,logs,locks,sessions,.roundtable}
+#   Always read-only: RT_HOME scripts, config.env, .pi-agent/models.json and settings.json. RT_HOME/.notify.env reads as empty
+#   and RT_NOTIFY_WEBHOOK_* are unset. Worktrees live outside RT_HOME (sibling rt-wt/), so they stay writable.
+#   Nesting: inside a sandbox RT_SANDBOXED=1; a nested rw call runs as is, a nested ro call narrows again.
+# No bwrap -> exit 3; the command never runs unsandboxed. RT_BWRAP overrides the binary (tests).
+# RT_AGENT_SANDBOX=0 (set by the host, never by an agent) runs the command directly; used only by tests unrelated to the sandbox.
 set -uo pipefail
-RT_HOME="${RT_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-mode="${1:?mode ro|rw}"; wd="${2:?workdir}"; shift 2
+mode="${1:?mode ro|rw}"; wd="${2:?workdir}"; shift 2; [ "${1:-}" = -- ] && shift
 [ $# -gt 0 ] || { echo "rt-sandbox: no command" >&2; exit 2; }
+case "$mode" in ro|rw) ;; *) echo "rt-sandbox: bad mode $mode" >&2; exit 2;; esac
+RT_HOME="${RT_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+[ "${RT_AGENT_SANDBOX:-1}" = 0 ] && exec "$@"
+[ -n "${RT_SANDBOXED:-}" ] && [ "$mode" = rw ] && exec "$@"
 bw="${RT_BWRAP:-bwrap}"
 command -v "$bw" >/dev/null 2>&1 || { echo "rt-sandbox: bwrap not found; refusing to run unsandboxed (install bubblewrap)" >&2; exit 3; }
-wd=$(realpath "$wd")
-rh=$(realpath "$RT_HOME")
+wd=$(cd "$wd" && pwd -P) || { echo "rt-sandbox: workdir not found" >&2; exit 2; }
+home=$(cd "$RT_HOME" && pwd -P) || { echo "rt-sandbox: RT_HOME not found" >&2; exit 2; }
 inside(){ case "$1/" in "${2%/}/"*) return 0;; esac; return 1; }   # $1 is $2 or under it
 # A writable workdir must not expose protected files: it may not be RT_HOME or an ancestor of it, nor RT_HOME/bin or RT_HOME/lib (or inside them).
-if inside "$rh" "$wd" || inside "$wd" "$rh/bin" || inside "$wd" "$rh/lib"; then
+if inside "$home" "$wd" || inside "$wd" "$home/bin" || inside "$wd" "$home/lib"; then
   echo "rt-sandbox: workdir $wd would expose RT_HOME scripts or config for writing; refusing" >&2; exit 2
 fi
-a=(--ro-bind / / --dev-bind /dev /dev --proc /proc --bind /tmp /tmp --die-with-parent --bind "$wd" "$wd")
-for v in $(compgen -e | grep '^RT_NOTIFY_WEBHOOK_'); do a+=(--unsetenv "$v"); done
-for d in "$HOME/.pi" "$HOME/.codex"; do [ -d "$d" ] && a+=(--bind "$d" "$d"); done
+a=(--dev-bind / / --ro-bind "$home" "$home" --die-with-parent)
+rw=("$wd" "$home/.pi-agent")
 if [ "$mode" = rw ]; then
-  for d in "$RT_HOME/wt" "$RT_HOME/state" "$RT_HOME/logs" "$RT_HOME/locks" "$RT_HOME/sessions" "$(dirname "$RT_HOME")/rt-wt"; do
-    mkdir -p "$d"; a+=(--bind "$d" "$d")
-  done
-  g="${RT_REPO_DIR:-$(dirname "$RT_HOME")/roundtable-work}/.git"; [ -d "$g" ] && a+=(--bind "$g" "$g")
+  for d in wt state logs locks sessions; do mkdir -p "$home/$d"; done
+  rw+=("$home/wt" "$home/state" "$home/logs" "$home/locks" "$home/sessions" "$home/.roundtable")
 fi
+for d in "${rw[@]}"; do
+  [ -d "$d" ] || continue
+  d=$(cd "$d" && pwd -P)
+  inside "$d" "$home" && [ "$d" != "$home" ] && a+=(--bind "$d" "$d")
+done
+for f in models.json settings.json; do [ -f "$home/.pi-agent/$f" ] && a+=(--ro-bind "$home/.pi-agent/$f" "$home/.pi-agent/$f"); done
+[ -f "$home/.notify.env" ] && a+=(--ro-bind /dev/null "$home/.notify.env")
+for v in $(compgen -e | grep '^RT_NOTIFY_WEBHOOK_'); do a+=(--unsetenv "$v"); done
+a+=(--setenv RT_SANDBOXED 1)
 exec "$bw" "${a[@]}" -- "$@"

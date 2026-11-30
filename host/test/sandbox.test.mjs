@@ -79,15 +79,17 @@ for (const role of [...WRITERS, ...READERS]) {
     const calls = bwrapCalls(f);
     assert.equal(calls.length, 1, 'exactly one sandboxed launch');
     const argv = calls[0];
-    assert.equal(argv[0], '--ro-bind', 'root is mounted read-only');
-    assert.deepEqual(argv.slice(1, 3), ['/', '/']);
+    assert.deepEqual(argv.slice(0, 3), ['--dev-bind', '/', '/'], 'the root keeps its normal permissions');
+    const home = realpathSync(f.rt);
+    assert.ok(argv.join('\n').includes(`--ro-bind\n${home}\n${home}`), 'RT_HOME is mounted read-only');
     const wdReal = realpathSync(f.wd);
-    assert.ok(binds(argv).includes(`${wdReal} ${wdReal}`), 'the worktree is writable');
+    assert.ok(!wdReal.startsWith(`${home}/`), 'the worktree is outside RT_HOME, writable through the root bind');
     assert.equal(cmdOf(argv)[0], 'pi', 'the model process is the command run inside the sandbox');
-    const rwState = binds(argv).includes(`${join(f.rt, 'state')} ${join(f.rt, 'state')}`);
+    const rp = (d) => join(realpathSync(f.rt), d);
+    const rwState = binds(argv).includes(`${rp('state')} ${rp('state')}`);
     assert.equal(rwState, WRITERS.includes(role), 'RT_HOME/state is writable only for writer roles');
     if (WRITERS.includes(role)) {
-      for (const d of ['wt', 'logs', 'locks', 'sessions']) assert.ok(binds(argv).includes(`${join(f.rt, d)} ${join(f.rt, d)}`), `RT_HOME/${d} writable for ${role}`);
+      for (const d of ['wt', 'logs', 'locks', 'sessions']) assert.ok(binds(argv).includes(`${rp(d)} ${rp(d)}`), `RT_HOME/${d} writable for ${role}`);
     }
   });
 }
@@ -103,7 +105,8 @@ test('A1: codex roles start through bwrap too (developer writer, decider reader)
   }
 });
 
-test('A1: rt-xcheck runs its pi reviewer through bwrap, read-only apart from the worktree', (t) => {
+const HAS_TIMEOUT = spawnSync('sh', ['-c', 'command -v timeout'], { encoding: 'utf8' }).status === 0;
+test('A1: rt-xcheck runs its pi reviewer through bwrap, read-only apart from the worktree', { skip: HAS_TIMEOUT ? false : 'rt-xcheck needs GNU timeout (Linux host)' }, (t) => {
   const f = fakeLoop(t, 'pi');
   const repo = join(f.root, 'repo');
   mkdirSync(repo);
@@ -116,10 +119,10 @@ test('A1: rt-xcheck runs its pi reviewer through bwrap, read-only apart from the
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const calls = bwrapCalls(f);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0][0], '--ro-bind');
-  assert.ok(binds(calls[0]).includes(`${realpathSync(repo)} ${realpathSync(repo)}`));
+  assert.equal(calls[0][0], '--dev-bind');
+  assert.ok(calls[0].join('\n').includes(`--ro-bind\n${realpathSync(f.rt)}\n${realpathSync(f.rt)}`), 'RT_HOME is read-only');
   assert.equal(cmdOf(calls[0])[0], 'pi');
-  assert.ok(!binds(calls[0]).some((p) => p.startsWith(`${join(f.rt, 'state')} `)), 'xcheck gets no RT_HOME write paths');
+  assert.ok(!binds(calls[0]).some((p) => p.startsWith(`${join(realpathSync(f.rt), 'state')} `)), 'xcheck gets no RT_HOME write paths');
 });
 
 // A2: no bwrap -> the role refuses to start. The fake pi never runs and nothing runs unsandboxed.
@@ -136,9 +139,9 @@ test('A2: with bwrap absent, rt-agent refuses to start the role (non-zero, clear
 
 // A3: real bwrap. The agent command deletes the whole RT_HOME; config.env, bin/ and rt-sched.py must survive.
 // The temp RT_HOME is under the repo scratch dir, not /tmp: /tmp is writable in the sandbox, so a /tmp RT_HOME would not prove anything.
-test('A3: rm -rf "$RT_HOME" inside the sandbox leaves config.env, bin/ and rt-sched.py intact (read-only and writer roles)', (t) => {
-  const probe = spawnSync('bwrap', ['--ro-bind', '/', '/', '--dev-bind', '/dev', '/dev', '--proc', '/proc', 'true'], { encoding: 'utf8' });
-  assert.equal(probe.status, 0, `bwrap cannot run in this environment: ${probe.stderr}`);
+const BWRAP_OK = spawnSync('bwrap', ['--dev-bind', '/', '/', 'true'], { encoding: 'utf8' }).status === 0;
+const realBwrap = { skip: BWRAP_OK ? false : 'bwrap is not available here (Linux only)' };
+test('A3: rm -rf "$RT_HOME" inside the sandbox leaves config.env, bin/ and rt-sched.py intact (read-only and writer roles)', realBwrap, (t) => {
   for (const mode of ['ro', 'rw']) {
     const root = scratch(t, 'rm-');
     const rt = join(root, 'rt-loop');
@@ -238,4 +241,45 @@ test('F1d: rt-decide with a plain directory at RT_HOME/wt/<n> uses a workdir out
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const wd = readFileSync(seen, 'utf8').trim();
   assert.ok(!wd.startsWith(realpathSync(f.rt)), `workdir ${wd} is outside RT_HOME`);
+});
+
+// Real bwrap: what a model process can and cannot touch under RT_HOME.
+function realHome(t) {
+  const root = scratch(t, 'real-');
+  const rt = join(root, 'rt-loop');
+  for (const d of ['bin', 'state', '.pi-agent']) mkdirSync(join(rt, d), { recursive: true });
+  writeFileSync(join(rt, '.pi-agent', 'models.json'), '{}\n');
+  writeFileSync(join(rt, '.notify.env'), 'RT_NOTIFY_WEBHOOK_KEY=secret-for-test\n');
+  writeFileSync(join(rt, 'config.env'), 'RT_MODEL=m/x\n');
+  const wd = join(root, 'wd');
+  mkdirSync(wd);
+  const env = { ...process.env, RT_HOME: rt };
+  delete env.RT_BWRAP; delete env.RT_SANDBOXED; delete env.RT_AGENT_SANDBOX;
+  const sb = (mode, script, extra = {}) => spawnSync(join(BIN, 'rt-sandbox'), [mode, wd, 'sh', '-c', script], { env: { ...env, ...extra }, encoding: 'utf8' });
+  return { rt, wd, sb };
+}
+
+test('A5: the harness dir RT_HOME/.pi-agent is writable but its provider config is not (ro and rw)', realBwrap, (t) => {
+  for (const mode of ['ro', 'rw']) {
+    const { rt, sb } = realHome(t);
+    const r = sb(mode, 'echo tok > "$RT_HOME/.pi-agent/auth.json" && echo wrote; echo x >> "$RT_HOME/.pi-agent/models.json" 2>/dev/null || echo blocked');
+    assert.match(r.stdout, /wrote/, `${mode}: ${r.stderr}`);
+    assert.match(r.stdout, /blocked/, `${mode}: models.json must be read-only`);
+    assert.equal(readFileSync(join(rt, '.pi-agent', 'models.json'), 'utf8'), '{}\n');
+  }
+});
+
+test('A6: RT_HOME/.notify.env reads as empty and RT_NOTIFY_WEBHOOK_* are unset inside the sandbox', realBwrap, (t) => {
+  const { sb } = realHome(t);
+  const r = sb('rw', 'printf "[%s]" "$(cat "$RT_HOME/.notify.env")"; printf "{%s}" "${RT_NOTIFY_WEBHOOK_URL:-}"', { RT_NOTIFY_WEBHOOK_URL: 'http://127.0.0.1:9/x' });
+  assert.equal(r.stdout, '[]{}', r.stderr);
+});
+
+test('A7: an ro sandbox nested inside rw cannot write RT_HOME/state; the rw parent can', realBwrap, (t) => {
+  const { rt, wd, sb } = realHome(t);
+  const inner = `"${join(BIN, 'rt-sandbox')}" ro "${wd}" sh -c 'echo x > "$RT_HOME/state/inner" 2>/dev/null && echo inner-wrote || echo inner-blocked'`;
+  const r = sb('rw', `echo x > "$RT_HOME/state/outer" && echo outer-wrote; ${inner}`);
+  assert.match(r.stdout, /outer-wrote/, r.stderr);
+  assert.match(r.stdout, /inner-blocked/, r.stdout + r.stderr);
+  assert.equal(existsSync(join(rt, 'state', 'inner')), false);
 });
