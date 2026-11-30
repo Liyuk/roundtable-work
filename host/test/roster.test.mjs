@@ -20,7 +20,7 @@ printf 'Verdict: pass\\nno findings\\n'
 const readLines = (p) => (existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean) : []);
 
 // host/ copied as <base>/host (RT_HOME) next to <base>/runtime, so host/bin reaches runtime/lib as in the repo.
-function sandbox(t) {
+function sandbox(t, extraConfig = '') {
   const base = mkdtempSync(join(tmpdir(), 'rt-roster-'));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const root = join(base, 'host');
@@ -29,7 +29,7 @@ function sandbox(t) {
     if (!SKIP.has(name)) cpSync(join(hostDir, name), join(root, name), { recursive: true });
   }
   cpSync(join(hostDir, '..', 'runtime'), join(base, 'runtime'), { recursive: true });
-  writeFileSync(join(root, 'config.env'), `RT_HARNESS=pi\nRT_MODEL=${MAIN}\nRT_DECIDER_MODEL=${VERIFY}\nRT_XCHECK_MODEL=xcheck-model\n`);
+  writeFileSync(join(root, 'config.env'), `RT_HARNESS=pi\nRT_MODEL=${MAIN}\nRT_DECIDER_MODEL=${VERIFY}\nRT_XCHECK_MODEL=xcheck-model\n${extraConfig}`);
   const fakebin = join(base, 'fakebin');
   mkdirSync(fakebin);
   writeFileSync(join(fakebin, 'pi'), FAKE_PI, { mode: 0o755 });
@@ -50,18 +50,21 @@ test('rt-agent --routing-facts lists exactly the seven standing roles', (t) => {
   assert.deepEqual(listed, ROLES);
 });
 
+const DECIDER_TIER = new Set(['verifier', 'security']);   // ordinary fixer rounds are on the development tier (policy.md)
+
 test('rt-agent --model gives each standing role its model; verifier and security use the decider model', (t) => {
   const { run } = sandbox(t);
   const modelOf = (role) => run('bin/rt-agent', ['--model', role]).stdout.trim();
   for (const role of ROLES) {
-    const expected = role === 'verifier' || role === 'security' ? VERIFY : MAIN;
+    const expected = DECIDER_TIER.has(role) ? VERIFY : MAIN;
     assert.equal(modelOf(role), expected, role);
   }
 });
 
-test('every legacy alias in ROLE_ALIASES resolves to the model of its canonical role', (t) => {
+test('every legacy alias in ROLE_ALIASES resolves to the model of its canonical role (opus-fix is the escalation tier)', (t) => {
   const { run } = sandbox(t);
   for (const [alias, role] of Object.entries(ROLE_ALIASES)) {
+    if (alias === 'opus-fix') continue;   // rt-agent opus-fix: fixer permissions, decider-tier model (tested below)
     const r = run('bin/rt-agent', ['--model', alias]);
     assert.equal(r.status, 0, `${alias}: ${r.stderr}`);
     assert.equal(r.stdout.trim(), run('bin/rt-agent', ['--model', role]).stdout.trim(), alias);
@@ -90,4 +93,62 @@ test('a verifier call is a fresh session (no session, no edit tools) on the deci
   const [call] = modelCalls();
   assert.match(call, /--model verify-model/);
   assert.match(call, /--no-session --exclude-tools edit,write/);
+});
+
+test('pi ordinary fixer runs on RT_MODEL; the escalation round (opus-fix) runs as fixer on RT_DECIDER_MODEL', (t) => {
+  const { run, wd, modelCalls } = sandbox(t);
+  for (const role of ['fixer', 'opus-fix']) {
+    const r = run('bin/rt-agent', [role, wd, join(wd, `${role}.txt`)], { input: 'fix this\n' });
+    assert.equal(r.status, 0, r.stderr);
+  }
+  const [fixer, escalation] = modelCalls();
+  assert.match(fixer, new RegExp(`--model ${MAIN}`));
+  assert.match(escalation, /--model verify-model/);
+  for (const call of [fixer, escalation]) {   // same fixer permissions: edit tools kept
+    assert.match(call, /--no-session/);
+    assert.doesNotMatch(call, /--exclude-tools/);
+  }
+  assert.equal(run('bin/rt-agent', ['--model', 'fixer']).stdout.trim(), MAIN);
+  assert.equal(run('bin/rt-agent', ['--model', 'opus-fix']).stdout.trim(), VERIFY);
+});
+
+test('RT_PI_MODEL_OPUS_FIX applies to the escalation round only; RT_PI_MODEL_FIXER to ordinary fixer only', (t) => {
+  const esc = sandbox(t, 'RT_PI_MODEL_OPUS_FIX=escalation-model\n').run;
+  assert.equal(esc('bin/rt-agent', ['--model', 'opus-fix']).stdout.trim(), 'escalation-model');
+  assert.equal(esc('bin/rt-agent', ['--model', 'fixer']).stdout.trim(), MAIN);
+  const fix = sandbox(t, 'RT_PI_MODEL_FIXER=fix-model\n').run;
+  assert.equal(fix('bin/rt-agent', ['--model', 'fixer']).stdout.trim(), 'fix-model');
+  assert.equal(fix('bin/rt-agent', ['--model', 'opus-fix']).stdout.trim(), VERIFY);
+  const codex = sandbox(t, 'RT_HARNESS=codex\nRT_CODEX_MODEL=codex-default\nRT_CODEX_MODEL_OPUS_FIX=codex-esc\n').run;
+  assert.equal(codex('bin/rt-agent', ['--model', 'opus-fix']).stdout.trim(), 'codex-esc');
+  assert.equal(codex('bin/rt-agent', ['--model', 'fixer']).stdout.trim(), 'codex-default');
+  const codexPlain = sandbox(t, 'RT_HARNESS=codex\nRT_CODEX_MODEL=codex-default\n').run;
+  assert.equal(codexPlain('bin/rt-agent', ['--model', 'opus-fix']).stdout.trim(), 'codex-default');
+});
+
+test('legacy per-role pi keys are honored for the canonical role', (t) => {
+  const cases = { RT_PI_MODEL_DECIDER: 'verifier', RT_PI_MODEL_THREAT: 'security',
+    RT_PI_MODEL_EXPLOIT: 'security', RT_PI_MODEL_ACCEPTOR: 'verifier', RT_PI_MODEL_XCHECK: 'reviewer' };
+  for (const [key, role] of Object.entries(cases)) {
+    const { run } = sandbox(t, `${key}=legacy-model\n`);
+    assert.equal(run('bin/rt-agent', ['--model', role]).stdout.trim(), 'legacy-model', key);
+  }
+});
+
+test('legacy per-role codex keys are honored for the canonical role', (t) => {
+  const cases = { RT_CODEX_MODEL_DECIDER: 'verifier', RT_CODEX_MODEL_THREAT: 'security' };
+  for (const [key, role] of Object.entries(cases)) {
+    const { run } = sandbox(t, `RT_HARNESS=codex\nRT_CODEX_MODEL=codex-default\n${key}=legacy-model\n`);
+    assert.equal(run('bin/rt-agent', ['--model', role]).stdout.trim(), 'legacy-model', key);
+    assert.equal(run('bin/rt-agent', ['--model', 'developer']).stdout.trim(), 'codex-default', key);
+  }
+});
+
+test('the canonical per-role key wins over a legacy key when both are set', (t) => {
+  const { run } = sandbox(t, 'RT_PI_MODEL_DECIDER=legacy-verify\nRT_PI_MODEL_VERIFIER=canon-verify\n'
+    + 'RT_PI_MODEL_THREAT=legacy-sec\nRT_PI_MODEL_SECURITY=canon-sec\n');
+  assert.equal(run('bin/rt-agent', ['--model', 'security']).stdout.trim(), 'canon-sec');
+  assert.equal(run('bin/rt-agent', ['--model', 'verifier']).stdout.trim(), 'canon-verify');
+  const codex = sandbox(t, 'RT_HARNESS=codex\nRT_CODEX_MODEL_SECURITY=canon-sec\nRT_CODEX_MODEL_THREAT=legacy-sec\n').run;
+  assert.equal(codex('bin/rt-agent', ['--model', 'security']).stdout.trim(), 'canon-sec');
 });

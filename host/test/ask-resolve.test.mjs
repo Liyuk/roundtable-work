@@ -75,7 +75,7 @@ test('a scope ask (goal change) with a recommendation is NOT resolved by chief: 
 test('a direction ask with a recommendation is also resolved by chief', (t) => {
   const { decided, supervisor } = runWorker(t, 'ask\ndirection\nWhich way?\noptions: x | y\nrecommendation: y\n');
   assert.equal(decided, false);
-  assert.match(supervisor, /\by\b/);
+  assert.match(supervisor, /^Chief resolved an in-scope question with its recommendation \(ask policy; the owner and rt-decide were not used\):\n\ny$/m);
 });
 
 test('credentials, destructive and production asks still go to the owner, with or without a recommendation', (t) => {

@@ -7,7 +7,12 @@ wt="$1"; base="$2"; title="${3:-}"
 mb=$(git -C "$wt" merge-base "$base" HEAD) || exit 0
 files=$(git -C "$wt" diff --name-only "$mb"...HEAD)
 if grep -qE '^(scripts/|\.github/|runtime/|\.agents/skills/|profiles/)|(^|/)templates/' <<<"$files"; then echo "touches scripts/.github/runtime/skills/profiles/templates"; exit 0; fi
-hit=$(node "$(dirname "$0")/rt-policy.mjs" security <<<"$files")   # security trigger set (runtime/lib/security-triggers.mjs): whole path tokens
+# Security trigger set (runtime/lib/security-triggers.mjs): substring match on each changed path.
+# Fail closed: if the check itself cannot run, treat the diff as triggered rather than skipping Gate 2.
+if ! hit=$(node "$(dirname "$0")/rt-policy.mjs" security <<<"$files"); then
+  echo "rt-risk: security trigger check failed; treating the diff as high-risk" >&2
+  hit="(security trigger check failed)"
+fi
 if [ -n "$hit" ]; then echo "high-risk path: $hit"; exit 0; fi
 lines=$(git -C "$wt" diff --numstat "$mb"...HEAD | awk '$1!="-"{s+=$1+$2} END{print s+0}')
 if [ "$lines" -gt 400 ]; then echo "$lines changed lines (>400)"; exit 0; fi
