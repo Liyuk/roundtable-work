@@ -33,6 +33,10 @@ function sandbox(t, extraConfig = '') {
   const fakebin = join(base, 'fakebin');
   mkdirSync(fakebin);
   writeFileSync(join(fakebin, 'pi'), FAKE_PI, { mode: 0o755 });
+  // rt-delegate uses GNU timeout; macOS runners have none, so a pass-through stand-in drops its options and duration.
+  if (spawnSync('sh', ['-c', 'command -v timeout']).status !== 0) {
+    writeFileSync(join(fakebin, 'timeout'), '#!/bin/sh\nwhile case "$1" in -*) true;; *) false;; esac; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
+  }
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(RT_|GH_|GITHUB_)/.test(k)));
   const env = { ...inherited, PATH: `${fakebin}:${process.env.PATH}`, RT_HOME: root, FAKE_MODEL_LOG: join(base, 'model.log') };
   const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { cwd: root, env, encoding: 'utf8', timeout: 30_000, ...opts });
