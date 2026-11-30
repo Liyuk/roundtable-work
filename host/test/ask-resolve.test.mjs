@@ -86,6 +86,13 @@ test('credentials, destructive and production asks still go to the owner, with o
   }
 });
 
+test('a scope ask with red-line content stops for the owner, not rt-decide', (t) => {
+  const { decided, log, supervisor } = runWorker(t, 'ask\nscope\nRotate the deploy secret and delete old credentials now?\noptions: rotate | skip\nrecommendation: rotate\n');
+  assert.equal(decided, false);
+  assert.match(log, /asked owner \(/);
+  assert.doesNotMatch(supervisor, /rotate/);
+});
+
 test('an in-scope ask without a recommendation still goes to rt-decide', (t) => {
   const { decided, log } = runWorker(t, 'ask\nscope\nWhich option?\n');
   assert.equal(decided, true);

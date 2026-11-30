@@ -12,6 +12,7 @@ test('1. rule table: first matching rule wins, in order', () => {
     ['owner question: credentials', card({ category: 'credentials', scopeKind: 'acceptance-needs-files' }), { outcome: 'block', reason: 'owner-question' }],
     ['owner question: destructive', card({ category: 'destructive', recommendation: 'A' }), { outcome: 'block', reason: 'owner-question' }],
     ['owner question: production', card({ category: 'production' }), { outcome: 'block', reason: 'owner-question' }],
+    ['owner question: scope with red-line text', card({ category: 'scope', question: 'Rotate the deploy secret and delete old credentials now?', options: ['rotate', 'skip'], recommendation: 'rotate' }), { outcome: 'block', reason: 'owner-question' }],
     ['rule 2: expand touch set', card({ scopeKind: 'acceptance-needs-files', evidence: ['a.mjs', 'b.mjs'] }), { outcome: 'resolve', resolution: 'expand-touch-set', paths: ['a.mjs', 'b.mjs'], rule: 'acceptance-needs-files' }],
     ['rule 2: more than 5 paths decomposes', card({ scopeKind: 'acceptance-needs-files', evidence: ['1', '2', '3', '4', '5', '6'] }), { outcome: 'resolve', resolution: 'decompose', paths: ['1', '2', '3', '4', '5', '6'], rule: 'acceptance-needs-files' }],
     ['rule 3: isolated reading', card({ scopeKind: 'criterion-unreliable' }), { outcome: 'resolve', resolution: 'isolated-reading', choice: 'A', rule: 'criterion-unreliable' }],

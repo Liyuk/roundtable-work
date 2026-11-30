@@ -29,7 +29,8 @@ if (cmd === 'role') {
     recommendation: field('recommendation'),
     options: field('options')?.split('|').map((option) => option.trim()),
   };
-  const verdict = isGoalChange(card) ? { outcome: 'block', reason: 'goal-change' } : resolveAsk({ card });
+  const ask = resolveAsk({ card });
+  const verdict = isGoalChange(card) && ask.reason !== 'owner-question' ? { outcome: 'block', reason: 'goal-change' } : ask;
   process.stdout.write(`${JSON.stringify(verdict)}\n`);
 } else {
   process.stderr.write('usage: rt-policy.mjs role <name> | aliases | security | ask <DECISION file>\n');
