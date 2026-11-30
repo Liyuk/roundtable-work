@@ -336,7 +336,7 @@ block_issue(){ # owner|internal reason  (owner: a human decides; internal: a loo
 # loop-internal failures (#647): retried with a budget per head SHA; the owner is alerted (rt:blocked, internal) only when it is used up
 retry_ok(){ # 0 = one more try for this head, 1 = the 3 retries are used up
   local head; head=$(git -C "$WT" rev-parse --short=7 HEAD)
-  [ "$(cget retry_head)" = "$head" ] || { cset retry_head "$head"; cset retry_n 0; }
+  [ "$(cget retry_head)" = "$head" ] || { cset retry_head "\"$head\""; cset retry_n 0; }
   [ "$(cinc retry_n)" -le 3 ]
 }
 backoff_queue(){ # reason : requeue with a backoff of 15 / 60 / 240 min (by retry number); no owner comment, one ledger line

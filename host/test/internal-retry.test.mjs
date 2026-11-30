@@ -58,7 +58,7 @@ appendFileSync(process.env.FAKE_BRIDGE_LOG, JSON.stringify(args) + body + '\\n')
 `;
 
 function git(cwd, ...args) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' } });
   assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
 }
@@ -72,7 +72,8 @@ function setup(t, { seq = {}, wakes = {}, env = {} }) {
   git(box, 'init', '-q', '--bare', origin);
   git(box, 'init', '-q', '-b', 'main', repo);
   writeFileSync(join(repo, 'README.md'), 'base\n');
-  git(repo, 'add', '.'); git(repo, 'commit', '-q', '-m', 'base');
+  // The message is chosen so the base short SHA (7e45774) is all digits+e+digits; rt-state's JSON parse turns it into Infinity (retry_head).
+  git(repo, 'add', '.'); git(repo, 'commit', '-q', '-m', 'base 761');
   git(repo, 'remote', 'add', 'origin', origin); git(repo, 'push', '-q', 'origin', 'main');
   git(repo, 'checkout', '-q', '-b', `rt/${N}-pi`); git(repo, 'push', '-q', '-u', 'origin', `rt/${N}-pi`); git(repo, 'checkout', '-q', 'main');
   mkdirSync(join(home, 'wt'));
