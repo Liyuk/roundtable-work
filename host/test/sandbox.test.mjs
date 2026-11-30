@@ -7,6 +7,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// These tests start their own sandboxes; an inherited RT_SANDBOXED (a worker already inside the host sandbox) would skip them.
+delete process.env.RT_SANDBOXED;
+
 const hostDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = join(hostDir, 'bin');
 const SCRATCH = join(hostDir, '..', '.roundtable', 'scratch', 'w1');
