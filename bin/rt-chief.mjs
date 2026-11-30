@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { startFrontChief, statusOf } from '../runtime/lib/front-chief.mjs';
 import { childEnv, createAdapterLauncher } from '../runtime/lib/agent-adapter.mjs';
-import { loadHarnessConfig, selectHarness } from '../runtime/lib/harness.mjs';
+import { dispatchTarget, loadHarnessConfig } from '../runtime/lib/harness.mjs';
 import { createWriteProxy, runHostCommand, startWriteProxy } from '../runtime/lib/gh-write-proxy.mjs';
 import { loadRouting, routingFacts } from '../runtime/lib/routing.mjs';
 import { assembleRolePrompt } from '../runtime/lib/role-prompt.mjs';
@@ -39,8 +39,11 @@ export async function main(argv, deps = {}) {
       return 0;
     }
     if (command !== 'start') { stderr.write(USAGE); return 1; }
-    const config = await loadHarnessConfig(deps.harnessConfig, readFile); // fails closed on an unknown harness, before any spawn
-    const chief = selectHarness(config.roles.chief);
+    const config = await loadHarnessConfig(deps.harnessConfig, readFile); // fails closed on an invalid table, before any spawn
+    const routing = flag(rest, '--routing');
+    const facts = routing ? routingFacts(await loadRouting(routing), Date.now()) : undefined;
+    // The chief must be a dispatch row; a native chief is the main session and is never started as a process. RT_AGENT_BIN, when set, is the executable for that row.
+    const target = dispatchTarget(config, 'chief', { model: facts?.roles.chief.model }, { env, command: env.RT_AGENT_BIN });
     const socketDir = await mkdtemp(join(tmpdir(), 'rt-gh-'));
     const socketPath = join(socketDir, 'gh.sock');
     const proxy = await startWriteProxy({ socketPath, proxy: createWriteProxy({ repo: env.RT_GH_REPO, execute: (cmd) => (deps.execute ?? runHostCommand)({ ...cmd, cwd: workspace }) }) });
@@ -49,13 +52,11 @@ export async function main(argv, deps = {}) {
       const root = join(workspace, '.roundtable');
       const recordUsage = (row) => recordUsageRow(root, row);
       const launch = deps.launch ?? (env.RT_AGENT_BIN
-        ? defaultLaunch(env.RT_AGENT_BIN, { ...childEnv(env), RT_GH_PROXY_SOCKET: socketPath })
-        : createAdapterLauncher({ adapter: chief, command: chief.name, env, spawnFn: spawn, proxySocket: socketPath, recordUsage }));
-      const routing = flag(rest, '--routing');
-      const model = routing ? routingFacts(await loadRouting(routing), Date.now()).roles.chief.model : undefined;
+        ? defaultLaunch(target.command, { ...childEnv(env), RT_GH_PROXY_SOCKET: socketPath })
+        : createAdapterLauncher({ adapter: target.adapter, command: target.command, env, spawnFn: spawn, proxySocket: socketPath, recordUsage }));
       const roleFile = flag(rest, '--role-prompt');
       const rolePrompt = roleFile ? await readFile(roleFile, 'utf8') : await assembleRolePrompt('chief', { readFile });
-      const result = await startFrontChief({ workspace, launch, rolePrompt, readFile, issue: env.RT_ISSUE, model });
+      const result = await startFrontChief({ workspace, launch, rolePrompt, readFile, issue: env.RT_ISSUE, model: target.model });
       if (!result.started) { stderr.write('already running: another front Chief session holds the lock\n'); return 3; }
       stdout.write(`${JSON.stringify(result)}\n`);
       return 0;

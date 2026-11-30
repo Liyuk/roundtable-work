@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { ROLES } from '../../runtime/lib/routing.mjs';
 import { fixMain, reviewMain } from '../../scripts/rt-entry.mjs';
 
 const exec = promisify(execFile);
@@ -35,13 +36,16 @@ async function setup(t) {
   await mkdir(workspace);
   const log = join(dir, 'calls.jsonl');
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, RT_FAKE_LOG: log, GH_TOKEN: 'fake-token' };
-  const config = async (roles, implementerRole = 'developer') => {
+  // Settings table: every role is a dispatch row on the named harness (default pi) with the routing fixture's model.
+  const config = async (overrides, implementerRole = 'developer') => {
     const file = join(dir, 'harness.json');
-    const allPi = { chief: 'pi', developer: 'pi', fixer: 'pi', reviewer: 'pi', researcher: 'pi', verifier: 'pi', security: 'pi' };
-    await writeFile(file, JSON.stringify({ roles: { ...allPi, ...roles }, implementerRole }));
+    const roles = Object.fromEntries(ROLES.map((role) => [role, { mode: 'dispatch', harness: 'pi', model: `test-${role}` }]));
+    for (const [role, harness] of Object.entries(overrides)) roles[role] = { mode: 'dispatch', harness, model: `test-${role}` };
+    await writeFile(file, JSON.stringify({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles, implementerRole }));
     return file;
   };
-  return { dir, workspace, log, env, config };
+  const pi = await config({});
+  return { dir, workspace, log, env, config, pi };
 }
 
 const readCalls = async (log) => (await readFile(log, 'utf8').catch(() => '')).split('\n').filter(Boolean).map((line) => JSON.parse(line));
@@ -57,10 +61,10 @@ function sinks() {
 
 const deps = (s, env, extra = {}) => ({ env, stdout: s.stdout, stderr: s.stderr, git: async () => SHA, ...extra });
 
-test('rt-fix: reads the default config, invokes pi once in the workspace without GH_TOKEN', async (t) => {
-  const { workspace, log, env } = await setup(t);
+test('rt-fix: reads the dispatch config, invokes pi once in the workspace without GH_TOKEN', async (t) => {
+  const { workspace, log, env, pi } = await setup(t);
   const s = sinks();
-  const code = await fixMain(['--workspace', workspace, '--task', TASK, '--routing', ROUTING], deps(s, env));
+  const code = await fixMain(['--workspace', workspace, '--task', TASK, '--routing', ROUTING, '--config', pi], deps(s, env));
   assert.equal(code, 0, s.out.stderr);
   const calls = await readCalls(log);
   assert.equal(calls.length, 1);
@@ -76,12 +80,12 @@ test('rt-fix: reads the default config, invokes pi once in the workspace without
 });
 
 test('rt-fix: the run prompt carries the routing block with the developer model from the routing file', async (t) => {
-  const { workspace, log, env } = await setup(t);
+  const { workspace, log, env, pi } = await setup(t);
   const s = sinks();
   const fixture = JSON.parse(await readFile(ROUTING, 'utf8'));
   const { harness, model } = fixture.windows[0].roles.developer;
   const now = Date.parse('2026-06-01T00:00:00Z');
-  assert.equal(await fixMain(['--workspace', workspace, '--task', TASK, '--routing', ROUTING], deps(s, env, { now })), 0, s.out.stderr);
+  assert.equal(await fixMain(['--workspace', workspace, '--task', TASK, '--routing', ROUTING, '--config', pi], deps(s, env, { now })), 0, s.out.stderr);
   const [call] = await readCalls(log);
   assert.ok(call.argv[3].includes('## Routing for this run'));
   assert.ok(call.argv[3].includes(`- developer: harness=${harness} model=${model} tier=`));
@@ -105,11 +109,11 @@ test('rt-fix: invalid routing file exits 1 and spawns nothing', async (t) => {
   assert.deepEqual(await readCalls(log), []);
 });
 
-test('rt-review: reads the default config, invokes pi with the head sha, in a separate process and session from the fix', async (t) => {
-  const { workspace, log, env } = await setup(t);
+test('rt-review: reads the dispatch config, invokes pi with the head sha, in a separate process and session from the fix', async (t) => {
+  const { workspace, log, env, pi } = await setup(t);
   const s = sinks();
-  assert.equal(await fixMain(['--workspace', workspace, '--task', TASK, '--routing', ROUTING], deps(s, env)), 0);
-  assert.equal(await reviewMain(['--workspace', workspace], deps(s, env)), 0, s.out.stderr);
+  assert.equal(await fixMain(['--workspace', workspace, '--task', TASK, '--routing', ROUTING, '--config', pi], deps(s, env)), 0);
+  assert.equal(await reviewMain(['--workspace', workspace, '--config', pi], deps(s, env)), 0, s.out.stderr);
   const [fix, review] = await readCalls(log);
   assert.equal(review.cmd, 'pi');
   assert.equal(review.argv[0], '--session-id');
@@ -122,11 +126,11 @@ test('rt-review: reads the default config, invokes pi with the head sha, in a se
 });
 
 test('rt-review: --gate0 file contents are the Gate 0 summary in the prompt', async (t) => {
-  const { dir, workspace, log, env } = await setup(t);
+  const { dir, workspace, log, env, pi } = await setup(t);
   const gate0 = join(dir, 'gate0.txt');
   await writeFile(gate0, 'npm test: exit 0, 42 passing');
   const s = sinks();
-  assert.equal(await reviewMain(['--workspace', workspace, '--gate0', gate0], deps(s, env)), 0);
+  assert.equal(await reviewMain(['--workspace', workspace, '--gate0', gate0, '--config', pi], deps(s, env)), 0);
   const [call] = await readCalls(log);
   assert.ok(call.argv[3].includes('npm test: exit 0, 42 passing'));
 });
@@ -177,11 +181,11 @@ test('missing --workspace or --task exits 1 and spawns nothing', async (t) => {
 });
 
 test('script wrappers: rt-fix.mjs and rt-review.mjs run the entry points and exit with their code', async (t) => {
-  const { workspace, log, env } = await setup(t);
+  const { workspace, log, env, pi } = await setup(t);
   await exec('git', ['init', '-q'], { cwd: workspace });
   await exec('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: workspace });
-  await exec(process.execPath, [fileURLToPath(new URL('rt-fix.mjs', SCRIPTS)), '--workspace', workspace, '--task', TASK, '--routing', ROUTING], { env });
-  await exec(process.execPath, [fileURLToPath(new URL('rt-review.mjs', SCRIPTS)), '--workspace', workspace], { env });
+  await exec(process.execPath, [fileURLToPath(new URL('rt-fix.mjs', SCRIPTS)), '--workspace', workspace, '--task', TASK, '--routing', ROUTING, '--config', pi], { env });
+  await exec(process.execPath, [fileURLToPath(new URL('rt-review.mjs', SCRIPTS)), '--workspace', workspace, '--config', pi], { env });
   const calls = await readCalls(log);
   assert.deepEqual(calls.map((c) => c.cmd), ['pi', 'pi']);
   assert.ok(calls[1].argv[3].includes('Review the change at head'));
