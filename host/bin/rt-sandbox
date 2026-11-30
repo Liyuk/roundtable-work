@@ -15,9 +15,7 @@ mode="${1:?mode ro|rw}"; wd="${2:?workdir}"; shift 2; [ "${1:-}" = -- ] && shift
 case "$mode" in ro|rw) ;; *) echo "rt-sandbox: bad mode $mode" >&2; exit 2;; esac
 RT_HOME="${RT_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 [ "${RT_AGENT_SANDBOX:-1}" = 0 ] && exec "$@"
-[ -n "${RT_SANDBOXED:-}" ] && [ "$mode" = rw ] && exec "$@"
 bw="${RT_BWRAP:-bwrap}"
-command -v "$bw" >/dev/null 2>&1 || { echo "rt-sandbox: bwrap not found; refusing to run unsandboxed (install bubblewrap)" >&2; exit 3; }
 wd=$(cd "$wd" && pwd -P) || { echo "rt-sandbox: workdir not found" >&2; exit 2; }
 home=$(cd "$RT_HOME" && pwd -P) || { echo "rt-sandbox: RT_HOME not found" >&2; exit 2; }
 inside(){ case "$1/" in "${2%/}/"*) return 0;; esac; return 1; }   # $1 is $2 or under it
@@ -25,6 +23,8 @@ inside(){ case "$1/" in "${2%/}/"*) return 0;; esac; return 1; }   # $1 is $2 or
 if inside "$home" "$wd" || inside "$wd" "$home/bin" || inside "$wd" "$home/lib"; then
   echo "rt-sandbox: workdir $wd would expose RT_HOME scripts or config for writing; refusing" >&2; exit 2
 fi
+[ -n "${RT_SANDBOXED:-}" ] && [ "$mode" = rw ] && exec "$@"   # already inside a sandbox: rw keeps the parent mounts
+command -v "$bw" >/dev/null 2>&1 || { echo "rt-sandbox: bwrap not found; refusing to run unsandboxed (install bubblewrap)" >&2; exit 3; }
 a=(--dev-bind / / --ro-bind "$home" "$home" --die-with-parent)
 rw=("$wd" "$home/.pi-agent")
 if [ "$mode" = rw ]; then
