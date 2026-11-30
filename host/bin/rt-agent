@@ -116,9 +116,9 @@ rf="$out.routing.md"; routing_facts "$mtier" >"$rf" 2>/dev/null && [ -s "$rf" ] 
 
 if [ "$H" = pi ]; then
   a=(-p --model "$model")
-  for f in "${sys[@]}"; do a+=(--append-system-prompt "$f"); done
+  for f in ${sys[@]+"${sys[@]}"}; do a+=(--append-system-prompt "$f"); done
   case "$role" in
-    chief) cont=(); ls "$sdir/"*.jsonl >/dev/null 2>&1 && cont=(--continue); a+=(--session-dir "$sdir" "${cont[@]}");;
+    chief) cont=(); ls "$sdir/"*.jsonl >/dev/null 2>&1 && cont=(--continue); a+=(--session-dir "$sdir" ${cont[@]+"${cont[@]}"});;
     reviewer|verifier|security) a+=(--no-session --exclude-tools edit,write);;
     *) a+=(--no-session);;
   esac
@@ -154,7 +154,7 @@ case "$role" in
   chief|developer|fixer|researcher|reviewer) sb=danger-full-access;;
 esac
 if [ "${#sys[@]}" -gt 0 ]; then   # codex has no --append-system-prompt: put the role prompts in front of the task
-  pre=""; for f in "${sys[@]}"; do [ -f "$f" ] && pre="$pre$(cat "$f")"$'\n\n'; done
+  pre=""; for f in ${sys[@]+"${sys[@]}"}; do [ -f "$f" ] && pre="$pre$(cat "$f")"$'\n\n'; done
   prompt="=== ROLE INSTRUCTIONS (system) ===
 $pre=== TASK ===
 $prompt"

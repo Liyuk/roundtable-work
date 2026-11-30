@@ -86,7 +86,8 @@ test('rt-delegate accepts the seven roles and every legacy alias', (t) => {
   const { run, wd, card } = sandbox(t);
   for (const role of [...ROLES, ...Object.keys(ROLE_ALIASES)]) {
     const r = run('bin/rt-delegate', [role, card, wd]);
-    assert.equal(r.status, 0, `${role}: ${r.stderr}`);
+    const agentErr = () => { const d = join(wd, '..', 'host', 'logs', 'delegate'); return existsSync(d) ? readdirSync(d).filter(f => f.endsWith('.agent')).map(f => readFileSync(join(d, f), 'utf8')).join('') : ''; };
+    assert.equal(r.status, 0, `${role}: ${r.stderr}\n${r.status === 0 ? '' : agentErr()}`);
   }
 });
 
