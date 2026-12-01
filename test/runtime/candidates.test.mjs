@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,8 +46,8 @@ test('install writes the candidate file per role, last entry is the host model',
   const routingFile = join(dir, 'routing.json');
   writeFileSync(routingFile, JSON.stringify(routing));
   const target = join(dir, 'ws');
-  mkdirSync(target);
-  execFileSync(process.execPath, [installer, '--target', target, '--routing', routingFile, '--harness', 'claude']);
+  execFileSync('git', ['init', '-q', target]);
+  execFileSync(process.execPath, [installer, '--target', target, '--workspace-skill', '--routing', routingFile, '--harness', 'claude']);
   const table = JSON.parse(readFileSync(join(target, CANDIDATES_FILE), 'utf8'));
   for (const role of ROLES) {
     const list = table.roles[role];
@@ -85,8 +85,8 @@ test('doctor refuses a hand-edited candidate file naming the unauthorized model'
   const routingFile = join(dir, 'routing.json');
   writeFileSync(routingFile, JSON.stringify(routing));
   const target = join(dir, 'ws');
-  mkdirSync(target);
-  execFileSync(process.execPath, [installer, '--target', target, '--routing', routingFile, '--harness', 'claude']);
+  execFileSync('git', ['init', '-q', target]);
+  execFileSync(process.execPath, [installer, '--target', target, '--workspace-skill', '--routing', routingFile, '--harness', 'claude']);
   const file = join(target, CANDIDATES_FILE);
   const table = JSON.parse(readFileSync(file, 'utf8'));
   table.roles.chief = [{ harness: 'pi', model: 'example/rogue-model' }];
@@ -100,8 +100,8 @@ test('doctor --json prints the effective per-role candidate list', withTmp((dir)
   const routingFile = join(dir, 'routing.json');
   writeFileSync(routingFile, JSON.stringify(routing));
   const target = join(dir, 'ws');
-  mkdirSync(target);
-  execFileSync(process.execPath, [installer, '--target', target, '--routing', routingFile, '--harness', 'claude']);
+  execFileSync('git', ['init', '-q', target]);
+  execFileSync(process.execPath, [installer, '--target', target, '--workspace-skill', '--routing', routingFile, '--harness', 'claude']);
   const report = JSON.parse(execFileSync(process.execPath, [doctor, '--target', target, '--routing', routingFile, '--json'], { encoding: 'utf8' }));
   // The repo default is native: developer runs in the main session on its routed model, then the host model.
   assert.deepEqual(report.installation.candidates.developer, ['host-agent/example/pi-model', 'host-agent/example/host-model']);

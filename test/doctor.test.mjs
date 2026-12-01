@@ -36,8 +36,9 @@ test('doctor reports observed executables without asserting runtime capability',
 test('doctor --target reports what the installer put in a workspace', (t) => {
   const target = mkdtempSync(join(tmpdir(), 'rtw-doctor-'));
   t.after(() => rmSync(target, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', target]);
   assert.ok(run(cli, ['--target', target]).installation.skills.every((s) => !s.installed));
-  run(installer, ['--target', target]);
+  run(installer, ['--target', target, '--workspace-skill']);
   const inst = run(cli, ['--target', target]).installation;
   assert.ok(inst.skills.every((s) => s.installed && s.current));
   assert.ok(inst.claudeAgents.every((a) => a.installed));

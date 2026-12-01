@@ -1,9 +1,9 @@
 import { homedir } from 'node:os';
-import { relative, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { doctorReport } from './doctor.mjs';
-import { resolveProjectPaths } from './project-paths.mjs';
+import { IN_REPO_DIR, resolveProjectPaths } from './project-paths.mjs';
 import { installSkill, uninstallSkill } from './skill-install.mjs';
 
 // The rtd entry the `rtd` service unit runs (bin/rtd: `node runtime/rtd.mjs --work-root <root> --github --loop ...`).
@@ -64,7 +64,7 @@ export async function main(argv, deps = {}) {
     },
     async run() {
       const resolved = await paths();
-      const workRoot = resolved.layout === 'external' ? resolved.anchorRoot : resolved.inRepoDir;
+      const workRoot = resolved.layout === 'external' ? join(resolved.anchorRoot, IN_REPO_DIR) : resolved.inRepoDir;
       return launch([RTD, '--work-root', workRoot, '--github', '--loop', ...passthrough], { cwd: resolved.repoRoot, env });
     },
     async skill() {

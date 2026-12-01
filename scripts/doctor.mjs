@@ -72,7 +72,7 @@ async function inspect(target, routing) {
       team: await exists(join(target, '.roundtable', 'team.md')),
       policy: await exists(join(target, '.roundtable', 'policy.md')),
     },
-    installedVersion: installRecord?.skillVersion ?? null,
+    installedVersion: (await skillVersion(join(target, harnessDirs.claude))) ?? installRecord?.skillVersion ?? null,
     candidates: await candidatesOf(target, routing),
   };
 }
