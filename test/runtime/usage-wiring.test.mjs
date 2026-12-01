@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,6 +14,7 @@ const ROUTING = fileURLToPath(new URL('./routing-fixture.json', import.meta.url)
 const TASK = 'Fix the off-by-one in the pager';
 const NOW = 10_000_000;
 const dirs = [];
+after(() => Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true }))));
 
 async function tempDir() {
   const dir = await mkdtemp(join(tmpdir(), 'rt-wiring-'));
@@ -57,7 +58,6 @@ test('rt-fix: a production run with RT_ISSUE writes one usage row to the workspa
     { issue: rows[0].issue, role: rows[0].role, harness: rows[0].harness, model: rows[0].model, usageKnown: rows[0].usageKnown, inputTokens: rows[0].inputTokens, outputTokens: rows[0].outputTokens },
     { issue: '336', role: 'developer', harness: 'pi', model: fixture.windows[0].roles.developer.model, usageKnown: true, inputTokens: 100, outputTokens: 7 },
   );
-  await rm(dir, { recursive: true, force: true });
 });
 
 test('rt-fix: without RT_ISSUE no usage row is recorded and nothing is written under the state root', async () => {
@@ -68,7 +68,6 @@ test('rt-fix: without RT_ISSUE no usage row is recorded and nothing is written u
   const env = { PATH: `${bin}:${process.env.PATH}` };
   assert.equal(await fixMain(['--workspace', workspace, '--task', TASK, '--routing', ROUTING, '--config', await dispatchTable(dir)], { env, ...sinks() }), 0);
   await assert.rejects(access(join(workspace, '.roundtable', 'state')), { code: 'ENOENT' });
-  await rm(dir, { recursive: true, force: true });
 });
 
 test('watchdog: tokens-no-commit fires from usage rows persisted by a launch, loaded by the caller', async () => {
@@ -83,7 +82,6 @@ test('watchdog: tokens-no-commit fires from usage rows persisted by a launch, lo
   const findings = watchdog({ snapshot: { heartbeat, sinceLastMaterialProgressMs: 0 }, now: NOW, config: { events, ledger, issue: '336' } });
   const [finding] = findings.filter((f) => f.rule === 'budget-overflow');
   assert.equal(finding.evidence.spent, 499000 + 1000 + 100 + 7);
-  await rm(workRoot, { recursive: true, force: true });
 });
 
 test('ADAPTERS.pi and ADAPTERS.codex expose parseUsage that matches the module function', () => {

@@ -20,7 +20,9 @@ const LOCK_MODULE = process.env.RT_LOCK_MODULE
 const ANCHOR = await mkdtemp(join(tmpdir(), 'rt-lock-anchor-'));
 process.env.RTW_STATE_DIR = ANCHOR;
 after(() => rm(ANCHOR, { recursive: true, force: true }));
-const tmp = () => mkdtemp(join(tmpdir(), 'rt-lock-'));
+const made = [];
+const tmp = async () => { const dir = await mkdtemp(join(tmpdir(), 'rt-lock-')); made.push(dir); return dir; };
+after(() => Promise.all(made.map((dir) => rm(dir, { recursive: true, force: true }))));
 const exists = (p) => access(p).then(() => true, () => false);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // The path the caller acquires and the directory that (only) the anchor holds are deliberately different.
