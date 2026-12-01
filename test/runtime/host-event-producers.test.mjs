@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -97,8 +97,10 @@ test('a signed webhook delivery becomes a webhook event with no issue, keyed by 
 });
 
 test('the default host does not import or start the webhook listener', () => {
-  for (const file of ['../../runtime/rtd.mjs', '../../runtime/lib/daemon-loop.mjs']) {
+  const hostBin = readdirSync(new URL('../../host/bin/', import.meta.url)).map((f) => `../../host/bin/${f}`);
+  const files = ['../../runtime/rtd.mjs', '../../runtime/lib/daemon-loop.mjs', '../../host/rt-sched.py', '../../host/rt-work.sh', ...hostBin];
+  for (const file of files) {
     const src = readFileSync(new URL(file, import.meta.url), 'utf8');
-    assert.doesNotMatch(src, /webhook-listener/, `${file} must not reference the webhook listener`);
+    assert.doesNotMatch(src, /\bstart\(|createServer|webhook-listener/, `${file} must not start the webhook listener`);
   }
 });
