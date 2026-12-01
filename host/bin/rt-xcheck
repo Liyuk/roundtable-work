@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # rt-xcheck <worktree> <base-ref> <issue-n>
-# Gate 2: independent cross-check of a high-risk diff (same windowed harness as rt-agent; read-only).
+# Gate 2: independent cross-check of a high-risk diff (same windowed harness as rt-agent; read-only, under rt-sandbox).
 # First line of stdout is always: XCHECK: pass|fail|unavailable   (then FINDING lines).
 # A fail is only emitted when there is at least one in-scope high/critical finding.
 # Out-of-scope or medium/low findings are listed as FINDING followup rows (PR comment only; RT_AUTO_FOLLOWUPS=0 opens no issue); they do not fail the gate.
@@ -74,11 +74,11 @@ Reply format (strict):
   severity is critical|high|medium|low; scope is in|out.
 - Do not put host names, IPs, usernames, home-directory paths, or credentials in the findings. Do not fail the gate for style."
 if [ "$HARNESS" = pi ]; then
-  timeout --kill-after=30 "$TMO" pi -p --model "$MODEL" --no-session --exclude-tools edit,write \
+  timeout --kill-after=30 "$TMO" "$RT_HOME/bin/rt-sandbox" ro "$wt" pi -p --model "$MODEL" --no-session --exclude-tools edit,write \
     "$prompt" </dev/null >"$out" 2>"$err"
   rc=$?
 else
-  timeout --kill-after=30 "$TMO" "$CODEX" exec -m "$MODEL" --sandbox read-only \
+  timeout --kill-after=30 "$TMO" "$RT_HOME/bin/rt-sandbox" ro "$wt" "$CODEX" exec -m "$MODEL" --sandbox read-only \
     -C "$wt" --ephemeral --color never --skip-git-repo-check \
     -o "$out" "$prompt" </dev/null >/dev/null 2>"$err"
   rc=$?

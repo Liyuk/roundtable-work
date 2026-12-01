@@ -12,6 +12,46 @@ The table must define exactly these seven standing roles (`ROLES` in `runtime/li
 
 Tiers are ordered low to high: `economy`, `standard`, `strong`. A window's `reviewer` and `fixer` must be at least the `developer` tier, so review and repair are never graded below implementation. The `reviewer` must be `strong`; its second pass (below) runs under that role.
 
+## Execution modes: the settings table
+
+Where each role runs is set by a second table, the settings table in `runtime/harness.config.json` (validated by `validateModes` in `runtime/lib/harness.mjs`). It is keyed by role, uses the same seven canonical roles and legacy aliases as above, and resolves every role to one of two modes:
+
+- `native` (the default). The role runs as a native subagent of the main session. It is never launched as a process.
+- `dispatch`. The role is launched as a process on the named `harness` and `model`, and on nothing else.
+
+```json
+{
+  "version": 1,
+  "defaultMode": "native",
+  "mainSession": "host-agent",
+  "roles": {
+    "chief": { "mode": "native" },
+    "developer": { "mode": "dispatch", "harness": "pi", "model": "model-dev" }
+  },
+  "implementerRole": "developer",
+  "deny": []
+}
+```
+
+Naming. These are four distinct things, and none is a synonym for another:
+
+- **Modes** are `native` and `dispatch` only. They are never harness ids.
+- **Harnesses** are the registry entries in `HARNESSES` (`pi`, `codex`, `host-agent`).
+- **The main session** is `mainSession`, the in-process harness that runs native roles. It must declare native subagent capability (`subSession: true`); in this repo that is `host-agent`.
+- **Dispatch targets** are the `harness` and `model` of a `dispatch` row. A dispatch row may not name `host-agent`: the in-process host is not a dispatch target. `host-agent` is the in-process host that applies this table; it is not a third mode.
+
+Rules, all fail-closed (an error names the role or file and nothing is started):
+
+- Omitted roles inherit `defaultMode`, which must be `native`. A dispatch default would need a harness and model for every role.
+- A missing or malformed table, `version` other than 1, an unknown role name, an unknown mode, or a missing `mainSession` is refused.
+- A `dispatch` row needs a non-empty known `harness` (not `host-agent`) and a non-empty `model`. There is no implicit fallback to another harness.
+- A `native` row must not name a `harness` or `model`.
+- `mainSession` must declare `subSession: true`. If it does not, startup fails.
+- At launch, `dispatchTarget` is the only gate. It refuses a native role, and any attempt whose harness or model differs from the row (a `--config` flag, the routed facts, or an env override cannot widen it). It also refuses a dispatch harness that is not on PATH, or an explicit executor path that does not exist.
+- `rt-fix`, `rt-review`, and `rt-chief start` launch processes, so they need a dispatch row. Under the repo default they refuse, because every role is native.
+
+The repo default (`runtime/harness.config.json`) is `defaultMode: native` with no dispatch rows: every role runs in the main session. The example `examples/operator/harness.json` declares today's all-roles-on-pi behaviour as explicit dispatch on `pi`, with placeholder model ids. The force-pin `RT_FORCE_HARNESS=pi` in `host/config.env.example` is equivalent to that declaration.
+
 ## Legacy role aliases and the alias window
 
 `ROLE_ALIASES` in `runtime/lib/routing.mjs` maps legacy names to a canonical role. The canonical names resolve to themselves. Tables and config files may still use an alias key; `canonicalizeRoles` renames it to the canonical role, and two keys for one role are an error.
@@ -106,4 +146,5 @@ Tickets whose changes match none of these skip the security pass.
 ```text
 node --test test/runtime/routing.test.mjs
 node --test test/runtime/gates.test.mjs
+node --test test/runtime/harness-modes.test.mjs test/runtime/harness-config.test.mjs test/runtime/harness.test.mjs
 ```

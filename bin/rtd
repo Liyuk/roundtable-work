@@ -26,7 +26,6 @@ const HARNESS_CONFIG = new URL('../runtime/harness.config.json', import.meta.url
 const CONFIG_LAYERS = fileURLToPath(new URL('../runtime/lib/config-layers.mjs', import.meta.url));
 const VERSION_PIN = fileURLToPath(new URL('../runtime/lib/version-pin.mjs', import.meta.url));
 // bin/ is launch-only and may not import runtime modules, so these mirror runtime/lib/harness.mjs and supervisor/heartbeat.mjs.
-const IN_PROCESS_HARNESSES = new Set(['host-agent']);
 const HEARTBEAT_PATH = '.roundtable/state/heartbeat.json';
 const USAGE = 'usage: rtd install|uninstall|doctor [options]\n';
 const HINTS = {
@@ -175,7 +174,7 @@ function defaultProbes({ workspace }, platform) {
     },
     harnesses: async () => {
       const config = JSON.parse(await readFile(HARNESS_CONFIG, 'utf8'));
-      return [...new Set(Object.values(config.roles))].filter((n) => !IN_PROCESS_HARNESSES.has(n));
+      return [...new Set(Object.values(config.roles).filter((row) => row.mode === 'dispatch').map((row) => row.harness))];
     },
     harness: (name) => spawnSync(name, ['--version'], { stdio: 'ignore' }).status === 0,
     repoAccess: (repo) => spawnSync('gh', ['repo', 'view', ...(repo ? [repo] : [])], { cwd: workspace, stdio: 'ignore' }).status === 0,

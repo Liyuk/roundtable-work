@@ -21,6 +21,16 @@ const sessionPath = (dir) => join(dir, '.roundtable', 'state', 'front-chief-sess
 const lockPath = (dir) => join(dir, '.roundtable', 'state', 'front-chief.lock.d');
 const lockDir = (dir) => lockDirectoryFor({ lockPath: lockPath(dir), repoRoot: dir, anchorRoot: ANCHOR });
 const rec = (o) => JSON.stringify({ line: null, decision: null, why: '', pr: null, at: 0, ...o });
+// The chief launches only as a dispatch row: a settings table naming pi for chief, and a stub pi on PATH for the install check.
+async function chiefDispatch(dir) {
+  const bins = join(dir, 'bins');
+  await mkdir(bins, { recursive: true });
+  await writeFile(join(bins, 'pi'), '');
+  const harnessConfig = join(dir, 'harness.config.json');
+  await writeFile(harnessConfig, JSON.stringify({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles: { chief: { mode: 'dispatch', harness: 'pi', model: 'example/chief-model' } }, implementerRole: 'developer' }));
+  return { harnessConfig, env: { PATH: `${bins}:${process.env.PATH}` } };
+}
+
 const withWs = (fn) => async () => {
   const dir = await mkdtemp(join(tmpdir(), 'rt-fc-ws-'));
   try { await fn(dir); } finally { await rm(dir, { recursive: true, force: true }); }
@@ -148,7 +158,8 @@ test('cli: start while a session runs exits 3', withWs(async (dir) => {
   const first = startFrontChief({ workspace: dir, rolePrompt: ROLE, launch: async () => { reached(); await gate; return 0; } });
   await reachedP;
   const err = collector();
-  assert.equal(await main(['start', '--workspace', dir], { launch: async () => 0, stderr: err, stdout: collector() }), 3);
+  const { harnessConfig, env } = await chiefDispatch(dir);
+  assert.equal(await main(['start', '--workspace', dir], { launch: async () => 0, env, harnessConfig, stderr: err, stdout: collector() }), 3);
   open();
   await first;
 }));
@@ -165,7 +176,8 @@ process.stdin.on('end', () => writeFileSync(process.env.RT_OUT, JSON.stringify({
   await chmod(bin, 0o755);
   const roleFile = join(dir, 'role.md');
   await writeFile(roleFile, ROLE);
-  const code = await main(['start', '--workspace', dir, '--role-prompt', roleFile], { env: { PATH: process.env.PATH, RT_AGENT_BIN: bin, RT_OUT: outFile }, stderr: collector(), stdout: collector() });
+  const { harnessConfig } = await chiefDispatch(dir);
+  const code = await main(['start', '--workspace', dir, '--role-prompt', roleFile], { harnessConfig, env: { PATH: process.env.PATH, RT_AGENT_BIN: bin, RT_OUT: outFile }, stderr: collector(), stdout: collector() });
   assert.equal(code, 0);
   const got = JSON.parse(await readFile(outFile, 'utf8'));
   const { sessionId } = JSON.parse(await readFile(sessionPath(dir), 'utf8'));

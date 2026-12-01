@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, rm, mkdir } from 'node:fs/promises';
@@ -9,6 +9,7 @@ import { loadUsageLedger, recordUsageRow } from '../../runtime/lib/usage-ledger.
 import { detectStalls } from '../../runtime/lib/stall.mjs';
 
 const dirs = [];
+after(() => Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true }))));
 async function tempWorkRoot() {
   const dir = await mkdtemp(join(tmpdir(), 'rt-usage-'));
   dirs.push(dir);
@@ -51,7 +52,6 @@ test('launcher records one row per call; unknown usage gives usageKnown false an
   );
   assert.equal(typeof calls[0].wallMs, 'number');
   assert.equal(typeof calls[0].at, 'number');
-  await rm(workRoot, { recursive: true, force: true });
 });
 
 test('launcher without recordUsage keeps the original stdio (stdout inherited, no capture)', async () => {
@@ -80,5 +80,4 @@ test('persisted usage rows reload in a fresh call and tokens-no-commit fires fro
   const spent = detectStalls({ events: [{ type: 'commit', at: Date.now() - 60000, sha: 'c0' }], now: Date.now(), ledger: reloaded, issue: '336' });
   assert.deepEqual(spent.map((s) => s.signal), ['tokens-no-commit']);
   assert.equal(spent[0].evidence.spent, 499000 + 1000 + 100 + 7);
-  await rm(workRoot, { recursive: true, force: true });
 });

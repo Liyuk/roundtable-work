@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../bin/rtd';
@@ -182,8 +182,9 @@ test('text and json output contain no host names, IP addresses, usernames, or ho
 });
 
 // Config provenance: the global file lives in a temp dir, so the real home is never read.
-function configFixture(global, project) {
+function configFixture(t, global, project) {
   const root = mkdtempSync(join(tmpdir(), 'doctor-config-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   const globalPath = join(root, 'limits.json');
   const workspace = join(root, 'ws');
   writeFileSync(globalPath, JSON.stringify(global));
@@ -192,8 +193,8 @@ function configFixture(global, project) {
   return { workspace, probes: { config: (ws) => loadConfigLayers({ name: 'limits', workspace: ws, globalPath }) } };
 }
 
-test('doctor prints each effective config key with its layer and the rejected entries', async () => {
-  const { workspace, probes } = configFixture({ maxAttemptsPerAssignment: 1, allowAutoFollowups: true }, { maxWakeupsPerIssue: 2 });
+test('doctor prints each effective config key with its layer and the rejected entries', async (t) => {
+  const { workspace, probes } = configFixture(t, { maxAttemptsPerAssignment: 1, allowAutoFollowups: true }, { maxWakeupsPerIssue: 2 });
   const r = await doctor(['--workspace', workspace], probes);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^CONFIG maxAttemptsPerAssignment=1 \(global\)$/m);
@@ -202,8 +203,8 @@ test('doctor prints each effective config key with its layer and the rejected en
   assert.match(r.stdout, /^REJECTED global allowAutoFollowups: .+$/m);
 });
 
-test('an invalid layer file leaves exit code and checks unchanged and prints CONFIG unavailable', async () => {
-  const { workspace } = configFixture({}, {});
+test('an invalid layer file leaves exit code and checks unchanged and prints CONFIG unavailable', async (t) => {
+  const { workspace } = configFixture(t, {}, {});
   writeFileSync(join(workspace, '.roundtable', 'limits.json'), '{not json');
   const r = await doctor(['--workspace', workspace], { config: () => { throw new Error('bad'); } });
   assert.equal(r.status, 0, r.stderr);
@@ -211,8 +212,8 @@ test('an invalid layer file leaves exit code and checks unchanged and prints CON
   assert.doesNotMatch(r.stdout, /^CONFIG maxWakeupsPerIssue/m);
 });
 
-test('--json gives key to {value, layer} and the rejected list', async () => {
-  const { workspace, probes } = configFixture({ allowAutoFollowups: true }, { maxWakeupsPerIssue: 2 });
+test('--json gives key to {value, layer} and the rejected list', async (t) => {
+  const { workspace, probes } = configFixture(t, { allowAutoFollowups: true }, { maxWakeupsPerIssue: 2 });
   const body = jsonOf(await doctor(['--json', '--workspace', workspace], probes));
   assert.deepEqual(body.config.maxWakeupsPerIssue, { value: 2, layer: 'project' });
   assert.deepEqual(body.config.allowAutoFollowups, { value: false, layer: 'defaults' });
@@ -220,9 +221,11 @@ test('--json gives key to {value, layer} and the rejected list', async () => {
   assert.equal(body.ok, true);
 });
 
-test('the default config probe launches the layer module; HOME is a temp dir so no real config is read', async () => {
+test('the default config probe launches the layer module; HOME is a temp dir so no real config is read', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'doctor-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
   const workspace = mkdtempSync(join(tmpdir(), 'doctor-ws-'));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
   mkdirSync(join(workspace, '.roundtable'), { recursive: true });
   writeFileSync(join(workspace, '.roundtable', 'limits.json'), JSON.stringify({ maxWakeupsPerIssue: 2 }));
   const { config, ...probes } = PASSING;
