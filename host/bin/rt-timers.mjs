@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // rt-timers.mjs <root> [nowMs]: fires every due timer of <root> into its event inbox. Stdout: the number of accepted
 // events. Stderr: `dropped <n>`, the duplicate firings the inbox dropped (source_event_id already in the inbox).
+// The optional nowMs argument is for tests (a fake clock). Production callers omit it and fire at Date.now().
 // rt-timers.mjs wait <root> <issue> <unblockAt>: a worker's `wait` decision writes its due timer (waitRelease); the worker exits.
 // rt-timers.mjs recurring <root> <issue> <at> <cadenceMs>: the card's recurring timer `cadence:<issue>`; an existing one is kept.
 import { existsSync, readFileSync } from 'node:fs';
@@ -26,7 +27,12 @@ if (cmd === 'wait') {
     console.error('usage: node host/bin/rt-timers.mjs <root> [nowMs] | wait <root> <issue> <unblockAt> | recurring <root> <issue> <at> <cadenceMs>');
     process.exit(2);
   }
+  const now = args[0] !== undefined && args[0] !== '' ? Number(args[0]) : Date.now();
+  if (!Number.isFinite(now)) {
+    console.error('usage: node host/bin/rt-timers.mjs <root> [nowMs] | wait <root> <issue> <unblockAt> | recurring <root> <issue> <at> <cadenceMs>');
+    process.exit(2);
+  }
   const before = droppedCount(cmd);
-  console.log(openTimers(cmd).fire(args[0] ? Number(args[0]) : Date.now()));
+  console.log(openTimers(cmd).fire(now));
   console.error(`dropped ${droppedCount(cmd) - before}`);
 }
