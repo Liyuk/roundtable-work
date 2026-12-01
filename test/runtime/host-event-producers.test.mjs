@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { produceEvents } from '../../runtime/lib/daemon-events.mjs';
-import { createHandler } from '../../runtime/lib/webhook-listener.mjs';
+import { createHandler, startConfiguredListener } from '../../runtime/lib/webhook-listener.mjs';
 import { openInbox, sessionOf } from '../../runtime/lib/event-inbox.mjs';
 import { openTimers } from '../../runtime/lib/event-timers.mjs';
 import { ensurePatrolTimer, PATROL_TIMER } from '../../runtime/lib/patrol-timer.mjs';
@@ -96,10 +96,18 @@ test('a signed webhook delivery becomes a webhook event with no issue, keyed by 
   });
 });
 
-test('the default host does not import or start the webhook listener', () => {
+test('the default host starts no webhook listener and opens no socket when the config is off', async () => {
+  await withRoot(async (root) => {
+    assert.equal(await startConfiguredListener({ root }), null);
+    assert.doesNotMatch(readFileSync(new URL('../../runtime/lib/daemon-loop.mjs', import.meta.url), 'utf8'), /webhook-listener/);
+    const src = readFileSync(new URL('../../runtime/rtd.mjs', import.meta.url), 'utf8');
+    assert.match(src, /startConfiguredListener\(\{ root: workspace/, 'rtd.mjs starts the listener only from its loop branch');
+  });
+});
+
+test('the host scripts and daemon loop do not start a server or the webhook listener', () => {
   const hostBin = readdirSync(new URL('../../host/bin/', import.meta.url)).map((f) => `../../host/bin/${f}`);
-  const files = ['../../runtime/rtd.mjs', '../../runtime/lib/daemon-loop.mjs', '../../host/rt-sched.py', '../../host/rt-work.sh', ...hostBin];
-  for (const file of files) {
+  for (const file of ['../../runtime/lib/daemon-loop.mjs', '../../host/rt-sched.py', '../../host/rt-work.sh', ...hostBin]) {
     const src = readFileSync(new URL(file, import.meta.url), 'utf8');
     assert.doesNotMatch(src, /\bstart\(|createServer|webhook-listener/, `${file} must not start the webhook listener`);
   }

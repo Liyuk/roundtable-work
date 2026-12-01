@@ -1,10 +1,14 @@
 // Optional loopback HTTP webhook listener: verifies a signed POST, appends it to the event inbox, then acknowledges.
 // Not started by default; binds to 127.0.0.1 unless told otherwise. Node built-ins only.
 import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { openInbox } from './event-inbox.mjs';
 import { verifySignature } from './intake-triggers.mjs';
 
 const MAX_BYTES = 1024 * 1024;
+const DEFAULTS_PATH = fileURLToPath(new URL('../defaults/webhook-listener.json', import.meta.url));
 
 // Resolves with the body, or null as soon as it exceeds maxBytes (the rest is not read).
 function readBody(req, maxBytes) {
@@ -98,4 +102,18 @@ export async function start({ host = '127.0.0.1', port, root, ...options }) {
     server.listen(port, host, resolve);
   });
   return server;
+}
+
+// Starts the listener from config, or returns null when it is off (the default). The shipped defaults are
+// overridden by <root>/.roundtable/webhook-listener.json when present. Sources name their secret by env var (secretEnv).
+export async function startConfiguredListener({ root, inbox = openInbox(root), env = process.env, defaultsPath = DEFAULTS_PATH }) {
+  const override = await readFile(join(root, '.roundtable', 'webhook-listener.json'), 'utf8').then(JSON.parse, (err) => (err.code === 'ENOENT' ? {} : Promise.reject(err)));
+  const config = { ...JSON.parse(await readFile(defaultsPath, 'utf8')), ...override };
+  if (!config.enabled) return null;
+  const sources = {};
+  for (const [name, source] of Object.entries(config.sources)) {
+    if (!env[source.secretEnv]) throw new Error(`webhook source ${name} needs the environment variable ${source.secretEnv}`);
+    sources[name] = { secret: env[source.secretEnv], eventTypes: source.eventTypes };
+  }
+  return start({ host: config.host, port: config.port, sources, inbox });
 }
