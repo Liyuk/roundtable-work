@@ -1,15 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ROLES } from '../../runtime/lib/routing.mjs';
-import { DEFAULT_MODEL_FAMILY } from '../../runtime/lib/claude-code-native.mjs';
-import { dispatchTarget, nativeLaunch, validateModes } from '../../runtime/lib/harness.mjs';
+import { FAMILY_MODEL } from '../../runtime/lib/claude-code-native.mjs';
+import { HARNESS_CONFIG, dispatchTarget, loadHarnessConfig, nativeLaunch, roleFamily, validateModes } from '../../runtime/lib/harness.mjs';
 
 // Settings tables are validated in memory: the seams under test are validateModes, dispatchTarget and nativeLaunch.
-const base = (roles = {}, mainSession = 'claude-code') => ({ version: 1, defaultMode: 'native', mainSession, roles, implementerRole: 'developer', deny: [] });
+const base = (roles = {}, mainSession = 'claude-code', extra = {}) => ({ version: 1, defaultMode: 'native', mainSession, roles, implementerRole: 'developer', deny: [], ...extra });
 const CAPABLE = { nativeSubagents: true };
 const NO_PATH = { PATH: '' };
-const DESIGN = DEFAULT_MODEL_FAMILY.chief;
-const EXEC = DEFAULT_MODEL_FAMILY.developer;
+const DESIGN = FAMILY_MODEL.design;
+const EXEC = FAMILY_MODEL.execution;
+const DESIGN_ROLES = ['chief', 'researcher'];
 
 test('a native role on a Claude Code main session is launched as a subagent spec: role, model family, prompt', () => {
   const config = validateModes(base());
@@ -17,20 +18,26 @@ test('a native role on a Claude Code main session is launched as a subagent spec
   assert.deepEqual(nativeLaunch({ config, role: 'developer', prompt: 'Q', capability: CAPABLE }), { role: 'developer', model: EXEC, prompt: 'Q' });
 });
 
-test('default model families: chief and researcher on the design family; developer, fixer, reviewer, verifier, security on the execution family', () => {
-  const config = validateModes(base());
+test('default model families come from the settings table: chief and researcher on design, the other roles on execution', async () => {
+  const config = validateModes({ ...await loadHarnessConfig(HARNESS_CONFIG), mainSession: 'claude-code' });
   assert.notEqual(DESIGN, EXEC);
   for (const role of ROLES) {
-    const expected = ['chief', 'researcher'].includes(role) ? DESIGN : EXEC;
-    assert.equal(DEFAULT_MODEL_FAMILY[role], expected, role);
-    assert.equal(nativeLaunch({ config, role, prompt: 'P', capability: CAPABLE }).model, expected, role);
+    const family = DESIGN_ROLES.includes(role) ? 'design' : 'execution';
+    assert.equal(roleFamily(config, role).family, family, role);
+    assert.equal(nativeLaunch({ config, role, prompt: 'P', capability: CAPABLE }).model, FAMILY_MODEL[family], role);
   }
 });
 
-test('an explicit model in a native row overrides the default', () => {
+test('an explicit model in a native row overrides the family default', () => {
   const config = validateModes(base({ developer: { mode: 'native', model: 'model-override' } }));
   assert.equal(nativeLaunch({ config, role: 'developer', prompt: 'P', capability: CAPABLE }).model, 'model-override');
   assert.equal(nativeLaunch({ config, role: 'chief', prompt: 'P', capability: CAPABLE }).model, DESIGN);
+});
+
+test('a family set in the table with an override changes the model for that role', () => {
+  const config = validateModes(base({}, 'claude-code', { families: { developer: { family: 'design', override: 'owner: design escalation for one round' } } }));
+  assert.equal(nativeLaunch({ config, role: 'developer', prompt: 'P', capability: CAPABLE }).model, DESIGN);
+  assert.equal(nativeLaunch({ config, role: 'fixer', prompt: 'P', capability: CAPABLE }).model, EXEC);
 });
 
 test('a native row may override the model only under a Claude Code main session; it may never name a harness', () => {

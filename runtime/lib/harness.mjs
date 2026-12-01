@@ -4,7 +4,7 @@ import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADAPTERS, createAdapterLauncher } from './agent-adapter.mjs';
 import { nativeSubagentSpec } from './claude-code-native.mjs';
-import { ROLE_ALIASES, ROLES, routingFacts } from './routing.mjs';
+import { ROLE_ALIASES, ROLES, resolveRole, routingFacts } from './routing.mjs';
 import { recordUsageRow } from './usage-ledger.mjs';
 
 export const HARNESS_CONFIG = fileURLToPath(new URL('../harness.config.json', import.meta.url));
@@ -31,6 +31,12 @@ export const HARNESSES = Object.freeze({
 // The main session and dispatch targets are distinct: `mainSession` names the in-process harness that runs native roles.
 export const MODES = Object.freeze(['native', 'dispatch']);
 
+// Standing model family per canonical role: design/planning (chief, researcher) and execution (the rest). Labels only:
+// docs/17-model-routing.md binds each label to a concrete model family. The settings table declares each role's family
+// in `families`; a role on another family needs an explicit `override` reason there.
+export const FAMILIES = Object.freeze(['design', 'execution']);
+export const ROLE_FAMILY = Object.freeze({ chief: 'design', researcher: 'design', developer: 'execution', fixer: 'execution', reviewer: 'execution', verifier: 'execution', security: 'execution' });
+
 const nonEmpty = (value) => typeof value === 'string' && value.trim().length > 0;
 const fail = (message) => { throw new Error(`harness config: ${message}`); };
 const harnessOf = (name) => (Object.hasOwn(HARNESSES, name) ? HARNESSES[name] : undefined);
@@ -50,6 +56,22 @@ function validateRow(role, row, mainSession) {
   if (harnessOf(row.harness).capabilities.invocation === 'in-process') fail(`role "${role}" cannot dispatch to the in-process ${row.harness}; use mode native`);
   if (!nonEmpty(row.model)) fail(`role "${role}" dispatch requires a non-empty model`);
   return { mode: 'dispatch', harness: row.harness, model: row.model };
+}
+
+function validateFamilies(families = {}) {
+  if (!families || typeof families !== 'object' || Array.isArray(families)) fail('families must be an object');
+  const canonical = {};
+  for (const [name, entry] of Object.entries(families)) {
+    if (!Object.hasOwn(ROLE_ALIASES, name)) fail(`unknown role "${name}" in families`);
+    const role = ROLE_ALIASES[name];
+    if (Object.hasOwn(canonical, role)) fail(`families has more than one key for role "${role}"`);
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) fail(`family for role "${role}" must be an object`);
+    if (!FAMILIES.includes(entry.family)) fail(`role "${role}" has unknown family "${entry.family}"`);
+    if (entry.family !== ROLE_FAMILY[role] && !nonEmpty(entry.override)) fail(`role "${role}" would start on family "${entry.family}" but its family is "${ROLE_FAMILY[role]}"; an explicit override with a reason is required`);
+    canonical[role] = entry;
+  }
+  for (const role of ROLES) canonical[role] ??= { family: ROLE_FAMILY[role] };
+  return canonical;
 }
 
 /**
@@ -72,7 +94,7 @@ export function validateModes(config) {
     if (Object.hasOwn(canonical, role)) fail(`has more than one key for role "${role}"`);
     canonical[role] = validateRow(role, row, config.mainSession);
   }
-  return { ...config, roles: canonical };
+  return { ...config, roles: canonical, families: validateFamilies(config.families) };
 }
 
 export function selectHarness(name) {
@@ -89,6 +111,9 @@ export async function loadHarnessConfig(file = HARNESS_CONFIG, read = readFile) 
 
 /** A role's resolved row: `{ mode: 'native' }`, or `{ mode: 'dispatch', harness, model }`. Omitted roles take defaultMode. */
 export const roleMode = (config, role) => config.roles[role] ?? { mode: config.defaultMode };
+
+/** A role's family entry: `{ family }`, plus `override` (a reason) when the table sets one. Aliases resolve to the target role. */
+export const roleFamily = (config, role) => config.families[resolveRole(role)];
 
 // A command given as a path is checked as a file; a bare name is looked up on PATH.
 const installed = (command, env) => (command.includes('/')
@@ -122,7 +147,7 @@ export function nativeTarget(config, role, model) {
  */
 export function nativeLaunch({ config, role, prompt, capability }) {
   if (config.mainSession !== 'claude-code') throw new Error(`native role "${role}": main session "${config.mainSession}" has no native subagent adapter`);
-  return nativeSubagentSpec({ role, row: roleMode(config, role), prompt, capability });
+  return nativeSubagentSpec({ role, row: roleMode(config, role), family: roleFamily(config, role).family, prompt, capability });
 }
 
 /** Launcher for the implementer role: its dispatch target and the model it is launched on. Usage goes to `workRoot` when given. */
