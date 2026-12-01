@@ -1,7 +1,7 @@
 // Intake source plugins: each configured adapter yields reports, which are normalized, filtered, and accepted into the event inbox.
 // Adapter contract: a module default-exports { poll(since), parse(payload) }, each returning an array of raw reports.
 // The contract has no write method; the runner keeps only poll and parse.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openInbox } from './event-inbox.mjs';
@@ -20,6 +20,12 @@ export function matchesFilter(report, keywords = []) {
 
 export function loadConfig(root) {
   return JSON.parse(readFileSync(join(root, CONFIG_PATH), 'utf8')).sources;
+}
+
+// Daemon-cycle poll cadence in milliseconds; absent or 0 means polling is off.
+export function loadCadenceMs(root) {
+  if (!existsSync(join(root, CONFIG_PATH))) return 0;
+  return JSON.parse(readFileSync(join(root, CONFIG_PATH), 'utf8')).cadenceMs ?? 0;
 }
 
 export async function loadAdapter(root, modulePath) {
