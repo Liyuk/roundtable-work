@@ -11,13 +11,14 @@ export const LIMITS = Object.freeze({ preloadChars: 2000, layer2: 30, layer3: 20
 const rowsOf = (store, layer, role) => store.list().filter((r) => r.layer === layer && r.role === role);
 const cueKey = (cue) => cue.trim().toLowerCase();
 
-/** Preload for a new role session: active layer-3 rules, then layer-2 index lines, under `cap` chars. */
+/** Preload for a new role session: active layer-3 rules, chief event lines (open and closed summaries), then layer-2 index lines, under `cap` chars. */
 export function preload({ store, role, cap = LIMITS.preloadChars }) {
   const rules = rowsOf(store, 3, role).filter((r) => r.status !== 'rolled_back').map((r) => `L3 ${r.id}: ${r.lesson}`);
+  const events = rowsOf(store, 'event', role).map((r) => (r.status === 'open' ? `EV open ${r.id} next ${r.nextAt}: ${r.summary}` : `EV closed ${r.id}: ${r.summary}`));
   const index = rowsOf(store, 2, role).map((r) => `L2 ${r.id}: ${r.cue}`);
   const lines = [];
   let size = 0;
-  for (const line of [...rules, ...index]) {
+  for (const line of [...rules, ...events, ...index]) {
     if (size + line.length + 1 > cap) break;
     lines.push(line);
     size += line.length + 1;
