@@ -707,6 +707,7 @@ class Sched:
             routed.setdefault(e["line"], []).append(e["source_event_id"])
         unmatched = drained["unmatched"]
         if not self.dry:
+            os.makedirs(state, exist_ok=True)
             with open(os.path.join(state, "inbox-unmatched.tsv"), "w", encoding="utf-8") as f:
                 f.write("".join("%s\t%s\t%s\n" % (e["source_event_id"], e["kind"], e["issue"]) for e in unmatched))
         if unmatched:
