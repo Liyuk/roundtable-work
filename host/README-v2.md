@@ -75,8 +75,6 @@ Every trigger becomes one event in the inbox (`.roundtable/state/event-inbox.jso
 
 **Host wiring (each `rt-sched.py` cycle, in order):** `fire_timers` runs `node bin/rt-timers.mjs <RT_HOME>`, which fires every due timer into the inbox (skipped on `STOP` or during the cycle-gap hold); `resume_waits` queues each `waiting` issue that has an unacked inbox event routed to it; then the claim step starts queued issues like any other candidate. A `waiting` issue with nothing routed is skipped ("waiting for its timer or awaited event").
 
-**Drain and recurring cards:** `resume_waits` drains every pending `owner_comment`, `ci`, `intake`, `heartbeat` and `webhook` event through `bin/rt-inbox.mjs` (`matchEvents`); unmatched events are listed in `.roundtable/state/inbox-unmatched.tsv` for the Chief. A card whose issue body has a line `cadence: <N>m|h|d` (e.g. `cadence: 2h`) gets a recurring timer `cadence:<n>` (first firing one cadence after registration; default: one-shot); each cadence fires an inbox event for the issue; a cadence tick is consumed (acked) in any issue state and never releases a wait, so a recurring heartbeat cannot cut a wait short or release a later one. Duplicate firings dropped by the inbox are logged as `timers dropped N`.
-
 **Trigger kinds** (`KINDS` in `runtime/lib/event-inbox.mjs`):
 - `heartbeat`: wait-release timers (`wait:<n>:resume`, written by `rt-work.sh`) and the daemon's patrol timer.
 - `timer`: a generic `once` or `recurring` timer whose event has kind `timer`. None is registered by default.
