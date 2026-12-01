@@ -4,7 +4,7 @@ import { mkdir, readFile as fsReadFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createAdapterLauncher } from '../runtime/lib/agent-adapter.mjs';
-import { HARNESS_CONFIG, loadHarnessConfig, selectHarness } from '../runtime/lib/harness.mjs';
+import { dispatchTarget, HARNESS_CONFIG, loadHarnessConfig } from '../runtime/lib/harness.mjs';
 import { loadRouting, renderRolePrompt, routingFacts } from '../runtime/lib/routing.mjs';
 import { buildReviewerPrompt } from '../runtime/lib/reviewer-session.mjs';
 import { recordUsageRow } from '../runtime/lib/usage-ledger.mjs';
@@ -25,15 +25,15 @@ async function launchRole(argv, deps, role, promptOf) {
   try {
     const config = await loadHarnessConfig(flag(argv, '--config') ?? harnessConfig, readFile);
     const name = role(config);
-    const harness = selectHarness(config.roles[name]);
     const routing = flag(argv, '--routing');
     const facts = routing ? routingFacts(await loadRouting(routing), now) : null;
+    const target = dispatchTarget(config, name, { model: facts?.roles[name].model }, { env }); // refuses native roles and unlisted launches
     const prompt = await promptOf({ argv, workspace, readFile, git, facts });
     // Usage rows go to the workspace state root; the issue comes from RT_ISSUE, and no row is recorded without one.
     const root = join(workspace, '.roundtable');
     const recordUsage = (row) => mkdir(root, { recursive: true }).then(() => recordUsageRow(root, row));
-    const launch = createAdapterLauncher({ adapter: harness, command: harness.name, env, spawnFn, recordUsage });
-    return await launch({ workspace, sessionId: randomId(), resume: false, prompt, issue: env.RT_ISSUE, role: name, model: facts?.roles[name].model });
+    const launch = createAdapterLauncher({ adapter: target.adapter, command: target.command, env, spawnFn, recordUsage });
+    return await launch({ workspace, sessionId: randomId(), resume: false, prompt, issue: env.RT_ISSUE, role: name, model: target.model });
   } catch (err) {
     stderr.write(`${err.message}\n`);
     return 1;

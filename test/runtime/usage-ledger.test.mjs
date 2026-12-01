@@ -17,8 +17,9 @@ test('per-issue and per-role totals equal the sum of recorded rows', () => {
   assert.equal(tokensSince(ledger, { issue: 218, afterAt: -Infinity }), 35);
 });
 
-test('usage rows persist per issue under state/usage and reload identically from disk', async () => {
+test('usage rows persist per issue under state/usage and reload identically from disk', async (t) => {
   const workRoot = await mkdtemp(join(tmpdir(), 'rt-ledger-'));
+  t.after(() => rm(workRoot, { recursive: true, force: true }));
   await mkdir(join(workRoot, 'state'));
   const row = { issue: '336', role: 'fixer', harness: 'codex', model: 'm', wallMs: 5, at: 10, usageKnown: true, inputTokens: 3, cachedInputTokens: 1, outputTokens: 2 };
   await recordUsageRow(workRoot, row);
@@ -27,5 +28,4 @@ test('usage rows persist per issue under state/usage and reload identically from
   assert.deepEqual(fresh.rows, [row, { ...row, usageKnown: false, inputTokens: null, cachedInputTokens: null, outputTokens: null, at: 11 }]);
   assert.deepEqual((await loadUsageLedger(workRoot, '999')).rows, []);
   await assert.rejects(loadUsageLedger(workRoot, '../escape'), { code: 'RT_PATH_ESCAPE' });
-  await rm(workRoot, { recursive: true, force: true });
 });

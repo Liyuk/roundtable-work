@@ -1,13 +1,8 @@
 {
-  "roles": {
-    "chief": "pi",
-    "researcher": "pi",
-    "developer": "pi",
-    "fixer": "pi",
-    "reviewer": "pi",
-    "verifier": "pi",
-    "security": "pi"
-  },
+  "version": 1,
+  "defaultMode": "native",
+  "mainSession": "host-agent",
+  "roles": {},
   "implementerRole": "developer",
   "deny": []
 }

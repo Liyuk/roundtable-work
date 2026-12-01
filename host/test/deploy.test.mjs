@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,8 +14,9 @@ const GREEN = `node -e "console.log(JSON.stringify({status:'completed',conclusio
 const RED = `node -e "console.log(JSON.stringify({status:'completed',conclusion:'failure'}))"`;
 const SMOKE_OK = 'node -e "process.exit(0)"';
 
-function sandbox(over = {}) {
+function sandbox(t, over = {}) {
   const root = mkdtempSync(join(tmpdir(), 'rt-host-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   const releases = join(root, 'releases');
   mkdirSync(releases);
   const clock = { t: T0, sleeps: 0 };
@@ -52,22 +53,22 @@ test('dry-run prints steps, exits 0, and leaves host/releases unchanged', () => 
   assert.deepEqual(after, before);
 });
 
-test('red main CI refuses and changes no pointer', async () => {
-  const { releases, cfg } = sandbox({ ci: RED });
+test('red main CI refuses and changes no pointer', async (t) => {
+  const { releases, cfg } = sandbox(t, { ci: RED });
   await assert.rejects(deploy(cfg), /CI is not green/);
   assert.deepEqual(readdirSync(releases), []);
 });
 
-test('failing smoke suite refuses, removes the new version dir, and keeps active', async () => {
-  const { releases, cfg } = sandbox({ smoke: 'node -e "process.exit(1)"' });
+test('failing smoke suite refuses, removes the new version dir, and keeps active', async (t) => {
+  const { releases, cfg } = sandbox(t, { smoke: 'node -e "process.exit(1)"' });
   writeFileSync(join(releases, 'active'), 'aaa1111\n');
   await assert.rejects(deploy(cfg), /smoke suite failed/);
   assert.deepEqual(readdirSync(releases).sort(), ['active']);
   assert.equal(readFileSync(join(releases, 'active'), 'utf8'), 'aaa1111\n');
 });
 
-test('failing smoke on the already-active version keeps its live directory and active pointer', async () => {
-  const { releases, cfg } = sandbox({ smoke: 'node -e "process.exit(1)"', fetch: () => 'aaa1111' });
+test('failing smoke on the already-active version keeps its live directory and active pointer', async (t) => {
+  const { releases, cfg } = sandbox(t, { smoke: 'node -e "process.exit(1)"', fetch: () => 'aaa1111' });
   mkdirSync(join(releases, 'aaa1111'));
   writeFileSync(join(releases, 'aaa1111', 'marker'), 'live');
   writeFileSync(join(releases, 'active'), 'aaa1111\n');
@@ -76,8 +77,8 @@ test('failing smoke on the already-active version keeps its live directory and a
   assert.ok(readFileSync(join(releases, 'active'), 'utf8').includes('aaa1111'));
 });
 
-test('fresh heartbeat keeps the new version and records previous', async () => {
-  const { releases, cfg } = sandbox();
+test('fresh heartbeat keeps the new version and records previous', async (t) => {
+  const { releases, cfg } = sandbox(t);
   mkdirSync(join(releases, 'aaa1111'));
   writeFileSync(join(releases, 'active'), 'aaa1111\n');
   writeFileSync(cfg.heartbeat, 'beat');
@@ -91,8 +92,8 @@ test('fresh heartbeat keeps the new version and records previous', async () => {
   assert.equal(existsSync(join(releases, 'active.tmp')), false);
 });
 
-test('no fresh heartbeat within 2 poll intervals rolls back and writes deploy-rollback', async () => {
-  const { releases, cfg, clock } = sandbox();
+test('no fresh heartbeat within 2 poll intervals rolls back and writes deploy-rollback', async (t) => {
+  const { releases, cfg, clock } = sandbox(t);
   mkdirSync(join(releases, 'aaa1111'));
   writeFileSync(join(releases, 'active'), 'aaa1111\n');
   const r = await deploy(cfg);
