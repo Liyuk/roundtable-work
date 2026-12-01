@@ -1,29 +1,65 @@
 # Setup: install Roundtable Work into a harness
 
-> Implemented: installing the skill (prompts, templates, Claude Code subagents) into a workspace and generating the `.roundtable/` configuration. Not implemented: background scheduling, automatic wake-up after a turn ends, and recovery across restarts. When this is handed to a coding agent to carry out, it must report actual results, and a capability that has not been verified must not be written up as available.
+> Implemented: installing the skill (prompts, templates, Claude Code subagents) once globally, and creating the external per-project config and state for a repository (the repository itself is not written to unless `--in-repo` or the deprecated `--workspace-skill` is used). Not implemented: background scheduling, automatic wake-up after a turn ends, and recovery across restarts. When this is handed to a coding agent to carry out, it must report actual results, and a capability that has not been verified must not be written up as available.
 
 ## 1. Installation (executable)
 
-Node.js 24 and a copy of this repository are required.
+Node.js 24 and a copy of this repository are required. Install once, globally; the target repository is not written to.
 
 ```bash
 git clone https://github.com/Liyuk/roundtable-work.git
 cd roundtable-work
 npm run doctor
-node scripts/install.mjs --target /path/to/workspace --dry-run
-node scripts/install.mjs --target /path/to/workspace
-node scripts/doctor.mjs --target /path/to/workspace
+node scripts/install.mjs --target /path/to/repo --dry-run
+node scripts/install.mjs --target /path/to/repo
+roundtable doctor --repo /path/to/repo
 ```
+
+`node scripts/install.mjs --target <repo>` does two things:
+
+1. The skill into the user skill directories, the same as `roundtable skill install` (`--skill-root <dir>` changes the base; the default is the home directory): `.claude/skills/roundtable-work/` and `.agents/skills/roundtable-work/`. The `rt-*.md` subagents are written only by `roundtable skill install --with-agents`.
+2. Creates the external per-project roots for `<repo>` (see Config and state roots below). It writes nothing into `<repo>`.
 
 | Option | Effect |
 | --- | --- |
-| `--harness claude` | Installs to `.claude/skills/roundtable-work/` and writes the `rt-developer`, `rt-fixer`, `rt-reviewer`, and `rt-researcher` subagents into `.claude/agents/` |
-| `--harness codex` | Installs to `.agents/skills/roundtable-work/` (Codex and other harnesses that read the Agent Skills directory) |
-| Default | Installs both |
+| `--target <repo>` | The repository to set up; required |
+| `--skill-root <dir>` | Installs the user skill directories under `<dir>` instead of the home directory (required in tests) |
+| `--in-repo` | Also writes `<repo>/.roundtable/project.json` (the project id pin). With `limits.json` tightening values it also writes `<repo>/.roundtable/limits.json`. Nothing else |
+| `--workspace-skill` | **Deprecated.** Copies the skill, `rt-*.md`, and `.roundtable/{team,policy}.md` into the repository, as older versions did. Prints `DEPRECATED: --workspace-skill writes into the repository` |
+| `--harness claude\|codex` | With `--workspace-skill` only: limits the copy to one harness directory |
 | `--dry-run` | Only prints the plan |
-| `--update` | Upgrade: refreshes skill files and `rt-*` subagents that differ from the new version |
+| `--update` | With `--workspace-skill` only: refreshes copied files that differ from this version |
 
-The install script can be run repeatedly. `.roundtable/team.md` and `policy.md` belong to the user and are never overwritten under any circumstances; locally modified skill files are replaced only when `--update` is added. To uninstall: delete the skill directories above, `.claude/agents/rt-*.md`, and `.roundtable/`.
+The install script can be run repeatedly. User-owned files (`team.md`, `policy.md`) are never overwritten.
+
+### Installation layout (what is written where)
+
+| Mode | Writes |
+| --- | --- |
+| Default | User skill directories; external config and state roots for `<repo>` (see Config and state roots below). Nothing in `<repo>` |
+| `--in-repo` | The default, plus `<repo>/.roundtable/project.json` (and `limits.json` only when tightening values are given) |
+| `--workspace-skill` (deprecated) | The default, plus the skill and `rt-*.md` copies, and `.roundtable/{team,policy}.md` in `<repo>` |
+
+Commands that never write into the repository: `roundtable paths`, `roundtable doctor`, and `roundtable run` (external state only). `roundtable migrate` changes external state and config and renames the in-repo `state/` (see Migration below).
+
+### CLI
+
+`roundtable` is the package bin (from a clone, `bin/roundtable`). Every command takes `--repo <path>` (default: the current directory) and resolves the repository root with `git rev-parse --show-toplevel`.
+
+| Command | Effect |
+| --- | --- |
+| `roundtable paths [--json] [--repo <p>]` | Prints the resolved project paths (the machine contract for adapters) |
+| `roundtable doctor [--repo <p>] [--json]` | Prints the doctor report; creates no files |
+| `roundtable run [--repo <p>]` | Runs the rtd loop in the foreground, with external state only |
+| `roundtable migrate --repo <p>` | Migrates a legacy in-repo checkout to the external layout (see Migration below) |
+| `roundtable skill install [--with-agents] [--skill-root <dir>]` | Writes the thin skill to the user skill directories only |
+| `roundtable skill uninstall [--skill-root <dir>]` | Removes only what `skill install` wrote |
+
+`roundtable init` is not available yet (tracked in #606). Exit codes: `0` ok; `1` command or doctor failed; `2` usage error or `--repo` is not a git work tree; `3` fail-closed refusal (invalid config or harness table, unknown harness, missing capability, version-pin mismatch).
+
+### Uninstall
+
+Delete the skill directories (`<user home>/.claude/skills/roundtable-work/`, `<user home>/.agents/skills/roundtable-work/`, and `<user home>/.claude/agents/rt-*.md` if installed with `--with-agents`) or run `roundtable skill uninstall`. To remove a repository's external state, delete the directories under the config root and the state base (see Config and state roots below). For a repository set up with `--in-repo` or `--workspace-skill`, delete `<repo>/.roundtable/` and the copied `.claude/` and `.agents/` skill directories.
 
 ## 2. Configuration (hand it to the agent)
 
@@ -31,17 +67,94 @@ Open the harness in the workspace and have the agent run "Use roundtable-work to
 
 1. Check, read-only, the existing configuration and the delegation, messaging, waiting, and wake-up tools that are actually available in the current session (compare with the [harness mapping](.agents/skills/roundtable-work/references/harnesses.md)).
 2. Ask only the questions that are missing and affect authorization or acceptance: the workspace and long-term goal, which actions need no confirmation and which need confirmation, roles, budget, and whether to enable external events or timers.
-3. Edit `.roundtable/team.md` and `policy.md`; for existing settings, show the diff before changing them. Do not ask for credentials in the conversation, and by default do not automatically merge, deploy, or send messages externally.
+3. Edit `team.md` and `policy.md` in the per-project config directory (`<config root>/projects/<projectId>/`); for existing settings, show the diff before changing them. Do not ask for credentials in the conversation, and by default do not automatically merge, deploy, or send messages externally.
 
 ### Configuration layers
 
-Safety limits are read from three layers (`runtime/lib/config-layers.mjs`): built-in defaults (`runtime/defaults/limits.json`) < global (`~/.config/rtd/limits.json`) < project (`.roundtable/limits.json` in the workspace). A missing file means no layer. Every key is tighten-only: an upper layer may only make a value stricter than the layer below it. Numeric caps take the lower value, the permission flag `allowAutoFollowups` stays on only if every layer keeps it on, and `rejected` entries record looser or unknown values with a reason but never the value. A malformed layer file fails the load; `rtd doctor` then prints `CONFIG unavailable` and its exit code is unchanged. `rtd doctor` prints each effective key as `CONFIG <key>=<value> (<layer>)` and each rejected entry as `REJECTED <layer> <key>: <reason>`; `rtd doctor --json` returns `config` (key to `{value, layer}`) and `rejected`.
+Safety limits are read from four layers (`loadConfigLayers` in `runtime/lib/config-layers.mjs`), in this order: `defaults` (`runtime/defaults/limits.json`) < `global` (`<config root>/limits.json`) < `project` (`<repo>/.roundtable/limits.json`, optional, in-repo) < `overlay` (`<config root>/projects/<projectId>/limits.json`, external per-project). Layer names are reported as `defaults`, `global`, `project`, or `overlay`. A missing file means no layer. Every key is tighten-only: an upper layer may only make a value stricter than the layer below it. Numeric caps take the lower value, the permission flag `allowAutoFollowups` stays on only if every layer keeps it on, and `rejected` entries record looser or unknown values with a reason but never the value. A malformed layer file fails the load; `rtd doctor` then prints `CONFIG unavailable` and its exit code is unchanged. `rtd doctor` prints each effective key as `CONFIG <key>=<value> (<layer>)` and each rejected entry as `REJECTED <layer> <key>: <reason>`; `rtd doctor --json` returns `config` (key to `{value, layer}`) and `rejected`. `roundtable doctor` prints `LAYERS defaults < global < project < overlay` and one `LAYER <name> present|absent <path>` line per layer. Every key is tighten-only: an upper layer may only make a value stricter than the layer below it. Numeric caps take the lower value, the permission flag `allowAutoFollowups` stays on only if every layer keeps it on, and `rejected` entries record looser or unknown values with a reason but never the value. A malformed layer file fails the load; `rtd doctor` then prints `CONFIG unavailable` and its exit code is unchanged. `rtd doctor` prints each effective key as `CONFIG <key>=<value> (<layer>)` and each rejected entry as `REJECTED <layer> <key>: <reason>`; `rtd doctor --json` returns `config` (key to `{value, layer}`) and `rejected`.
 
 `requiredVersionRange` pins the installed rtd to a semver-style range (the same syntax as `engines`, for example `>=0.2.0 <0.3.0`, `^0.2.0`, `~0.2.1`). It defaults to `null` (no pin). A layer may set it only when the layer below has it `null`; a later attempt is listed in `rejected` with a reason only. The installed version is the `version` in this checkout's `package.json`. Startup of the daemon refuses to start and `rtd doctor` fails (`version-pin`, `DOCTOR_VERSION_PIN`) when the installed version does not satisfy the range; both print the range and the installed version.
 
-### Per-project state root
+### Config and state roots
 
-Each project keeps its lock records under its own state root, so two projects on one machine never share them. The anchor holds only lock records; the inbox, ledger, and logs stay per workspace under `<workspace>/.roundtable/state/` and are unchanged. The root is derived from the project id in `<workspace>/.roundtable/project.json` (`"projectId"`, lowercase letters, digits and hyphens, at most 64 characters): `<base>/projects/<projectId>`, where `<base>` is `$XDG_STATE_HOME/roundtable` or `~/.local/state/roundtable`. A workspace without the file keeps the legacy `<base>` layout. Setting `RTW_STATE_DIR` overrides the derived root for every project. `anchorRootOf` in `runtime/lib/lock.mjs` is the one function that computes it.
+| Root | Resolution (first match wins) | Holds |
+| --- | --- | --- |
+| Config root | `$RTW_CONFIG_DIR` → `$XDG_CONFIG_HOME/rtd` → `~/.config/rtd` | Machine-global config: `limits.json`, optional `harness.json`, and `projects/<projectId>/` (overlay) |
+| State base | `$RTW_STATE_DIR` → `$XDG_STATE_HOME/roundtable` → `~/.local/state/roundtable` | Per-project state and lock records |
+
+`RTW_CONFIG_DIR` and `RTW_STATE_DIR` are for tests and ephemeral runs. There is no `~/.roundtable/` tree. The resolver is `runtime/lib/project-paths.mjs` (`configRoot`, `stateBase`, `resolveProjectPaths`).
+
+### Project id
+
+The project id is resolved in this order; `projectIdSource` reports which one applied:
+
+1. **In-repo pin** (`in-repo`): `<repo>/.roundtable/project.json`, field `projectId`, matching `^[a-z0-9][a-z0-9-]{0,63}$`.
+2. **Derived** (`derived`): deterministic, no network, no remote URL read. The git common directory is resolved (linked worktrees of one clone share it). The slug is the lowercased basename of the main checkout with runs of non-alphanumerics replaced by `-`, at most 40 characters (`repo` if empty). The hash is the first 12 hex characters of `sha256('rtw-project-v1\0' + commonDir)`. The id is `<slug>-<hash>`.
+
+Two clones get different ids. A linked worktree gets the same id as its parent clone. A `--repo` path that is not inside a git work tree is a usage error (exit 2). The raw path is never stored in committed files.
+
+Note that moving a clone changes its derived id, so its state would no longer be found by default. Two ways keep state:
+
+- Pin the id before moving: `node scripts/install.mjs --target <repo> --in-repo` writes `.roundtable/project.json` with the current id. The pin file moves with the clone and keeps the id.
+- Or rename the two `projects/<id>` directories (one under the config root, one under the state base) to the new derived id.
+
+### Layout
+
+Each project has a per-project config directory (overlay) under the config root and a state directory under the state base:
+
+```
+<config root>/                                  machine-global config
+  limits.json                                   global layer
+  harness.json                                  global harness table (optional)
+  projects/<projectId>/                         external per-project config ("overlay")
+    project.json                                { "version": 1, "projectId": "...", "inRepo": false }
+    limits.json                                 overlay layer (tighten-only)
+    harness.json                                per-project harness table (optional)
+    team.md, policy.md
+
+<state base>/projects/<projectId>/              per-project state = lock anchor
+  <lock files>
+  state/                                        inbox, ledger, usage ledger, heartbeat
+  sessions/                                     reserved for the outbound-adapter follow-up
+  logs/
+  tickets/   memory/
+  worktrees/<issue>-<role>/
+  harness-candidates.json
+```
+
+`team.md` and `policy.md` resolve to the overlay directory first, then to the in-repo `.roundtable/` copy (read-only fallback).
+
+### Layouts
+
+`resolveProjectPaths` returns a `layout`:
+
+- **`legacy-in-repo`**: `<repo>/.roundtable/state/` exists and `<config root>/projects/<projectId>/project.json` does not. State paths stay at the old in-repo locations, and the lock anchor keeps its old rule (the state base, or `<state base>/projects/<projectId>` when an in-repo pin exists). `roundtable doctor` prints `WARN layout=legacy-in-repo; run: roundtable migrate --repo <path>`. Existing checkouts keep working with no action until they are migrated.
+- **`external`**: every other case. All state lives under `<state base>/projects/<projectId>/`.
+
+### Harness table
+
+The harness table is selected, not merged. The first file that exists is used: `<config root>/projects/<projectId>/harness.json` (overlay), then `<config root>/harness.json` (global), then the shipped `runtime/harness.config.json`. `roundtable doctor` prints `HARNESS table=overlay|global|shipped <path>`.
+
+An in-repo `<repo>/.roundtable/harness.json` is **never read**: a repository must not choose dispatch targets for the user. If that file exists, doctor prints `WARN in-repo harness.json ignored`.
+
+### Migration
+
+`roundtable migrate --repo <path>` converts a `legacy-in-repo` checkout to the external layout. Legacy checkouts keep working with no action until it is run.
+
+It refuses (exit 1) when:
+
+- the heartbeat is fresh, or a lock is held at the anchor root;
+- `<state base>/projects/<projectId>/state/` already exists and is non-empty.
+
+When it runs, it:
+
+- moves `state/`, `tickets/`, `memory/`, and `harness-candidates.json` to the external state directory, and logs to its `logs/` directory;
+- copies `team.md` and `policy.md` to the overlay directory; the in-repo copies stay as a read-only fallback;
+- writes `<config root>/projects/<projectId>/project.json`;
+- renames the in-repo `state/` to `state.migrated`, which turns legacy detection off;
+- leaves `.roundtable/project.json` and `.roundtable/limits.json` in place as the `project` layer;
+- prints the leftovers (`.roundtable/install.json`, `state.migrated/`, and in-repo `.claude/` and `.agents/` copies) and deletes none of them;
+- does not start the daemon.
 
 ### Model and reviewer environment keys
 

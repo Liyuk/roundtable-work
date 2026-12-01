@@ -11,6 +11,7 @@ import { childEnv, createAdapterLauncher } from '../runtime/lib/agent-adapter.mj
 import { dispatchTarget, loadHarnessConfig } from '../runtime/lib/harness.mjs';
 import { createWriteProxy, runHostCommand, startWriteProxy } from '../runtime/lib/gh-write-proxy.mjs';
 import { loadRouting, routingFacts } from '../runtime/lib/routing.mjs';
+import { resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
 import { assembleRolePrompt } from '../runtime/lib/role-prompt.mjs';
 import { recordUsageRow } from '../runtime/lib/usage-ledger.mjs';
 
@@ -39,7 +40,9 @@ export async function main(argv, deps = {}) {
       return 0;
     }
     if (command !== 'start') { stderr.write(USAGE); return 1; }
-    const config = await loadHarnessConfig(deps.harnessConfig, readFile); // fails closed on an invalid table, before any spawn
+    // The table is the project overlay, else the global one, else shipped; a workspace that is not a git repo has none.
+    const paths = await resolveProjectPaths({ workspace, env }).catch((err) => { if (err.code !== 'NOT_A_REPO') throw err; });
+    const config = await loadHarnessConfig(deps.harnessConfig, readFile, paths); // fails closed on an invalid table, before any spawn
     const routing = flag(rest, '--routing');
     const facts = routing ? routingFacts(await loadRouting(routing), Date.now()) : undefined;
     // The chief must be a dispatch row; a native chief is the main session and is never started as a process. RT_AGENT_BIN, when set, is the executable for that row.

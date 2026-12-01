@@ -3,6 +3,7 @@ import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { doctorReport } from './doctor.mjs';
+import { migrateProject } from './migrate.mjs';
 import { IN_REPO_DIR, resolveProjectPaths } from './project-paths.mjs';
 import { installSkill, uninstallSkill } from './skill-install.mjs';
 
@@ -12,12 +13,12 @@ const USAGE = `usage: roundtable <command> [--repo <path>]
   paths [--json]                       print the resolved project paths
   doctor [--json]                      print the doctor report (writes nothing)
   run [--repo <path>] [-- <rtd args>]  run the rtd loop in the foreground
+  migrate [--repo <path>]              move a legacy in-repo layout to the external layout
   skill install [--with-agents] [--skill-root <dir>]
   skill uninstall [--skill-root <dir>]
 `;
 const UNAVAILABLE = {
   init: 'roundtable init is not available yet (#606)',
-  migrate: 'roundtable migrate is not available yet',
 };
 const OPTIONS = {
   repo: { type: 'string' },
@@ -66,6 +67,16 @@ export async function main(argv, deps = {}) {
       const resolved = await paths();
       const workRoot = resolved.layout === 'external' ? join(resolved.anchorRoot, IN_REPO_DIR) : resolved.inRepoDir;
       return launch([RTD, '--work-root', workRoot, '--github', '--loop', ...passthrough], { cwd: resolved.repoRoot, env });
+    },
+    async migrate() {
+      const { migrated, leftovers } = await migrateProject({ repoRoot: repo, env, home });
+      if (!migrated) {
+        stdout.write('nothing to migrate\n');
+        return 0;
+      }
+      stdout.write('migrated; leftovers kept, delete by hand if unwanted:\n');
+      for (const path of leftovers) stdout.write(`${path}\n`);
+      return 0;
     },
     async skill() {
       const skillRoot = v['skill-root'] ? resolve(cwd, v['skill-root']) : home;

@@ -25,18 +25,20 @@ const HARNESS_CONFIG = new URL('../runtime/harness.config.json', import.meta.url
 // Config layers are read by launching the runtime module as a child process: bin/ may launch, not import, runtime code.
 const CONFIG_LAYERS = fileURLToPath(new URL('../runtime/lib/config-layers.mjs', import.meta.url));
 const VERSION_PIN = fileURLToPath(new URL('../runtime/lib/version-pin.mjs', import.meta.url));
-// bin/ is launch-only and may not import runtime modules, so these mirror runtime/lib/harness.mjs and supervisor/heartbeat.mjs.
-const HEARTBEAT_PATH = '.roundtable/state/heartbeat.json';
+// Project paths (heartbeat, logs, state dir) come from the resolver, launched as a child process like the layers above.
+const PROJECT_PATHS = fileURLToPath(new URL('../runtime/lib/project-paths.mjs', import.meta.url));
+// Legacy in-repo layout, used only when the resolver cannot run (e.g. a non-git workspace).
+const LEGACY_STATE = '.roundtable/state';
 const USAGE = 'usage: rtd install|uninstall|doctor [options]\n';
 const HINTS = {
   DOCTOR_GH_AUTH: 'Run `gh auth login` and grant the repo scope.',
   DOCTOR_HARNESS_MISSING: 'Install the harness CLI on PATH and log in to it.',
   DOCTOR_REPO_ACCESS: 'Sign in to gh with an account that can read the repo, or pass the right --repo.',
-  DOCTOR_STATE_NOT_WRITABLE: 'Make the workspace .roundtable/state directory writable by the rtd user.',
+  DOCTOR_STATE_NOT_WRITABLE: 'Make the workspace state directory writable by the rtd user.',
   DOCTOR_DISK_LOW: 'Free disk space on the workspace filesystem, or lower --min-free-mb.',
   DOCTOR_SERVICE_DOWN: 'Start the service: systemctl --user enable --now rtd.service (macOS: bootstrap the io.roundtable.rtd LaunchAgent).',
   DOCTOR_HEARTBEAT_STALE: 'Check the rtd daemon is running and writing its heartbeat; restart it if it has stopped.',
-  DOCTOR_VERSION_PIN: 'Install the rtd version that satisfies requiredVersionRange, or change the pin in .roundtable/limits.json.',
+  DOCTOR_VERSION_PIN: 'Install the rtd version that satisfies requiredVersionRange, or change the pin in the limits config.',
 };
 
 export function renderUnits(o) {
@@ -189,7 +191,13 @@ function defaultProbes({ workspace }, platform) {
       const r = spawnSync('launchctl', ['print', `gui/${process.getuid()}/${LABEL}`], { encoding: 'utf8' });
       return r.status === 0 && r.stdout.includes('state = running');
     },
-    heartbeat: (ws) => readFile(join(ws, HEARTBEAT_PATH), 'utf8').catch(() => undefined),
+    projectPaths: (ws) => {
+      const r = spawnSync(process.execPath, [PROJECT_PATHS, ws], { encoding: 'utf8' });
+      if (r.status === 0) return JSON.parse(r.stdout);
+      const stateDir = join(ws, LEGACY_STATE);
+      return { stateDir, heartbeatFile: join(stateDir, 'heartbeat.json'), logsDir: join(ws, LEGACY_STATE, '../logs') };
+    },
+    heartbeat: (file) => readFile(file, 'utf8').catch(() => undefined),
     config: (ws) => JSON.parse(spawnSync(process.execPath, [CONFIG_LAYERS, ws], { encoding: 'utf8' }).stdout),
     versionPin: (ws) => JSON.parse(spawnSync(process.execPath, [VERSION_PIN, ws], { encoding: 'utf8' }).stdout),
   };
@@ -240,11 +248,12 @@ async function doctor(args, { platform, probes, now, cwd, stdout, stderr }) {
   if (names === undefined) check('harnesses', false, 'DOCTOR_HARNESS_MISSING');
   for (const name of names ?? []) check(`harness:${name}`, await attempt(() => p.harness(name)), 'DOCTOR_HARNESS_MISSING');
   check('repo-access', await attempt(() => p.repoAccess(o.repo)), 'DOCTOR_REPO_ACCESS');
-  check('state-dir', await attempt(() => p.stateWritable(join(o.workspace, '.roundtable/state'))), 'DOCTOR_STATE_NOT_WRITABLE');
+  const paths = await attempt(() => p.projectPaths(o.workspace));
+  check('state-dir', await attempt(() => p.stateWritable(paths?.stateDir)), 'DOCTOR_STATE_NOT_WRITABLE');
   const free = await attempt(() => p.freeBytes(o.workspace));
   check('disk', free >= o.minFreeMb * 1024 * 1024, 'DOCTOR_DISK_LOW');
   check('service', await attempt(() => p.service()), 'DOCTOR_SERVICE_DOWN');
-  const writtenAt = await attempt(async () => JSON.parse(await p.heartbeat(o.workspace)).writtenAt);
+  const writtenAt = await attempt(async () => JSON.parse(await p.heartbeat(paths?.heartbeatFile)).writtenAt);
   check('heartbeat', typeof writtenAt === 'number' && now - writtenAt <= o.maxHeartbeatAgeMs, 'DOCTOR_HEARTBEAT_STALE');
   const pin = await attempt(() => p.versionPin(o.workspace));
   if (pin) check('version-pin', pin.ok, 'DOCTOR_VERSION_PIN', pin.message);
