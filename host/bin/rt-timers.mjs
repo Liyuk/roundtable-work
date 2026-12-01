@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// rt-timers.mjs <root>: fires every due timer of <root> into its event inbox and prints the number of accepted events.
+// rt-timers.mjs <root> [nowMs]: fires every due timer of <root> into its event inbox and prints the number of accepted events.
+// The optional nowMs argument is for tests (a fake clock). Production callers omit it and fire at Date.now().
 // rt-timers.mjs wait <root> <issue> <unblockAt>: a worker's `wait` decision writes its due timer (waitRelease); the worker exits.
 import { openTimers, waitRelease } from '../../runtime/lib/event-timers.mjs';
 
@@ -9,8 +10,13 @@ if (cmd === 'wait') {
   waitRelease(root, { issue: Number(issue), input: { decision: 'wait', event: 'resume', unblockAt } });
 } else {
   if (!cmd) {
-    console.error('usage: node host/bin/rt-timers.mjs <root> | wait <root> <issue> <unblockAt>');
+    console.error('usage: node host/bin/rt-timers.mjs <root> [nowMs] | wait <root> <issue> <unblockAt>');
     process.exit(2);
   }
-  console.log(openTimers(cmd).fire(Date.now()));
+  const now = args[0] !== undefined && args[0] !== '' ? Number(args[0]) : Date.now();
+  if (!Number.isFinite(now)) {
+    console.error('usage: node host/bin/rt-timers.mjs <root> [nowMs] | wait <root> <issue> <unblockAt>');
+    process.exit(2);
+  }
+  console.log(openTimers(cmd).fire(now));
 }

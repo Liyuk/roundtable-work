@@ -28,6 +28,10 @@ export function openTimers(root) {
       if (!(typeof timer.cadenceMs === 'number' && timer.cadenceMs > 0)) throw new TypeError('cadenceMs must be a number > 0');
       put({ ...timer, kind: 'recurring', at: Date.parse(timer.at) });
     },
+    cancel(id) {
+      const i = timers.findIndex((t) => t.id === id);
+      if (i !== -1) { timers.splice(i, 1); save(); }
+    },
     // Fires every timer due at `now` (epoch ms). Returns the number of inbox events accepted.
     fire(now) {
       const inbox = openInbox(root);
