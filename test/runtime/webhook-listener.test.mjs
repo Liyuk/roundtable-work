@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHandler, start } from '../../runtime/lib/webhook-listener.mjs';
+import { createHandler, start, startConfiguredListener } from '../../runtime/lib/webhook-listener.mjs';
+import defaults from '../../runtime/defaults/webhook-listener.json' with { type: 'json' };
 import { INBOX_PATH, openInbox } from '../../runtime/lib/event-inbox.mjs';
 
 const SECRET = 'test-secret';
@@ -152,5 +153,80 @@ test('start binds to loopback and appends to the root inbox when none is given',
     } finally {
       await close(server);
     }
+  });
+});
+
+// Writes the operator override for a workspace: .roundtable/webhook-listener.json.
+async function writeOverride(root, config) {
+  await mkdir(join(root, '.roundtable'), { recursive: true });
+  await writeFile(join(root, '.roundtable', 'webhook-listener.json'), JSON.stringify(config));
+}
+const ON = { enabled: true, port: 0, sources: { github: { secretEnv: 'TEST_WEBHOOK_SECRET', eventTypes: ['issues'] } } };
+const ENV = { TEST_WEBHOOK_SECRET: SECRET };
+
+test('default config is off: no listener starts and the configured port stays closed', async () => {
+  await withRoot(async (root) => {
+    assert.equal(defaults.enabled, false);
+    assert.equal(await startConfiguredListener({ root, env: ENV }), null);
+    // Off with a port the test reserves and frees: nothing may bind it.
+    const probe = createServer();
+    await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const port = probe.address().port;
+    await close(probe);
+    await writeOverride(root, { enabled: false, port });
+    assert.equal(await startConfiguredListener({ root, env: ENV }), null);
+    await assert.rejects(fetch(`http://127.0.0.1:${port}/webhook/github`, { method: 'POST', body: BODY }), (err) => err.cause.code === 'ECONNREFUSED');
+  });
+});
+
+test('enabled config starts a loopback listener that accepts a signed delivery into the inbox', async () => {
+  await withRoot(async (root) => {
+    await writeOverride(root, ON);
+    const server = await startConfiguredListener({ root, env: ENV });
+    try {
+      assert.equal(server.address().address, '127.0.0.1');
+      const res = await post(`http://127.0.0.1:${server.address().port}`, 'github', BODY);
+      assert.equal(res.status, 202);
+      assert.deepEqual(openInbox(root).events().map((e) => e.source_event_id), ['delivery-1']);
+    } finally {
+      await close(server);
+    }
+  });
+});
+
+test('config-started listener rejects a bad signature without writing the inbox', async () => {
+  await withRoot(async (root) => {
+    await writeOverride(root, ON);
+    const server = await startConfiguredListener({ root, env: ENV });
+    try {
+      const res = await post(`http://127.0.0.1:${server.address().port}`, 'github', BODY, { 'x-hub-signature-256': sign(BODY, 'wrong') });
+      assert.equal(res.status, 401);
+      assert.equal(existsSync(join(root, INBOX_PATH)), false);
+    } finally {
+      await close(server);
+    }
+  });
+});
+
+test('config-started listener ignores an unknown source and drops a duplicate delivery', async () => {
+  await withRoot(async (root) => {
+    await writeOverride(root, ON);
+    const server = await startConfiguredListener({ root, env: ENV });
+    try {
+      const base = `http://127.0.0.1:${server.address().port}`;
+      assert.deepEqual(await (await post(base, 'gitlab', BODY)).json(), { status: 'ignored', reason: 'unknown_source' });
+      assert.deepEqual(await (await post(base, 'github', BODY)).json(), { status: 'accepted' });
+      assert.deepEqual(await (await post(base, 'github', BODY)).json(), { status: 'duplicate' });
+      assert.equal(openInbox(root).events().length, 1);
+    } finally {
+      await close(server);
+    }
+  });
+});
+
+test('an enabled source whose secret env var is unset fails at start, naming the variable', async () => {
+  await withRoot(async (root) => {
+    await writeOverride(root, ON);
+    await assert.rejects(startConfiguredListener({ root, env: {} }), /TEST_WEBHOOK_SECRET/);
   });
 });
