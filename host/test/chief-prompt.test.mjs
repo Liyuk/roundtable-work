@@ -28,7 +28,7 @@ function sandbox(t) {
   mkdirSync(fakebin);
   writeFileSync(join(fakebin, 'gh'), FAKE_GH, { mode: 0o755 });
   writeFileSync(join(fakebin, 'flock'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
-  mkdirSync(join(rt, 'wt', '521', '.roundtable', 'state'), { recursive: true });
+  mkdirSync(join(dirname(rt), 'rt-wt', '521', '.roundtable', 'state'), { recursive: true });
   return { dir, src, rt, fakebin };
 }
 
@@ -80,6 +80,6 @@ test('AC4: with $RT_HOME/chief-prompt.md present, its content is rendered instea
 test('AC3: with no policy.md in RT_HOME, the worktree policy is the shipped host/policy.md', (t) => {
   const { r, sb } = runWorker(t);
   assert.equal(r.status, 0, r.stderr);
-  const policy = readFileSync(join(sb.rt, 'wt', '521', '.roundtable', 'policy.md'), 'utf8');
+  const policy = readFileSync(join(dirname(sb.rt), 'rt-wt', '521', '.roundtable', 'policy.md'), 'utf8');
   for (const l of literalLines(join(hostDir, 'policy.md'))) assert.ok(policy.includes(l), `missing shipped policy line: ${l}`);
 });

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,8 +10,9 @@ import { fileURLToPath } from 'node:url';
 const risk = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'rt-risk');
 const GIT = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid'];
 
-// Base commit, then one work commit adding `files` (path -> line count). Returns rt-risk's stdout.
-function trigger(t, files, title = '[T] ordinary change') {
+// Base commit, then one work commit adding `files` (path -> line count). Returns rt-risk's stdout
+// (or { stdout, stderr } when `script` names another rt-risk copy).
+function trigger(t, files, title = '[T] ordinary change', { script } = {}) {
   const wt = mkdtempSync(join(tmpdir(), 'rt-risk-'));
   t.after(() => rmSync(wt, { recursive: true, force: true }));
   const git = (...a) => execFileSync('git', ['-C', wt, ...GIT, ...a], { encoding: 'utf8' });
@@ -24,9 +25,9 @@ function trigger(t, files, title = '[T] ordinary change') {
     writeFileSync(join(wt, path), 'line\n'.repeat(lines));
   }
   git('add', '-A'); git('commit', '-q', '-m', 'work');
-  const r = spawnSync(risk, [wt, base, title], { encoding: 'utf8' });
+  const r = spawnSync(script ?? risk, [wt, base, title], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  return r.stdout.trim();
+  return script ? { stdout: r.stdout.trim(), stderr: r.stderr } : r.stdout.trim();
 }
 
 test('low-risk change (small, ordinary path) gets no trigger reason: one review pass', (t) => {
@@ -45,6 +46,21 @@ test('high-risk classes (auth, network, secrets, external input, deployment) tri
   assert.match(trigger(t, { 'host/secrets.env.example': 1 }), /secret/);
   assert.match(trigger(t, { 'host/intake/parse.mjs': 1 }), /intake/);
   assert.match(trigger(t, { 'host/deploy/install.sh': 1 }), /deploy/);
+});
+
+test('a security word inside a longer name still triggers Gate 2 (substring match)', (t) => {
+  for (const path of ['src/mytoken.mjs', 'src/xauthy.mjs', 'src/authentication.mjs', 'host/networking/relay.mjs']) {
+    assert.match(trigger(t, { [path]: 1 }), /high-risk path: /, path);
+  }
+});
+
+test('Gate 2 fails closed when the security trigger check cannot run', (t) => {
+  const bin = mkdtempSync(join(tmpdir(), 'rt-risk-bin-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  copyFileSync(risk, join(bin, 'rt-risk'));   // no rt-policy.mjs next to it: node exits non-zero
+  const r = trigger(t, { 'docs/notes.md': 1 }, undefined, { script: join(bin, 'rt-risk') });
+  assert.match(r.stdout, /high-risk path: \(security trigger check failed\)/);
+  assert.match(r.stderr, /security trigger check failed/);
 });
 
 test('high blast radius (>400 changed lines) triggers Gate 2', (t) => {

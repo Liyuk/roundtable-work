@@ -1,4 +1,4 @@
-import test, { after } from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -6,11 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadHarnessConfig, implementerLaunch, HARNESS_CONFIG } from '../../runtime/lib/harness.mjs';
 import { ROLES } from '../../runtime/lib/routing.mjs';
-
-// The front Chief lock lives in a private anchor for this file.
-const ANCHOR = await mkdtemp(join(tmpdir(), 'rt303-anchor-'));
-process.env.RTW_STATE_DIR = ANCHOR;
-after(() => rm(ANCHOR, { recursive: true, force: true }));
 
 const withDir = (fn) => async () => {
   const dir = await mkdtemp(join(tmpdir(), 'rt303-harness-'));
@@ -29,11 +24,13 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: process.argv.slice
   return { bin, log };
 }
 
-const configWith = (dir, developer) => {
-  const roles = Object.fromEntries(ROLES.map((role) => [role, 'pi']));
-  roles.developer = developer;
-  const file = join(dir, 'harness.config.json');
-  return writeFile(file, JSON.stringify({ roles, implementerRole: 'developer' })).then(() => file);
+// A settings table whose developer is a dispatch row on `harness`; other roles are native (omitted).
+const tableWith = (dir, developer, chief) => {
+  const file = join(dir, `harness.config.json`);
+  const roles = { developer: { mode: 'dispatch', harness: developer, model: 'vendor/developer-model' } };
+  if (chief) roles.chief = { mode: 'dispatch', harness: chief, model: 'vendor/chief-model' };
+  const table = { version: 1, defaultMode: 'native', mainSession: 'host-agent', roles, implementerRole: 'developer', deny: [] };
+  return writeFile(file, JSON.stringify(table)).then(() => file);
 };
 
 const facts = {
@@ -41,39 +38,39 @@ const facts = {
   roles: Object.fromEntries(ROLES.map((role) => [role, { harness: 'pi', model: `vendor/${role}-model`, tier: 'standard' }])),
 };
 
-test('the in-repo config names a known harness for every role and routes the implementer to developer', async () => {
+test('the in-repo config is native for every role, with no dispatch rows, and routes the implementer to developer', async () => {
   const config = await loadHarnessConfig(HARNESS_CONFIG);
-  assert.deepEqual(Object.keys(config.roles).sort(), [...ROLES].sort());
+  assert.equal(config.defaultMode, 'native');
+  assert.deepEqual(config.roles, {});
   assert.equal(config.implementerRole, 'developer');
 });
 
 test('the config accepts a legacy role key and canonicalizes it to the new name', withDir(async (dir) => {
-  const file = await configWith(dir, 'pi');
-  const config = JSON.parse(await readFile(file, 'utf8'));
-  delete config.roles.reviewer;
-  config.roles.crosscheck = 'pi';
-  await writeFile(file, JSON.stringify(config));
+  const file = join(dir, 'harness.config.json');
+  const table = JSON.parse(await readFile(await tableWith(dir, 'pi'), 'utf8'));
+  table.roles = { crosscheck: { mode: 'dispatch', harness: 'pi', model: 'vendor/reviewer-model' } };
+  await writeFile(file, JSON.stringify(table));
   const loaded = await loadHarnessConfig(file);
-  assert.equal(loaded.roles.reviewer, 'pi');
+  assert.equal(loaded.roles.reviewer.harness, 'pi');
   assert.equal(Object.hasOwn(loaded.roles, 'crosscheck'), false);
 }));
 
 test('an unknown harness name in the config fails closed, naming the harness', withDir(async (dir) => {
-  const file = await configWith(dir, 'deepseek');
-  await assert.rejects(loadHarnessConfig(file), /unknown harness: deepseek/);
+  await assert.rejects(loadHarnessConfig(await tableWith(dir, 'deepseek')), /unknown harness: deepseek/);
 }));
 
-test('a missing harness name fails closed instead of defaulting to pi', withDir(async (dir) => {
-  const file = await configWith(dir, undefined);
-  await assert.rejects(loadHarnessConfig(file), /unknown harness: undefined/);
+test('a dispatch row with a missing harness fails closed instead of defaulting to pi', withDir(async (dir) => {
+  const file = join(dir, 'harness.config.json');
+  await writeFile(file, JSON.stringify({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles: { developer: { mode: 'dispatch', model: 'm' } } }));
+  await assert.rejects(loadHarnessConfig(file), /role "developer" dispatch requires a non-empty harness/);
 }));
 
 test('switching the implementer harness from pi to codex changes the launched args, with no role-code change', withDir(async (dir) => {
   const env = { PATH: process.env.PATH };
   const fakePi = await fakeBinary(dir, 'pi');
   const fakeCodex = await fakeBinary(dir, 'codex');
-  const piConfig = await loadHarnessConfig(await configWith(dir, 'pi'));
-  const codexConfig = await loadHarnessConfig(await configWith(dir, 'codex'));
+  const piConfig = await loadHarnessConfig(await tableWith(dir, 'pi'));
+  const codexConfig = await loadHarnessConfig(await tableWith(dir, 'codex'));
 
   const pi = implementerLaunch({ config: piConfig, facts, command: fakePi.bin, spawnFn: spawn, env });
   const codex = implementerLaunch({ config: codexConfig, facts, command: fakeCodex.bin, spawnFn: spawn, env });
@@ -84,23 +81,23 @@ test('switching the implementer harness from pi to codex changes the launched ar
   assert.deepEqual(JSON.parse((await readFile(fakeCodex.log, 'utf8')).trim()).argv, ['exec', 'P']);
 }));
 
-test('the implementer model is the developer entry of the routing table', withDir(async (dir) => {
-  const config = await loadHarnessConfig(await configWith(dir, 'codex'));
-  const { model } = implementerLaunch({ config, facts, command: 'unused', spawnFn: spawn });
+test('the implementer model is the developer dispatch row', withDir(async (dir) => {
+  const fake = await fakeBinary(dir, 'codex');
+  const config = await loadHarnessConfig(await tableWith(dir, 'codex'));
+  const { model } = implementerLaunch({ config, facts: { roles: { developer: { model: 'vendor/developer-model' } } }, command: fake.bin, spawnFn: spawn, env: { PATH: process.env.PATH } });
   assert.equal(model, 'vendor/developer-model');
 }));
 
-test('an implementer configured with an in-process harness is refused by the process launcher', withDir(async (dir) => {
-  const config = await loadHarnessConfig(await configWith(dir, 'host-agent'));
-  assert.throws(() => implementerLaunch({ config, facts, command: 'unused', spawnFn: spawn }), /in-process/);
+test('an implementer configured with the in-process host is refused when the table loads', withDir(async (dir) => {
+  await assert.rejects(loadHarnessConfig(await tableWith(dir, 'host-agent')), /in-process host-agent; use mode native/);
 }));
 
 test('chief start refuses an unknown harness in the config before spawning anything', withDir(async (dir) => {
   const { main } = await import('../../bin/rt-chief.mjs');
-  const roles = Object.fromEntries(ROLES.map((role) => [role, 'pi']));
-  roles.chief = 'deepseek';
-  const harnessConfig = join(dir, 'harness.config.json');
-  await writeFile(harnessConfig, JSON.stringify({ roles, implementerRole: 'developer' }));
+  const harnessConfig = await tableWith(dir, 'pi');
+  const table = JSON.parse(await readFile(harnessConfig, 'utf8'));
+  table.roles = { chief: { mode: 'dispatch', harness: 'deepseek', model: 'm' } };
+  await writeFile(harnessConfig, JSON.stringify(table));
   const err = [];
   const code = await main(['start', '--workspace', dir], {
     env: { RT_AGENT_BIN: join(dir, 'never-run') }, harnessConfig, stdout: { write() {} }, stderr: { write: (s) => err.push(s) },
@@ -119,10 +116,7 @@ test('chief default launch takes its harness from roles.chief: switching pi to c
   const runChief = async (chief) => {
     const ws = join(dir, chief); // a fresh workspace per run, so each start is a new session
     await mkdir(ws);
-    const roles = Object.fromEntries(ROLES.map((role) => [role, 'pi']));
-    roles.chief = chief;
-    const harnessConfig = join(dir, `${chief}.config.json`);
-    await writeFile(harnessConfig, JSON.stringify({ roles, implementerRole: 'developer' }));
+    const harnessConfig = await tableWith(dir, 'pi', chief);
     const code = await main(['start', '--workspace', ws], { env, harnessConfig, execute: async () => '', stdout: { write() {} }, stderr: { write() {} } });
     assert.equal(code, 0);
   };

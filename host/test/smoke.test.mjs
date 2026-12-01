@@ -25,8 +25,11 @@ case "\${@: -1}" in *review*) printf 'Verdict: pass\\nno findings\\n';; *) print
 const readLines = (p) => (existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean) : []);
 
 function sandbox(t) {
-  const root = mkdtempSync(join(tmpdir(), 'rt-smoke-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const base = mkdtempSync(join(tmpdir(), 'rt-smoke-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, 'host');   // runtime/ sits beside it, as in the repo (bin/rt-policy.mjs imports runtime/lib)
+  mkdirSync(root);
+  cpSync(join(hostDir, '..', 'runtime'), join(base, 'runtime'), { recursive: true });
   for (const name of readdirSync(hostDir)) {
     if (!SKIP.has(name)) cpSync(join(hostDir, name), join(root, name), { recursive: true });
   }
@@ -47,7 +50,7 @@ function sandbox(t) {
     FAKE_MODEL_LOG: join(root, 'model-calls.log'),
     PYTHONDONTWRITEBYTECODE: '1',
   };
-  const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { cwd: root, env, encoding: 'utf8', timeout: 30_000, ...opts });
+  const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { cwd: root, encoding: 'utf8', timeout: 30_000, ...opts, env: { ...env, ...opts.env } });
   return {
     root,
     run,
@@ -92,7 +95,7 @@ test('rt-agent reviewer call goes through fake pi and returns its Verdict line',
   const { root, run, modelCalls } = sandbox(t);
   mkdirSync(join(root, 'wd'));
   const out = join(root, 'review.out');
-  const r = run('bin/rt-agent', ['reviewer', join(root, 'wd'), out], { input: 'please review this change\n' });
+  const r = run('bin/rt-agent', ['reviewer', join(root, 'wd'), out], { input: 'please review this change\n', env: { RT_AGENT_SANDBOX: '0' } });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(readFileSync(out, 'utf8').split('\n')[0], 'Verdict: pass');
   assert.ok(modelCalls().some((l) => l.startsWith('pi -p --model tokenarmy/claude-haiku-5-5')));

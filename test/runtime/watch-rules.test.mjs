@@ -1,18 +1,21 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadWatchRules, matchesRule, notifyEvent } from '../../runtime/lib/watch-rules.mjs';
 import { openOutbox } from '../../runtime/lib/outbox.mjs';
 import { createGitHubOutboxProvider } from '../../runtime/lib/outbox-github.mjs';
 
+const dirs = [];
+after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+const tmp = (prefix) => { const dir = mkdtempSync(join(tmpdir(), prefix)); dirs.push(dir); return dir; };
 const writeRules = (root, rules) => {
   mkdirSync(join(root, '.roundtable'), { recursive: true });
   writeFileSync(join(root, '.roundtable', 'notify.json'), JSON.stringify({ rules }));
 };
 const rootWith = (rules) => {
-  const root = mkdtempSync(join(tmpdir(), 'watch-'));
+  const root = tmp('watch-');
   writeRules(root, rules);
   return root;
 };
@@ -21,7 +24,7 @@ test('loader rejects an unknown event name and accepts the known ones', () => {
   assert.throws(() => loadWatchRules(rootWith([{ event: 'issue-exploded', target: '*', recipient: 'supervisor' }])), /unknown watch event: issue-exploded/);
   const rules = loadWatchRules(rootWith([{ event: 'issue-merged', target: '*', recipient: 'supervisor' }]));
   assert.equal(rules.length, 1);
-  assert.deepEqual(loadWatchRules(mkdtempSync(join(tmpdir(), 'watch-empty-'))), []);
+  assert.deepEqual(loadWatchRules(tmp('watch-empty-')), []);
 });
 
 test('matching: issue numbers, umbrella with its children, `*`, and the recipient label', () => {

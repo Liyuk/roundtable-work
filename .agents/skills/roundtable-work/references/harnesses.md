@@ -20,7 +20,8 @@ Registry and lookup:
 
 - `HARNESSES` is the frozen registry of the three harnesses below.
 - `selectHarness(name)` returns the harness, or throws `unknown harness: <name>` for an unknown name. Prototype names such as `toString` are rejected too (fail closed, using `Object.hasOwn`).
-- `loadHarnessConfig` reads `runtime/harness.config.json`. Every role's harness name must be a known harness; an unknown name throws. `implementerRole` names the role that writes code.
+- `loadHarnessConfig` reads and validates `runtime/harness.config.json`, the settings table. Each role is `native` (runs as a subagent of the main session, `mainSession`, which must have `subSession: true`) or `dispatch` (a process on a named `harness` and `model`). Omitted roles are native. Modes are not harness ids, and `host-agent` is not a dispatch target. Anything undeclared fails closed. `implementerRole` names the role that writes code.
+- `dispatchTarget` is the launch gate. It refuses a native role, an attempt whose harness or model differs from the row, and a dispatch harness that is not installed.
 
 Launching a process:
 

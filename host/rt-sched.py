@@ -24,6 +24,9 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)   # drift.py lives beside this file (also when loaded by path, e.g. the tests)
+import drift   # host script drift vs origin/main (#653)
+import idle_source   # idle task sourcing rules (#555)
 RT_HOME = os.path.abspath(os.path.expanduser(os.environ.get("RT_HOME") or HERE))
 GH = os.environ.get("RT_GH_REAL", "/usr/bin/gh")
 GH_READ_TIMEOUT = 60   # s per gh read call (#652)
@@ -36,6 +39,7 @@ BACKOFF_MIN = (15, 60, 240)   # minutes before the 1st / 2nd / 3rd retry of a cr
 EXCLUDE_LABELS = ["rt:owner", "rt:running", "rt:ask", "rt:ready-to-merge", "rt:blocked", "rt:hold", "rt:merged", "rt:deferred"]
 MARKER_ANY = "<!-- rt:"
 MARKER_ASK = "<!-- rt:ask -->"
+NEEDS_GO = "rt:followup/rt:self without rt:go"   # the intake skip reason for a loop-created issue without rt:go
 READ_ONLY_GH = {("issue", "list"), ("issue", "view"), ("pr", "list"), ("pr", "view"), ("label", "list"), ("run", "list")}
 
 
@@ -55,6 +59,26 @@ def load_config(path):
         pass
     return cfg
 
+
+
+def home_gone(ino):
+    """True when RT_HOME no longer exists or is not the directory (inode) the scheduler started with (#687)."""
+    try:
+        return os.stat(RT_HOME).st_ino != ino
+    except OSError:
+        return True
+
+
+def home_gone_alert(cmd):
+    """Best-effort external stall alert when RT_HOME is gone (#687): the outbox and bridge lived under RT_HOME, so the host
+    names a command outside it in $RT_STALL_ALERT_CMD (run once, RT_STALL_KIND=home-gone, 60 s cap). Never blocks the exit."""
+    if not cmd:
+        return
+    try:
+        subprocess.run(cmd, shell=True, cwd="/", timeout=60, env=dict(os.environ, RT_STALL_KIND="home-gone"),
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as e:
+        print("WARN rt-sched: stall alert command failed: %s" % e, file=sys.stderr)
 
 
 def read_lines(path):
@@ -247,11 +271,13 @@ class Sched:
         self.handsoff = {int(x) for x in re.split(r"[\s,]+", c.get("RT_HANDS_OFF_PRS", "")) if x.isdigit()}
         self.sweep_retry = int(c.get("RT_SWEEP_RETRY", "900"))
         self.main_red = False
+        self.main_green = False   # latest completed main CI run succeeded; neither red nor green = pending/unknown
         self.cycle_no = 0
         self.backlog = self.claimable = self.idle_cycles = 0   # heartbeat counters, set by cycle()
         self.gh_good = {}     # key -> (cycle no, last good read), see gh_read_cached
         self.last_sweep = {}   # n -> (head sha, time)
         self.aux = {}          # revert helpers: sha7 -> Popen
+        self.drift = []        # host scripts that differ from origin/main (#653)
         self.state = os.path.join(RT_HOME, "state")
         self.logs = os.path.join(RT_HOME, "logs")
         self.status_path = os.path.join(RT_HOME, "status.tsv")
@@ -844,7 +870,7 @@ class Sched:
             if is_epic(i):
                 why.append("epic")
             if (is_followup(i) or "rt:self" in names) and "rt:go" not in names:   # owner 2026-11-12: loop-created issues need explicit rt:go
-                why.append("rt:followup/rt:self without rt:go")
+                why.append(NEEDS_GO)
             if "rt:proposed" in names and "rt:approved" not in names:
                 why.append("rt:proposed without rt:approved")
             st = status.get(n)
@@ -958,6 +984,8 @@ class Sched:
             self.log("%smain CI is red: no new claims (%d candidate(s) wait)" % ("DRY " if self.dry else "", len(cands)))
             cands = []
         self.claimable = len(cands)
+        if not cands and not self.dry and claims_ok and not self.main_red and not resource_pressure(self.cfg)[0] and not self.frozen():
+            self.idle_source(issues, skips)
         for i in cands:
             n = i["number"]
             k = free_slot()
@@ -995,9 +1023,87 @@ class Sched:
             slots_used.add(k)
             active[n] = me
 
+        if not self.dry:
+            repo = os.environ.get("RT_REPO_DIR") or os.path.join(os.path.dirname(RT_HOME), "roundtable-work")
+            self.drift = drift.check(RT_HOME, repo, self.state, self.logs, time.time(), os.environ.get("RT_DRIFT_ALERT_CMD"))
         hb = act if self.dry else self.active_workers()
         self.idle_cycles = self.idle_cycles + 1 if not hb and not self.claimable else 0
         self.heartbeat(hb)
+        if not self.dry:   # #668: claimable = candidates that passed the claim gates; awake = claims were not held or unreadable
+            self.stall_cycle(issues, allst, prs_of, status, len(cands), claims_ok and not hold)
+
+    # ---- idle task sourcing (#555): no model call; the caller runs it only when nothing is claimable and the scheduler is live
+    def frozen(self):
+        return os.path.exists(os.path.join(RT_HOME, "STOP")) or time.time() < self._resume_hold_until
+
+    def idle_source(self, issues, skips):
+        """Label eligible self-sourced issues rt:go under the daily and open caps; write state/idle-candidates.json for chief."""
+        day = time.strftime("%F")
+        scan_path = os.path.join(self.state, "idle-scan.json")
+        try:
+            st = json.load(open(scan_path))
+        except (OSError, ValueError):
+            st = {}
+        labelled = st.get("labelled", 0) if st.get("day") == day else 0
+        cands = []
+        for i, why in skips:
+            n = i["number"]
+            if why != [NEEDS_GO]:
+                continue
+            others = sum(1 for x in issues if x["number"] != n and (is_followup(x) or "rt:self" in x["names"]))
+            gaps = idle_source.evidence_gaps(i["body"])
+            if gaps:
+                reason = "missing " + ", ".join(gaps)
+            elif labelled >= idle_source.DAILY_CAP:
+                reason = "daily cap %d reached" % idle_source.DAILY_CAP
+            elif others >= idle_source.OPEN_CAP:
+                reason = "open cap %d reached" % idle_source.OPEN_CAP
+            elif self.add_label(n, "rt:go"):
+                labelled += 1
+                cands.append({"source": "issue", "ref": "#%d" % n, "action": "labelled", "reason": "evidence complete, under caps"})
+                continue
+            else:
+                reason = "label write failed"
+            cands.append({"source": "issue", "ref": "#%d" % n, "action": "chief", "reason": reason})
+        records, skipped = [], 0
+        for line in read_lines(os.path.join(self.state, "failure-records.jsonl")):
+            try:
+                r = json.loads(line)
+            except ValueError:
+                r = None
+            if idle_source.valid_record(r):
+                records.append(r)
+            else:
+                skipped += 1
+        if skipped:
+            self.log("idle scan: skipped %d malformed failure record(s)" % skipped)
+        cands = (cands + idle_source.recurring(records, time.time()))[:idle_source.MAX_CANDIDATES]
+        for path, data in ((scan_path, {"day": day, "labelled": labelled}),
+                           (os.path.join(self.state, "idle-candidates.json"), {"at": time.strftime("%F %T %Z"), "candidates": cands})):
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(path + ".tmp", path)
+        self.log("idle scan: %d candidate(s) written to state/idle-candidates.json" % len(cands))
+
+    # ---- self-judgment (#668): loop-stall.observeCycle through host/outbox-bridge.mjs, from data this cycle already read
+    def stall_cycle(self, issues, allst, prs_of, status, claimable, awake):
+        """`since` is the issue's status.tsv timestamp: a proxy for when its current label was set (createdAt when it has no status row)."""
+        byn = {n: {"number": n, "state": s, "labels": [], "deps": [], "hasOpenPr": False, "since": 0} for n, s in allst.items()}
+        for i in issues:
+            n, st = i["number"], status.get(i["number"]) or {}
+            since = parse_status_ts(st["ts"]) if st.get("ts") else parse_iso(i["createdAt"])
+            byn[n] = {"number": n, "state": "OPEN", "labels": sorted(i["names"]), "deps": i["deps"], "hasOpenPr": bool(prs_of(n)), "since": since * 1000}
+        freezes = []
+        ledger = os.path.join(RT_HOME, ".roundtable", "state", "freeze-ledger.jsonl")
+        if os.path.exists(ledger):
+            freezes = [{"start": e["start"], "end": e["end"]} for e in map(json.loads, open(ledger))]
+        snapshot = {"at": int(time.time() * 1000), "awake": awake, "claimable": claimable, "activeWorkers": len(self.active_workers()),
+                    "issues": list(byn.values()), "mainRed": self.main_red, "mainGreen": self.main_green, "freezes": freezes,
+                    "verifiedComplete": [n for n, st in status.items() if "verified complete" in st.get("detail", "")]}
+        r = subprocess.run(["node", BRIDGE, RT_HOME, self.repo, "stall-cycle"], input=json.dumps(snapshot), capture_output=True, text=True,
+                           timeout=120, env=dict(os.environ, RT_GH_REAL=GH))
+        if r.returncode != 0:
+            self.log("WARN stall cycle failed: %s" % r.stderr.strip()[:200])
 
     # ---- main CI health / auto-revert
     def merged_row(self, sha):
@@ -1013,6 +1119,7 @@ class Sched:
     def check_main(self):
         """Latest completed CI run on main. Red => pause new claims/merges (state/main_red); red right after one of
         our auto-merges => spawn bin/rt-revert."""
+        self.main_green = False
         for sha7, pr in list(self.aux.items()):
             if pr.poll() is not None:
                 self.log("revert helper %s exited rc=%s" % (sha7, pr.returncode))
@@ -1038,6 +1145,7 @@ class Sched:
                 self.main_red = True   # flagged sha is being re-run: stay paused until it completes
                 return
         self.main_red = latest.get("conclusion") == "failure"
+        self.main_green = latest.get("conclusion") == "success"
         if self.main_red and not self.dry:
             # one automatic re-run of failed jobs per sha (flaky tests) before treating red as real
             rr = os.path.join(self.state, "ci_rerun")
@@ -1156,8 +1264,9 @@ class Sched:
             return
         ws = ",".join("%d:%d:%d" % (n, a["slot"], a["pid"]) for n, a in sorted(act.items()))
         now = time.time()
-        txt = "ts=%s\nepoch=%d\npid=%d\ndry=0\nslots=%d\nrunning=%d\nmain_red=%d\nworkers=%s\n" % (
-            time.strftime("%F %T %Z"), now, os.getpid(), self.workers_max, len(act), 1 if self.main_red else 0, ws)
+        txt = "ts=%s\nepoch=%d\npid=%d\ndry=0\nslots=%d\nrunning=%d\nmain_red=%d\nworkers=%s\ndrift=%s\n" % (
+            time.strftime("%F %T %Z"), now, os.getpid(), self.workers_max, len(act), 1 if self.main_red else 0, ws,
+            ",".join(self.drift))
         txt += "backlog=%d\nclaimable=%d\nidle_cycles=%d\n" % (self.backlog, self.claimable, self.idle_cycles)
         path = os.path.join(self.state, "heartbeat")
         tmp = path + ".tmp"
@@ -1182,7 +1291,12 @@ class Sched:
         self.log("rt-sched start pid=%d dry=%s once=%s workers=%d poll=%ds repo=%s owner=%s" % (
             os.getpid(), self.dry, self.once, self.workers_max, self.poll, self.repo, self.owner))
         stop_file = os.path.join(RT_HOME, "STOP")
+        home_ino = os.stat(RT_HOME).st_ino
         while True:
+            if home_gone(home_ino):   # #687: RT_HOME removed or replaced; one stall alert on stderr, no retry loop
+                print("STALL rt-sched: RT_HOME %s is gone or was replaced; exiting" % RT_HOME, file=sys.stderr)
+                home_gone_alert(os.environ.get("RT_STALL_ALERT_CMD"))
+                return 3
             if os.path.exists(stop_file) or self.stop_flag:
                 break
             try:

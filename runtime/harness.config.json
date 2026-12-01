@@ -1,12 +1,16 @@
 {
-  "roles": {
-    "chief": "pi",
-    "researcher": "pi",
-    "developer": "pi",
-    "fixer": "pi",
-    "reviewer": "pi",
-    "verifier": "pi",
-    "security": "pi"
+  "version": 1,
+  "defaultMode": "native",
+  "mainSession": "host-agent",
+  "roles": {},
+  "families": {
+    "chief": { "family": "design" },
+    "researcher": { "family": "design" },
+    "developer": { "family": "execution" },
+    "fixer": { "family": "execution" },
+    "reviewer": { "family": "execution" },
+    "verifier": { "family": "execution" },
+    "security": { "family": "execution" }
   },
   "implementerRole": "developer",
   "deny": []
