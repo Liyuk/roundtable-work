@@ -3,6 +3,7 @@ import { constants, realpathSync } from 'node:fs';
 import * as realFs from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { stateBase } from './project-paths.mjs';
 
 /**
  * Anchored single-flight "epoch lock".
@@ -102,7 +103,7 @@ const PROJECT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
  */
 export function anchorRootOf({ env = process.env, home = homedir(), projectId } = {}) {
   if (env?.RTW_STATE_DIR) return resolve(env.RTW_STATE_DIR);
-  const base = env?.XDG_STATE_HOME ? join(resolve(env.XDG_STATE_HOME), 'roundtable') : resolve(home, '.local', 'state', 'roundtable');
+  const base = stateBase(env, home);
   if (projectId === undefined) return base;
   if (typeof projectId !== 'string' || !PROJECT_ID.test(projectId)) throw new Error('Invalid projectId');
   return join(base, 'projects', projectId);
