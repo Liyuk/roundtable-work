@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,7 +23,7 @@ const LEDGER = '.roundtable/state/freeze-ledger.jsonl';
 // Locks live in the private anchor (RTW_STATE_DIR), never in the work root.
 const ANCHOR = await mkdtemp(join(tmpdir(), 'rt-watchdog-anchor-'));
 process.env.RTW_STATE_DIR = ANCHOR;
-process.on('exit', () => { try { rm(ANCHOR, { recursive: true, force: true }); } catch { /* best effort */ } });
+process.on('exit', () => { try { rmSync(ANCHOR, { recursive: true, force: true }); } catch { /* best effort */ } });
 
 async function workspace(t) {
   const dir = await mkdtemp(join(tmpdir(), 'rt-watchdog-'));
