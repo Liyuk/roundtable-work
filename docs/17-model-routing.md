@@ -10,7 +10,9 @@ The table must define exactly these seven standing roles (`ROLES` in `runtime/li
 
 `chief`, `researcher`, `developer`, `fixer`, `reviewer`, `verifier`, `security`
 
-Tiers are ordered low to high: `economy`, `standard`, `strong`. A window's `reviewer` and `fixer` must be at least the `developer` tier, so review and repair are never graded below implementation. The `reviewer` must be `strong`; its second pass (below) runs under that role.
+Tiers are ordered low to high: `economy`, `standard`, `strong`. A window's `reviewer` and `fixer` must be at least the `developer` tier, so review and repair are never graded below implementation.
+
+Superseded (RT-P10, #567): the earlier wording that the reviewer is a separate strong-tier cross-check model is replaced by the family map in [Model families](#model-families). The tier rule is still enforced by `validateRouting` for routing windows: a `reviewer` tier other than `strong` is refused. Tier is a routing label; family is the standing rule for which model family a role runs on. The two are separate, and [Open items](#open-items) records the tension.
 
 ## Execution modes: the settings table
 
@@ -26,7 +28,11 @@ Where each role runs is set by a second table, the settings table in `runtime/ha
   "mainSession": "host-agent",
   "roles": {
     "chief": { "mode": "native" },
-    "developer": { "mode": "dispatch", "harness": "pi", "model": "model-dev" }
+    "developer": { "mode": "dispatch", "harness": "pi", "model": "model-haiku-fake" }
+  },
+  "families": {
+    "chief": { "family": "design" },
+    "developer": { "family": "execution" }
   },
   "implementerRole": "developer",
   "deny": []
@@ -51,6 +57,32 @@ Rules, all fail-closed (an error names the role or file and nothing is started):
 - `rt-fix`, `rt-review`, and `rt-chief start` launch processes, so they need a dispatch row. Under the repo default they refuse, because every role is native.
 
 The repo default (`runtime/harness.config.json`) is `defaultMode: native` with no dispatch rows: every role runs in the main session. The example `examples/operator/harness.json` declares today's all-roles-on-pi behaviour as explicit dispatch on `pi`, with placeholder model ids. The force-pin `RT_FORCE_HARNESS=pi` in `host/config.env.example` is equivalent to that declaration.
+
+## Model families
+
+Each role starts on one model family. The runtime works with family labels, `design` and `execution`, and this document binds each label to a concrete model family. The standing map is `ROLE_FAMILY` in `runtime/lib/harness.mjs`:
+
+| Label | Model family | Roles | Work |
+| --- | --- | --- | --- |
+| `design` | Sonnet (design and planning) | `chief`, `researcher` | planning, decomposition, research |
+| `execution` | Haiku (execution) | `developer`, `fixer`, `reviewer`, `verifier`, `security` | implementing, fixing, reviewing, verifying, security review |
+
+The settings table declares each role's label in `families` (`runtime/harness.config.json`), keyed by canonical role. The label applies to a role whether its row is `native` or `dispatch`. An omitted entry takes the standing label, so a table with no `families` key gets the map above. `roleFamily(config, role)` returns the resolved entry, after canonicalizing aliases.
+
+Rules, all fail-closed at load time (an error names the role):
+
+- A family label must be `design` or `execution`.
+- A role whose entry names a label other than its standing label is refused, unless the entry carries `override`, a non-empty reason string. An override is recorded in the resolved table, so it is visible at startup. Example: `"fixer": { "family": "design", "override": "owner: hard-problem fix round" }`.
+- A legacy alias inherits the label of its target role. `opus-fix` resolves to `fixer`, so it is `execution`. The former fixer escalation to the Sonnet family is not a default: it exists only where a table names the override.
+- Role prompts name no model id. The label is a value in the table. A `dispatch` row names a concrete model id; the runtime does not read a family from a model id, so the person who writes the row must name a model of the role's family.
+
+Fake placeholder rule: docs, fixtures and examples use fake model ids that carry the family as a marker, such as `model-sonnet-fake` and `model-haiku-fake`. The repo default has no dispatch rows and names no real model id. Real model ids belong in the local deployment, not in this repo.
+
+## Open items
+
+- Tier and family are separate. `validateRouting` still requires a window's `reviewer` tier to be `strong`, so a deployment that runs the reviewer on a haiku model must still label that row `strong`. Whether the tier rule should be dropped is a decision for the owner, not for this change.
+- `createModelRouter` (`runtime/lib/routing.mjs`) refuses any allowed model id containing `haiku`. That guard predates this map. It blocks escalation routing (decider, cross-check) on a haiku model, and it is not changed here.
+- The runtime uses neutral labels because `test/runtime/hygiene.test.mjs` forbids the concrete family names in runtime code and runtime tests. Allowing them would be an owner decision.
 
 ## Legacy role aliases and the alias window
 
@@ -147,4 +179,5 @@ Tickets whose changes match none of these skip the security pass.
 node --test test/runtime/routing.test.mjs
 node --test test/runtime/gates.test.mjs
 node --test test/runtime/harness-modes.test.mjs test/runtime/harness-config.test.mjs test/runtime/harness.test.mjs
+node --test test/runtime/model-families.test.mjs
 ```

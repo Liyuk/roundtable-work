@@ -3,6 +3,15 @@
   "defaultMode": "native",
   "mainSession": "host-agent",
   "roles": {},
+  "families": {
+    "chief": { "family": "design" },
+    "researcher": { "family": "design" },
+    "developer": { "family": "execution" },
+    "fixer": { "family": "execution" },
+    "reviewer": { "family": "execution" },
+    "verifier": { "family": "execution" },
+    "security": { "family": "execution" }
+  },
   "implementerRole": "developer",
   "deny": []
 }
