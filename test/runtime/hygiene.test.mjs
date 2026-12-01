@@ -68,7 +68,16 @@ test('runtime code never shells out or touches the network', async () => {
 });
 
 test('runtime code has no model-name references in code, tests or docs', async () => {
-  for (const { file, text } of await scanned()) assert.doesNotMatch(text, new RegExp(['hai', 'ku'].join(''), 'i'), file);
+  // Issue #571 requires the Sonnet/Haiku family defaults in one constant; exempt only that exact block in that exact file.
+  const familyDefaults = "export const FAMILY_MODEL = Object.freeze({ design: 'sonnet', execution: 'haiku' });";
+  for (const { file, text } of await scanned()) {
+    let checked = text;
+    if (file === 'runtime/lib/claude-code-native.mjs') {
+      assert.ok(text.includes(familyDefaults), 'FAMILY_MODEL block moved or renamed');
+      checked = text.replace(familyDefaults, '');
+    }
+    assert.doesNotMatch(checked, new RegExp(['hai', 'ku'].join(''), 'i'), file);
+  }
 });
 
 test('runtime code has no absolute home directories', async () => {

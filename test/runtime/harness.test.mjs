@@ -33,11 +33,12 @@ test('each harness declares name, capabilities and an invocation builder', () =>
   assert.deepEqual(selectHarness('pi').capabilities, { subSession: false, writeFiles: true, invocation: 'bash-wrapped' });
   assert.deepEqual(selectHarness('codex').capabilities, { subSession: false, writeFiles: true, invocation: 'exec' });
   assert.deepEqual(selectHarness('host-agent').capabilities, { subSession: true, writeFiles: true, invocation: 'in-process' });
-  for (const name of ['pi', 'codex', 'host-agent']) {
+  assert.deepEqual(selectHarness('claude-code').capabilities, { subSession: true, writeFiles: true, invocation: 'in-process' });
+  for (const name of ['pi', 'codex', 'host-agent', 'claude-code']) {
     assert.equal(selectHarness(name).name, name);
     assert.equal(typeof selectHarness(name).buildArgs, 'function');
   }
-  assert.deepEqual(Object.keys(HARNESSES).sort(), ['codex', 'host-agent', 'pi']);
+  assert.deepEqual(Object.keys(HARNESSES).sort(), ['claude-code', 'codex', 'host-agent', 'pi']);
 });
 
 test('unknown and prototype harness names fail closed, naming the harness', () => {
