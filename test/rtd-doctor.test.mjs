@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../bin/rtd';
@@ -179,7 +179,7 @@ test('--repo is passed to the repo-access probe; absent means undefined', async 
 
 // A git repo with a legacy in-repo state dir, so the resolver picks the legacy paths.
 function gitFixture(t) {
-  const repo = mkdtempSync(join(tmpdir(), 'doctor-repo-'));
+  const repo = mkdtempSync(join(realpathSync(tmpdir()), 'doctor-repo-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   execFileSync('git', ['init', '-q'], { cwd: repo });
   mkdirSync(join(repo, '.roundtable', 'state'), { recursive: true });
@@ -222,7 +222,7 @@ test('text and json output contain no host names, IP addresses, usernames, or ho
 
 // Config provenance: the global file lives in a temp dir, so the real home is never read.
 function configFixture(t, global, project) {
-  const root = mkdtempSync(join(tmpdir(), 'doctor-config-'));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'doctor-config-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const globalPath = join(root, 'limits.json');
   const workspace = join(root, 'ws');
@@ -261,9 +261,9 @@ test('--json gives key to {value, layer} and the rejected list', async (t) => {
 });
 
 test('the default config probe launches the layer module; HOME is a temp dir so no real config is read', async (t) => {
-  const home = mkdtempSync(join(tmpdir(), 'doctor-home-'));
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'doctor-home-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const workspace = mkdtempSync(join(tmpdir(), 'doctor-ws-'));
+  const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'doctor-ws-'));
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
   mkdirSync(join(workspace, '.roundtable'), { recursive: true });
   writeFileSync(join(workspace, '.roundtable', 'limits.json'), JSON.stringify({ maxWakeupsPerIssue: 2 }));
