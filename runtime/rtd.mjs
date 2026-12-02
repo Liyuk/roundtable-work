@@ -12,6 +12,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createStateStore, ledgerEntry, PHASES, CorruptStateError, StaleEpochError } from './lib/state.mjs';
 import { classify } from './lib/classify.mjs';
 import { createIntakeProvider, linkedPullRequests } from './lib/intake.mjs';
+import { intakeCycle } from './lib/intake-cycle.mjs';
 import { createGitHubReader, createGitHubWriter } from '../scripts/github-read.mjs';
 import { CLAIM_MARKER, createClaimCoordinator } from './lib/claim.mjs';
 import { runWorkers } from './lib/workers.mjs';
@@ -1275,6 +1276,7 @@ async function main(argv) {
     // Off unless <workspace>/<IN_REPO_DIR>/webhook-listener.json enables it; an accepted delivery wakes the loop like any inbox write.
     const webhook = await startConfiguredListener({ root: workspace, inbox: openInbox(workspace, { onWrite: () => wake.notify(), stateDir }) });
     const governor = createResourceGovernor({ root: workspace, stateDir });
+    let lastIntakePollAt;
     const code = await runLoop({ pass: async ({ workers, admit, claimHold }) => {
       // Owner replies (/rt confirm|rollback|amend) are applied to the action journal before the line's batch runs.
       const owner = ownerOf(args.repo);
@@ -1287,6 +1289,8 @@ async function main(argv) {
       if (selfReview) ensureSelfReviewTimer(timers, selfReview.goals, Date.now());
       ensurePatrolTimer(timers, Date.now(), patrolMs);
       if (selfReview) ensureDigestTimer(timers, goals, Date.now());
+      // Off by default: polls configured intake sources at most once per cadence interval (intake-sources.config.json).
+      lastIntakePollAt = await intakeCycle({ root: workspace, lastPollAt: lastIntakePollAt, now: Date.now() });
       await cycleSteps({ root: workspace, stateDir, inbox, timers, reader,
         dispatchLine: async (batch) => {
           for (const event of batch.events) if (event.kind === 'owner_comment') {

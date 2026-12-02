@@ -2,7 +2,7 @@
 import { access, mkdir, readFile, rm, statfs, writeFile } from 'node:fs/promises';
 import { constants, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -30,7 +30,9 @@ const PROJECT_PATHS = fileURLToPath(new URL('../runtime/lib/project-paths.mjs', 
 const PROJECT_PATHS_URL = new URL('../runtime/lib/project-paths.mjs', import.meta.url).href;
 // The shared doctor core (same report as `roundtable doctor`), launched as a child process and its lines appended.
 const CORE_CLI = fileURLToPath(new URL('../runtime/lib/cli.mjs', import.meta.url));
-const USAGE = 'usage: rtd install|uninstall|doctor [options]\n';
+const CONFIG_FILES = fileURLToPath(new URL('../runtime/lib/init-config.mjs', import.meta.url));
+const INIT = fileURLToPath(new URL('../scripts/init.mjs', import.meta.url));
+const USAGE = 'usage: rtd install|uninstall|doctor|init [options]\n';
 const HINTS = {
   DOCTOR_GH_AUTH: 'Run `gh auth login` and grant the repo scope.',
   DOCTOR_HARNESS_MISSING: 'Install the harness CLI on PATH and log in to it.',
@@ -39,8 +41,9 @@ const HINTS = {
   DOCTOR_DISK_LOW: 'Free disk space on the workspace filesystem, or lower --min-free-mb.',
   DOCTOR_SERVICE_DOWN: 'Start the service: systemctl --user enable --now rtd.service (macOS: bootstrap the io.roundtable.rtd LaunchAgent).',
   DOCTOR_HEARTBEAT_STALE: 'Check the rtd daemon is running and writing its heartbeat; restart it if it has stopped.',
-  DOCTOR_VERSION_PIN: 'Install the rtd version that satisfies requiredVersionRange, or change the pin in the limits config.',
+  DOCTOR_VERSION_PIN: 'Install the rtd version that satisfies requiredVersionRange, or change the pin in .roundtable/limits.json.',
   DOCTOR_CORE_FAILED: 'Run `roundtable doctor` for the full report and fix the FAIL lines; reinstall if runtime/lib/cli.mjs is missing.',
+  DOCTOR_CONFIG_INVALID: 'Fix the named config file, or rerun rtd init to rewrite it.',
 };
 
 export function renderUnits(o) {
@@ -180,7 +183,7 @@ async function uninstall(unitDir, { stdout, stderr }) {
   return 0;
 }
 
-function defaultProbes({ workspace }, platform, env) {
+function defaultProbes({ workspace, autonomyHost }, platform, env) {
   return {
     ghAuth: () => {
       const r = spawnSync('gh', ['auth', 'status'], { encoding: 'utf8' });
@@ -209,6 +212,7 @@ function defaultProbes({ workspace }, platform, env) {
     coreDoctor: (ws) => (existsSync(CORE_CLI) ? spawnSync(process.execPath, [CORE_CLI, 'doctor', '--repo', ws], { encoding: 'utf8', env }) : undefined),
     config: (ws) => JSON.parse(spawnSync(process.execPath, [CONFIG_LAYERS, ws], { encoding: 'utf8' }).stdout),
     versionPin: (ws) => JSON.parse(spawnSync(process.execPath, [VERSION_PIN, ws], { encoding: 'utf8' }).stdout),
+    configFiles: () => JSON.parse(spawnSync(process.execPath, [CONFIG_FILES, workspace, ...(autonomyHost ? [autonomyHost] : [])], { encoding: 'utf8' }).stdout),
   };
 }
 
@@ -242,6 +246,7 @@ async function doctor(args, { platform, probes, now, cwd, env, stdout, stderr })
     repo: { type: 'string' },
     'min-free-mb': { type: 'string' },
     'max-heartbeat-age-ms': { type: 'string' },
+    'autonomy-host': { type: 'string' },
   };
   let o;
   try {
@@ -252,6 +257,7 @@ async function doctor(args, { platform, probes, now, cwd, env, stdout, stderr })
       repo: v.repo,
       minFreeMb: intArg(v['min-free-mb'], 1024),
       maxHeartbeatAgeMs: intArg(v['max-heartbeat-age-ms'], 120000),
+      autonomyHost: v['autonomy-host'] && resolve(v['autonomy-host']),
     };
   } catch (err) {
     stderr.write(`rtd doctor: ${err.message}\n${USAGE}`);
@@ -277,6 +283,9 @@ async function doctor(args, { platform, probes, now, cwd, env, stdout, stderr })
   if (pin) check('version-pin', pin.ok, 'DOCTOR_VERSION_PIN', pin.message);
   const core = await attempt(() => p.coreDoctor(o.workspace));
   check('roundtable-doctor', core?.status === 0, 'DOCTOR_CORE_FAILED', core ? undefined : 'runtime/lib/cli.mjs not found');
+  const files = await attempt(() => p.configFiles());
+  if (files === undefined) check('config-files', false, 'DOCTOR_CONFIG_INVALID', 'config validation did not run');
+  for (const f of files ?? []) check(`config:${f.file}`, f.ok, 'DOCTOR_CONFIG_INVALID', f.message);
 
   const config = await attempt(() => p.config(o.workspace));
   const ok = checks.every((c) => c.ok);
@@ -298,6 +307,7 @@ async function doctor(args, { platform, probes, now, cwd, env, stdout, stderr })
 export async function main(argv, { platform, env, stdout, stderr, probes = {}, now = Date.now(), cwd = process.cwd() }) {
   const [sub, ...rest] = argv;
   if (sub === 'doctor') return doctor(rest, { platform, probes, now, cwd, env, stdout, stderr });
+  if (sub === 'init') return spawnSync(process.execPath, [INIT, ...rest], { stdio: 'inherit' }).status ?? 1;
   if (sub !== 'install' && sub !== 'uninstall') {
     stderr.write(USAGE);
     return 2;
