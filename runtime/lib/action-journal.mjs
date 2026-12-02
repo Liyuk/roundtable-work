@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync,
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
+import { legacyStateDir } from './state-dir.mjs';
 
 export const ACTIONS_PATH = '.roundtable/state/actions.jsonl';
 export const SNAPSHOTS_DIR = '.roundtable/state/action-snapshots';
@@ -23,8 +24,8 @@ export function buildRevert(action, before) {
   return steps.length > 0 ? steps : false;
 }
 
-export function openActionJournal(root, { git, github, now = Date.now } = {}) {
-  const file = join(root, ACTIONS_PATH);
+export function openActionJournal(root, { git, github, now = Date.now, stateDir = legacyStateDir(root) } = {}) {
+  const file = join(stateDir, 'actions.jsonl');
   const actions = new Map(); // id -> action record
   const states = new Map(); // id -> current state
   const executed = new Map(); // id -> facts recorded with executed_pending_confirmation
@@ -57,7 +58,7 @@ export function openActionJournal(root, { git, github, now = Date.now } = {}) {
     if (!abs.startsWith(resolve(root) + sep)) throw new TypeError(`path escapes the workspace: ${rel}`);
     return abs;
   };
-  const snapshotFile = (id, rel) => join(root, SNAPSHOTS_DIR, id, basename(rel));
+  const snapshotFile = (id, rel) => join(stateDir, 'action-snapshots', id, basename(rel));
 
   async function perform({ action, tier, apply, notify }) {
     const id = `act:${action.kind}:${action.issue}:${action.key}`;

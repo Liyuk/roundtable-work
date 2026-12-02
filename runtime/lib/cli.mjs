@@ -1,10 +1,11 @@
+import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { doctorReport } from './doctor.mjs';
 import { migrateProject } from './migrate.mjs';
-import { IN_REPO_DIR, resolveProjectPaths } from './project-paths.mjs';
+import { resolveProjectPaths } from './project-paths.mjs';
 import { installSkill, uninstallSkill } from './skill-install.mjs';
 
 // The rtd entry the `rtd` service unit runs (bin/rtd: `node runtime/rtd.mjs --work-root <root> --github --loop ...`).
@@ -30,7 +31,7 @@ const OPTIONS = {
 /**
  * CLI entry. Returns the exit code: 0 ok, 1 command or doctor failed, 2 usage error or not a git work tree,
  * 3 fail-closed refusal (invalid config or harness table). `deps.launch(argv, { cwd, env })` runs a child process and
- * resolves to its exit code; bin/roundtable provides it, so this module never spawns a process itself.
+ * resolves to its exit code. The direct-run guard below provides it; bin/roundtable only launches this file.
  */
 export async function main(argv, deps = {}) {
   const { env = process.env, home = homedir(), cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr, launch } = deps;
@@ -65,8 +66,9 @@ export async function main(argv, deps = {}) {
     },
     async run() {
       const resolved = await paths();
-      const workRoot = resolved.layout === 'external' ? join(resolved.anchorRoot, IN_REPO_DIR) : resolved.inRepoDir;
-      return launch([RTD, '--work-root', workRoot, '--github', '--loop', ...passthrough], { cwd: resolved.repoRoot, env });
+      const external = resolved.layout === 'external';
+      const workRoot = external ? resolved.anchorRoot : resolved.inRepoDir;
+      return launch([RTD, '--work-root', workRoot, ...(external ? ['--anchor', '--repo-root', resolved.repoRoot] : []), '--github', '--loop', ...passthrough], { cwd: resolved.repoRoot, env });
     },
     async migrate() {
       const { migrated, leftovers } = await migrateProject({ repoRoot: repo, env, home });
@@ -108,3 +110,9 @@ export async function main(argv, deps = {}) {
     return err.code === 'FAIL_CLOSED' ? 3 : 1;
   }
 }
+
+const launch = (argv, { cwd, env }) => new Promise((resolve) => {
+  spawn(process.execPath, argv, { cwd, env, stdio: 'inherit' }).on('exit', (code) => resolve(code ?? 1));
+});
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2), { launch });

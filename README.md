@@ -121,6 +121,7 @@ node runtime/rtd.mjs --work-root <work-root> --github --repo <owner/repo> --repo
 - It needs a **trusted handler module** (operator code that performs each phase through a harness) and a **providers module** (gate, GitHub, and git providers). Neither is confined to the work root. A GitHub run needs the `gh` login on the host and `--routing`.
 - It needs an **external wake**: something outside `rtd` (a scheduler, a timer, or an operator) must run it again. Nothing in this repository schedules it.
 - **Install does not start a daemon.** The systemd units in `deploy/systemd/` are templates. They are not installed or enabled by any script, and `rtd.service` has no `[Install]` section. The owner replaces every `<placeholder>`, then enables the unit.
+- **Daemon state path.** For an external layout the daemon's work root is the anchor `<state base>/projects/<projectId>/`, with state in `state/` and service logs in `logs/`. A legacy in-repo layout uses `<repo>/.roundtable/state/` and `<repo>/.roundtable/logs/`. See [SETUP.md](SETUP.md#daemon-state-path-and-service-logs).
 - The supervisor (`runtime/supervise.mjs`) is observe-only. It reads a heartbeat file, and nothing in this repository writes that file. The front Chief launcher (`bin/rt-chief.mjs`) starts a session only when `RT_AGENT_BIN` is set.
 - Shadow mode is the default for GitHub runs. Add `--live` only for intended writes.
 

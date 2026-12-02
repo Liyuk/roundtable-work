@@ -2,7 +2,8 @@ import { readdir, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { openActionJournal } from './action-journal.mjs';
-import { fileLedgerStore, LEDGER_PATH, loopWorkspace } from './daemon-loop.mjs';
+import { daemonStatePaths, fileLedgerStore, loopWorkspace } from './daemon-loop.mjs';
+import { legacyStateDir } from './state-dir.mjs';
 import { loadGoals } from './goals.mjs';
 import { computeMetrics, loadMetricSources } from './metrics.mjs';
 import { openInterventions } from './interventions.mjs';
@@ -75,16 +76,20 @@ const openActions = (workRoot) => {
   return openActionJournal(root).list().filter((a) => OPEN_ACTION_STATES.includes(a.state)).map(({ id, kind, issue, state }) => ({ id, kind, issue, state }));
 };
 
+// The daemon state dir: `<anchor>/state` for an external anchor (no `.roundtable` inside, as the daemon takes it); `<workspace>/.roundtable/state` for a legacy root.
+const stateDirOf = (workRoot) => (basename(resolve(workRoot)) !== '.roundtable' && !existsSync(join(workRoot, '.roundtable'))
+  ? daemonStatePaths(workRoot).stateDir : legacyStateDir(loopWorkspace(workRoot) ?? resolve(workRoot)));
+
 const DAY = 86_400_000;
 // Self-supervision block (#419): ledger metrics plus #337's tokens per merged PR and first-pass rate over the same window.
 async function selfSupervision(workRoot, now) {
-  const workspace = loopWorkspace(workRoot) ?? resolve(workRoot);
+  const stateDir = stateDirOf(workRoot);
   const windowDays = await loadGoals().then((goals) => goals.metrics.windowDays, () => 7);
-  const ledgerFile = join(workspace, '.roundtable', 'state', 'interventions.jsonl');
-  const freezeFile = join(workspace, LEDGER_PATH);
+  const ledgerFile = join(stateDir, 'interventions.jsonl');
+  const freezeFile = join(stateDir, 'freeze-ledger.jsonl');
   const metrics = !existsSync(ledgerFile) ? { na: 'intervention ledger absent' }
     : !existsSync(freezeFile) ? { na: 'freeze ledger absent' }
-      : selfMetrics({ entries: openInterventions(workspace).entries().entries, freezes: fileLedgerStore(freezeFile).load(), now, windowDays });
+      : selfMetrics({ entries: openInterventions(resolve(workRoot), { stateDir }).entries().entries, freezes: fileLedgerStore(freezeFile).load(), now, windowDays });
   const total = await loadMetricSources(workRoot).then(
     (sources) => computeMetrics({ since: now - windowDays * DAY, until: now, owner: null, ...sources }).total,
     () => null,

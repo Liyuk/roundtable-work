@@ -67,7 +67,7 @@ test('all candidates unavailable: the pass waits with a due timer and dispatches
   const r = rig(root, (c) => { throw limited(c.model === 'dev-pi' ? 5 : 600); });
   const first = await r.pass();
   assert.deepEqual([first.outcomes[0].status, first.outcomes[0].class, first.outcomes[0].decision], ['waiting_external', 'quota_wait', 'wait']);
-  const timer = openTimers(root).list().find((t) => t.id === 'wait:309:developer');
+  const timer = openTimers(root, { stateDir: join(root, 'state') }).list().find((t) => t.id === 'wait:309:developer');
   assert.equal(timer.at, T0 + 5000);
   assert.equal(r.calls.length, 2);
   r.at(1000);
@@ -90,10 +90,10 @@ test('interval probe: a due probe switches back to the recovered preferred candi
     },
   });
   await r.pass();
-  assert.equal(openTimers(root).list().find((t) => t.id === 'wait:309:developer').at, T0 + 1000, 'the timer is the probe interval, not the unblock time');
+  assert.equal(openTimers(root, { stateDir: join(root, 'state') }).list().find((t) => t.id === 'wait:309:developer').at, T0 + 1000, 'the timer is the probe interval, not the unblock time');
   up = true;
   r.at(1000);
-  assert.equal(openTimers(root).fire(T0 + 1000), 1);
+  assert.equal(openTimers(root, { stateDir: join(root, 'state') }).fire(T0 + 1000), 1);
   const result = await r.pass();
   assert.notEqual(result.outcomes[0].class, 'quota_wait');
   assert.deepEqual(probes, ['dev-pi', 'dev-host'], 'the probe ran and no full worker was used for it');
@@ -109,7 +109,7 @@ test('a round interrupted by quota resumes as the same round after the unblock, 
   assert.equal(cont.rounds[0].status, 'interrupted');
   up = true;
   r.at(10_000);
-  assert.equal(openTimers(root).fire(T0 + 10_000), 1);
+  assert.equal(openTimers(root, { stateDir: join(root, 'state') }).fire(T0 + 10_000), 1);
   await r.pass();
   cont = (await (await createStateStore({ workRoot: root })).load('309')).continuation;
   assert.deepEqual(cont.counters, { implement: 1, fix: 0 });

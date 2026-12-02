@@ -6,10 +6,11 @@ import { dirname, join } from 'node:path';
 import { detectP2, detectP3, detectP4, detectP5, detectP6, detectP7, detectP8, detectP9 } from './patrol.mjs';
 import { ALLOWED_ACTIONS } from '../supervisor/actuator.mjs';
 import { openInterventions } from './interventions.mjs';
+import { legacyStateDir } from './state-dir.mjs';
 
 export const PATROL_TIMER = 'patrol:periodic';
-const LOG = '.roundtable/state/patrol.jsonl';
-const STOP = '.roundtable/state/STOP';
+const LOG = 'patrol.jsonl';
+const STOP = 'STOP';
 const DEFAULT_PATROL_MS = 30 * 60_000;
 // Findings whose action has a supervisor equivalent; every other action is owner-only.
 const ACTUATOR_FOR = { pause_claims: 'pause-queue', pause_claims_file_self_issue: 'pause-queue' };
@@ -33,21 +34,21 @@ export function ensurePatrolTimer(timers, now, cadenceMs) {
 }
 
 /** One patrol cycle: runs the detectors, routes each finding, and writes the event log and the intervention ledger. */
-export async function runPatrol({ root, now, inputs = EMPTY_PATROL_INPUTS, outbox, actuator }) {
+export async function runPatrol({ root, now, inputs = EMPTY_PATROL_INPUTS, outbox, actuator, stateDir = legacyStateDir(root) }) {
   const at = new Date(now).toISOString();
-  const file = join(root, LOG);
+  const file = join(stateDir, LOG);
   const log = (entry) => {
     mkdirSync(dirname(file), { recursive: true });
     appendFileSync(file, `${JSON.stringify({ at, ...entry })}\n`);
   };
-  if (existsSync(join(root, STOP))) return log({ kind: 'cycle', outcome: 'skipped-stop' });
+  if (existsSync(join(stateDir, STOP))) return log({ kind: 'cycle', outcome: 'skipped-stop' });
   const input = { ...EMPTY_PATROL_INPUTS, ...inputs };
   const findings = [
     ...detectP2({ now, ...input.p2 }), ...detectP3({ now, ...input.p3 }), ...detectP4(input.p4), ...detectP5(input.p5),
     ...detectP6(input.p6), ...detectP7(input.p7), ...detectP8(input.p8), ...detectP9({ now, ...input.p9 }),
   ];
   log({ kind: 'cycle', outcome: 'ran', findings: findings.length });
-  const ledger = openInterventions(root);
+  const ledger = openInterventions(root, { stateDir });
   for (const f of findings) {
     const target = ACTUATOR_FOR[f.action];
     const route = f.action === 'observe' ? 'observe' : target && actuator && ALLOWED_ACTIONS.includes(target) ? 'actuator' : 'owner-only';

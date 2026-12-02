@@ -2,6 +2,7 @@
 // Status changes and dropped duplicates are appended as further lines; records without a `type` are events.
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { legacyStateDir } from './state-dir.mjs';
 
 export const INBOX_PATH = '.roundtable/state/event-inbox.jsonl';
 export const ACKED_PATH = '.roundtable/state/acked.jsonl';
@@ -29,8 +30,8 @@ export function sessionOf(event) {
 // One line from kind and payload; JSON.stringify escapes newlines, and the result is cut to 120 code points.
 const whatOf = (event) => [...`${event.kind} ${JSON.stringify(event.payload)}`].slice(0, 120).join('');
 
-export function openInbox(root, { onWrite = () => {} } = {}) {
-  const file = join(root, INBOX_PATH);
+export function openInbox(root, { onWrite = () => {}, stateDir = legacyStateDir(root) } = {}) {
+  const file = join(stateDir, 'event-inbox.jsonl');
   const events = [];
   const statuses = new Map();
   const seen = new Set();
@@ -43,7 +44,7 @@ export function openInbox(root, { onWrite = () => {} } = {}) {
       statuses.set(record.id, record.status);
     }
   }
-  const acked = new Set(existsSync(join(root, ACKED_PATH)) ? readFileSync(join(root, ACKED_PATH), 'utf8').split('\n').filter(Boolean) : []);
+  const acked = new Set(existsSync(join(stateDir, 'acked.jsonl')) ? readFileSync(join(stateDir, 'acked.jsonl'), 'utf8').split('\n').filter(Boolean) : []);
   const append = (record) => {
     mkdirSync(dirname(file), { recursive: true });
     const fd = openSync(file, 'a');

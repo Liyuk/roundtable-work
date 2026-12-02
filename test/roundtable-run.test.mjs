@@ -34,18 +34,17 @@ async function runWithStub(s, passthrough = []) {
 
 const workRootOf = (argv) => argv[argv.indexOf('--work-root') + 1];
 
-test('run on an external layout passes a work root named .roundtable under the anchor root', async (t) => {
+test('run on an external layout passes the anchor root itself as the work root', async (t) => {
   const s = await sandbox(t);
   const { code, argv } = await runWithStub(s);
   assert.equal(code, 7);
   assert.equal(argv[0], RTD);
   const workRoot = workRootOf(argv);
-  assert.equal(basename(workRoot), '.roundtable');
-  assert.equal(dirname(workRoot).startsWith(join(s.base, 'state', 'projects') + '/'), true);
+  assert.equal(dirname(workRoot), join(s.base, 'state', 'projects'));
   assert.equal(argv[1], '--work-root');
-  assert.deepEqual(argv.slice(3), ['--github', '--loop']);
-  // The loop's workspace is the anchor root itself, so rtd's --loop check accepts this work root.
-  assert.equal(loopWorkspace(workRoot), dirname(workRoot));
+  assert.deepEqual(argv.slice(3), ['--anchor', '--repo-root', s.repo, '--github', '--loop']);
+  // An external anchor is not a `.roundtable` directory: rtd takes it as its own workspace (marked by --anchor).
+  assert.equal(loopWorkspace(workRoot), undefined);
 });
 
 test('run on a legacy-in-repo layout keeps <repo>/.roundtable as the work root', async (t) => {

@@ -131,6 +131,15 @@ Each project has a per-project config directory (overlay) under the config root 
 - **`legacy-in-repo`**: `<repo>/.roundtable/state/` exists and `<config root>/projects/<projectId>/project.json` does not. State paths stay at the old in-repo locations, and the lock anchor keeps its old rule (the state base, or `<state base>/projects/<projectId>` when an in-repo pin exists). `roundtable doctor` prints `WARN layout=legacy-in-repo; run: roundtable migrate --repo <path>`. Existing checkouts keep working with no action until they are migrated.
 - **`external`**: every other case. All state lives under `<state base>/projects/<projectId>/`.
 
+### Daemon state path and service logs
+
+The daemon's work root follows the layout:
+
+- **`external`**: the work root is the external anchor, `<state base>/projects/<projectId>/`. Its state is `<anchor>/state/` and its logs are `<anchor>/logs/`. The daemon's state is not under `<repo>/.roundtable/`.
+- **`legacy-in-repo`**: the work root is `<repo>/.roundtable/`, state is `<repo>/.roundtable/state/`, and logs are `<repo>/.roundtable/logs/`.
+
+`rtd install` renders the systemd units and the launchd plist with these paths. The service runs `rtd.mjs --work-root <work root>` and writes `rtd.out.log` and `rtd.err.log` to the logs directory (`StandardOutput` and `StandardError` in the unit, `StandardOutPath` and `StandardErrorPath` in the plist). For the external layout, `rtd install` creates the logs directory (not in `--dry-run`), because the service opens its log files before the daemon starts. For the legacy layout, `rtd install` writes only the unit files, so create `<repo>/.roundtable/logs/` before the first start, or the service cannot open its logs.
+
 ### Harness table
 
 The harness table is selected, not merged. The first file that exists is used: `<config root>/projects/<projectId>/harness.json` (overlay), then `<config root>/harness.json` (global), then the shipped `runtime/harness.config.json`. `roundtable doctor` prints `HARNESS table=overlay|global|shipped <path>`.

@@ -54,6 +54,7 @@ test('doctor state-dir check probes the resolver stateDir under temp HOME/XDG/RT
       heartbeat: async () => JSON.stringify({ writtenAt: HEARTBEAT_NOW }),
       config: async () => ({ values: {}, sources: {}, rejected: [] }),
       versionPin: async () => undefined,
+      coreDoctor: async () => ({ status: 0, stdout: '' }),
     },
     stdout: { write() {} },
     stderr: { write() {} },
@@ -82,4 +83,34 @@ test('a non-git legacy workspace with a fresh heartbeat passes state-dir and hea
   const checks = Object.fromEntries(JSON.parse(out.join('')).checks.map((c) => [c.name, c.ok]));
   assert.equal(checks['state-dir'], true);
   assert.equal(checks.heartbeat, true);
+});
+
+test('rtd doctor appends the shared core LAYOUT, LAYER, HARNESS and STATE lines from a real child run', async (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'rtd-core-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const repo = join(base, 'repo');
+  mkdirSync(repo);
+  execFileSync('git', ['init', '-q'], { cwd: repo });
+  const env = {
+    PATH: process.env.PATH,
+    HOME: join(base, 'home'),
+    XDG_CONFIG_HOME: join(base, 'xdg-config'),
+    XDG_STATE_HOME: join(base, 'xdg-state'),
+    RTW_CONFIG_DIR: join(base, 'cfg'),
+    RTW_STATE_DIR: join(base, 'state'),
+  };
+  const out = [];
+  await main(['doctor', '--workspace', repo], {
+    platform: 'linux',
+    env,
+    cwd: base,
+    now: HEARTBEAT_NOW,
+    probes: { ...PASSING_PROBES, heartbeat: async () => JSON.stringify({ writtenAt: HEARTBEAT_NOW }) },
+    stdout: { write: (s) => out.push(s) },
+    stderr: { write() {} },
+  });
+  const text = out.join('');
+  for (const line of [/^LAYOUT external /m, /^LAYERS defaults < global < project < overlay$/m, /^LAYER global /m, /^LAYER project /m, /^LAYER overlay /m, /^HARNESS table=/m, /^STATE /m]) {
+    assert.match(text, line);
+  }
 });

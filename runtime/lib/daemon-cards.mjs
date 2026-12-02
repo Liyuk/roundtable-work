@@ -7,6 +7,7 @@ import { recordOwnerAnswer, stampSuspension } from './ask-timeout.mjs';
 import { openOutbox } from './outbox.mjs';
 import { recordAsk } from './ask-ledger.mjs';
 import { notifyEvent } from './watch-rules.mjs';
+import { legacyStateDir } from './state-dir.mjs';
 
 export const cardProvider = { decide: async () => { throw new Error('no card provider configured'); } };
 
@@ -21,20 +22,20 @@ const approvalInbox = { accept: () => true };
  * Routes one ask. With a `policy`, a resolvable ask is decided first and the line continues (`resolved`). Otherwise it
  * is routed as a card: a suspended card enqueues one approval request; the same question yields one item.
  */
-export async function dispatchAsk({ root, issue, category, question, evidence, options = ['approve', 'reject'], recommendation = 'reject', scopeKind, provider = cardProvider, policy, now = Date.now }) {
+export async function dispatchAsk({ root, issue, category, question, evidence, options = ['approve', 'reject'], recommendation = 'reject', scopeKind, provider = cardProvider, policy, now = Date.now, stateDir = legacyStateDir(root) }) {
   const card = {
     issue, category, question, options, recommendation,
     evidence: evidence?.length ? evidence : [`issue #${issue} DECISION=ask`],
   };
   // scopeKind is read by the policy only: the routed card schema (routeCard) does not carry it.
-  if (policy && await decideByPolicy({ root, card: { ...card, scopeKind }, policy }) === 'resolved') return { status: 'resolved' };
-  const { pending: prior } = await readLine(root, issue);
-  const result = await routeCard({ root, card, provider });
+  if (policy && await decideByPolicy({ root, card: { ...card, scopeKind }, policy, stateDir }) === 'resolved') return { status: 'resolved' };
+  const { pending: prior } = await readLine(root, issue, stateDir);
+  const result = await routeCard({ root, card, provider, stateDir });
   if (result.status === 'suspended') {
-    await stampSuspension({ root, issue, scopeKind, now, since: prior?.question === question ? prior.at : undefined });
-    recordAsk(root, { issue, key: askHash(question), route: 'owner', at: now() });
-    openOutbox(root).enqueue({ id: `notice:card:${issue}:${askHash(question)}`, kind: 'notification', issue, payload: { subtype: 'approval-request', ...card } });
-    notifyEvent(root, { event: 'ask-opened', issue, key: askHash(question) });
+    await stampSuspension({ root, issue, scopeKind, now, since: prior?.question === question ? prior.at : undefined, stateDir });
+    recordAsk(root, { issue, key: askHash(question), route: 'owner', at: now(), stateDir });
+    openOutbox(root, { stateDir }).enqueue({ id: `notice:card:${issue}:${askHash(question)}`, kind: 'notification', issue, payload: { subtype: 'approval-request', ...card } });
+    notifyEvent(root, { event: 'ask-opened', issue, key: askHash(question), stateDir });
   }
   return result;
 }
@@ -44,20 +45,20 @@ export async function dispatchAsk({ root, issue, category, question, evidence, o
  * undefined. Owner decisions resume only when the comment author is the owner. An amend comment resumes the line's
  * session through `resume({ root, issue, sessionId, text, actionId })`; the default resume does nothing.
  */
-export function makeDispatchLine({ root, owner, decisionOf = () => undefined, provider, policy, resume = async () => {} }) {
+export function makeDispatchLine({ root, owner, decisionOf = () => undefined, provider, policy, resume = async () => {}, stateDir = legacyStateDir(root) }) {
   return async (batch) => {
     console.error(JSON.stringify({ event: 'dispatch_line', issue: batch.issue, kinds: batch.events.map((e) => e.kind) }));
     const ask = decisionOf(batch.issue);
-    if (ask) await dispatchAsk({ root, issue: batch.issue, provider, policy, ...ask });
+    if (ask) await dispatchAsk({ root, issue: batch.issue, provider, policy, stateDir, ...ask });
     for (const event of batch.events) {
       if (event.kind === 'owner_comment' && event.payload.command === 'amend') {
         const { sessionId, text, actionId } = event.payload;
         await resume({ root, issue: batch.issue, sessionId, text, actionId });
       }
       if (event.kind === 'owner_comment' && event.payload.decision && owner && event.payload.author === owner) {
-        const { pending } = await readLine(root, batch.issue);
-        if ((await resumeFromApproval({ root, inbox: approvalInbox, event })).status === 'resumed') {
-          recordOwnerAnswer({ root, category: pending.category, question: pending.question });
+        const { pending } = await readLine(root, batch.issue, stateDir);
+        if ((await resumeFromApproval({ root, inbox: approvalInbox, event, stateDir })).status === 'resumed') {
+          recordOwnerAnswer({ root, category: pending.category, question: pending.question, stateDir });
         }
       }
     }

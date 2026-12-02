@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { main } from '../runtime/lib/cli.mjs';
+import { fileURLToPath } from 'node:url';
 
-// `run` launches the rtd entry as a foreground child with the stdio passed through; its exit code becomes ours.
-const launch = (argv, { cwd, env }) => new Promise((resolve) => {
-  spawn(process.execPath, argv, { cwd, env, stdio: 'inherit' }).on('exit', (code) => resolve(code ?? 1));
+// Launch only: the CLI runs as a foreground child with stdio passed through; its exit code becomes ours.
+const CLI = fileURLToPath(new URL('../runtime/lib/cli.mjs', import.meta.url));
+spawn(process.execPath, [CLI, ...process.argv.slice(2)], { stdio: 'inherit' }).on('exit', (code) => {
+  process.exitCode = code ?? 1;
 });
-
-process.exitCode = await main(process.argv.slice(2), { launch });

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { access, mkdir, readFile, rm, statfs, writeFile } from 'node:fs/promises';
-import { constants, readFileSync, realpathSync } from 'node:fs';
+import { constants, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -27,8 +27,9 @@ const CONFIG_LAYERS = fileURLToPath(new URL('../runtime/lib/config-layers.mjs', 
 const VERSION_PIN = fileURLToPath(new URL('../runtime/lib/version-pin.mjs', import.meta.url));
 // Project paths (heartbeat, logs, state dir) come from the resolver, launched as a child process like the layers above.
 const PROJECT_PATHS = fileURLToPath(new URL('../runtime/lib/project-paths.mjs', import.meta.url));
-// Legacy in-repo layout, used only when the resolver cannot run (e.g. a non-git workspace).
-const LEGACY_STATE = '.roundtable/state';
+// The shared doctor core (same report as `roundtable doctor`), launched as a child process and its lines appended.
+const CORE_CLI = fileURLToPath(new URL('../runtime/lib/cli.mjs', import.meta.url));
+const LEGACY_DIR = '.roundtable';
 const USAGE = 'usage: rtd install|uninstall|doctor [options]\n';
 const HINTS = {
   DOCTOR_GH_AUTH: 'Run `gh auth login` and grant the repo scope.',
@@ -39,11 +40,15 @@ const HINTS = {
   DOCTOR_SERVICE_DOWN: 'Start the service: systemctl --user enable --now rtd.service (macOS: bootstrap the io.roundtable.rtd LaunchAgent).',
   DOCTOR_HEARTBEAT_STALE: 'Check the rtd daemon is running and writing its heartbeat; restart it if it has stopped.',
   DOCTOR_VERSION_PIN: 'Install the rtd version that satisfies requiredVersionRange, or change the pin in the limits config.',
+  DOCTOR_CORE_FAILED: 'Run `roundtable doctor` for the full report and fix the FAIL lines; reinstall if runtime/lib/cli.mjs is missing.',
 };
 
 export function renderUnits(o) {
   const subs = {
     '<workspace>': o.workspace,
+    '<work-root>': o.workRoot,
+    '<anchor-args>': o.anchor ? ` --anchor --repo-root ${o.repoRoot}` : '',
+    '<logs-dir>': o.logsDir,
     '<env-file>': o.envFile,
     '<handler-module>': o.handler,
     '<providers-module>': o.providers,
@@ -65,8 +70,8 @@ const xml = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 export function renderPlist(o) {
   const ws = o.workspace;
-  const args = ['/usr/bin/env', 'node', `${ws}/runtime/rtd.mjs`, '--work-root', `${ws}/.roundtable`,
-    '--github', '--handler', o.handler, '--providers', o.providers, '--routing', o.routing, '--loop'];
+  const args = ['/usr/bin/env', 'node', `${ws}/runtime/rtd.mjs`, '--work-root', o.workRoot,
+    ...(o.anchor ? ['--anchor', '--repo-root', o.repoRoot] : []), '--github', '--handler', o.handler, '--providers', o.providers, '--routing', o.routing, '--loop'];
   const str = (s) => `<string>${xml(s)}</string>`;
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -87,9 +92,9 @@ export function renderPlist(o) {
     '\t<key>KeepAlive</key>',
     '\t<true/>',
     '\t<key>StandardOutPath</key>',
-    `\t${str(`${ws}/.roundtable/logs/rtd.out.log`)}`,
+    `\t${str(`${o.logsDir}/rtd.out.log`)}`,
     '\t<key>StandardErrorPath</key>',
-    `\t${str(`${ws}/.roundtable/logs/rtd.err.log`)}`,
+    `\t${str(`${o.logsDir}/rtd.err.log`)}`,
     '</dict>',
     '</plist>',
   ].join('\n') + '\n';
@@ -109,7 +114,7 @@ function defaultUnitDir(platform, env) {
     : join(env.HOME, '.config/systemd/user');
 }
 
-async function install(v, platform, unitDir, { dryRun, stdout, stderr }) {
+async function install(v, platform, unitDir, { dryRun, env, stdout, stderr }) {
   const required = ['workspace', 'env-path', 'handler', 'providers', 'routing', 'alert-issue'];
   const missing = required.find((k) => !v[k]);
   if (missing) {
@@ -117,8 +122,14 @@ async function install(v, platform, unitDir, { dryRun, stdout, stderr }) {
     return 2;
   }
   const darwin = platform === 'darwin';
+  const paths = resolvePaths(v.workspace, env);
   const o = {
     workspace: v.workspace,
+    // External layout: the daemon works in the external anchor and logs to the resolver's logsDir. Legacy: in-repo.
+    workRoot: paths.layout === 'external' ? paths.anchorRoot : paths.inRepoDir,
+    anchor: paths.layout === 'external' ? paths.anchorRoot : undefined,
+    repoRoot: paths.repoRoot,
+    logsDir: paths.logsDir,
     envFile: v['env-path'],
     handler: v.handler,
     providers: v.providers,
@@ -139,6 +150,8 @@ async function install(v, platform, unitDir, { dryRun, stdout, stderr }) {
     stderr.write(`rtd install: refusing to overwrite existing unit files in ${unitDir}\n`);
     return 1;
   }
+  // The service opens its log files before the daemon creates anything, so the external logs dir must exist first.
+  if (paths.layout === 'external') await mkdir(paths.logsDir, { recursive: true });
   await mkdir(unitDir, { recursive: true });
   for (const name of names) await writeFile(join(unitDir, name), units[name]);
   await writeFile(join(unitDir, MANIFEST), `${JSON.stringify({ schemaVersion: 1, files: names }, null, 2)}\n`);
@@ -167,7 +180,7 @@ async function uninstall(unitDir, { stdout, stderr }) {
   return 0;
 }
 
-function defaultProbes({ workspace }, platform) {
+function defaultProbes({ workspace }, platform, env) {
   return {
     ghAuth: () => {
       const r = spawnSync('gh', ['auth', 'status'], { encoding: 'utf8' });
@@ -191,16 +204,20 @@ function defaultProbes({ workspace }, platform) {
       const r = spawnSync('launchctl', ['print', `gui/${process.getuid()}/${LABEL}`], { encoding: 'utf8' });
       return r.status === 0 && r.stdout.includes('state = running');
     },
-    projectPaths: (ws) => {
-      const r = spawnSync(process.execPath, [PROJECT_PATHS, ws], { encoding: 'utf8' });
-      if (r.status === 0) return JSON.parse(r.stdout);
-      const stateDir = join(ws, LEGACY_STATE);
-      return { stateDir, heartbeatFile: join(stateDir, 'heartbeat.json'), logsDir: join(ws, LEGACY_STATE, '../logs') };
-    },
+    projectPaths: (ws) => resolvePaths(ws),
     heartbeat: (file) => readFile(file, 'utf8').catch(() => undefined),
+    coreDoctor: (ws) => (existsSync(CORE_CLI) ? spawnSync(process.execPath, [CORE_CLI, 'doctor', '--repo', ws], { encoding: 'utf8', env }) : undefined),
     config: (ws) => JSON.parse(spawnSync(process.execPath, [CONFIG_LAYERS, ws], { encoding: 'utf8' }).stdout),
     versionPin: (ws) => JSON.parse(spawnSync(process.execPath, [VERSION_PIN, ws], { encoding: 'utf8' }).stdout),
   };
+}
+
+// The resolver's paths for a workspace; falls back to the legacy in-repo layout when the resolver cannot run.
+function resolvePaths(ws, env = process.env) {
+  const r = spawnSync(process.execPath, [PROJECT_PATHS, ws], { encoding: 'utf8', env });
+  if (r.status === 0) return JSON.parse(r.stdout);
+  const inRepoDir = join(ws, LEGACY_DIR);
+  return { inRepoDir, stateDir: join(inRepoDir, 'state'), heartbeatFile: join(inRepoDir, 'state', 'heartbeat.json'), logsDir: join(inRepoDir, 'logs') };
 }
 
 const intArg = (value, fallback) => {
@@ -217,7 +234,7 @@ const attempt = async (fn) => {
   }
 };
 
-async function doctor(args, { platform, probes, now, cwd, stdout, stderr }) {
+async function doctor(args, { platform, probes, now, cwd, env, stdout, stderr }) {
   const options = {
     json: { type: 'boolean' },
     workspace: { type: 'string' },
@@ -239,7 +256,7 @@ async function doctor(args, { platform, probes, now, cwd, stdout, stderr }) {
     stderr.write(`rtd doctor: ${err.message}\n${USAGE}`);
     return 2;
   }
-  const p = { ...defaultProbes(o, platform), ...probes };
+  const p = { ...defaultProbes(o, platform, env), ...probes };
   const checks = [];
   const check = (name, ok, code, detail) => checks.push({ name, ok: !!ok, code: ok ? null : code, hint: ok ? null : HINTS[code], detail: ok ? null : detail });
 
@@ -257,6 +274,8 @@ async function doctor(args, { platform, probes, now, cwd, stdout, stderr }) {
   check('heartbeat', typeof writtenAt === 'number' && now - writtenAt <= o.maxHeartbeatAgeMs, 'DOCTOR_HEARTBEAT_STALE');
   const pin = await attempt(() => p.versionPin(o.workspace));
   if (pin) check('version-pin', pin.ok, 'DOCTOR_VERSION_PIN', pin.message);
+  const core = await attempt(() => p.coreDoctor(o.workspace));
+  check('roundtable-doctor', core?.status === 0, 'DOCTOR_CORE_FAILED', core ? undefined : 'runtime/lib/cli.mjs not found');
 
   const config = await attempt(() => p.config(o.workspace));
   const ok = checks.every((c) => c.ok);
@@ -268,6 +287,7 @@ async function doctor(args, { platform, probes, now, cwd, stdout, stderr }) {
     if (config) for (const [key, value] of Object.entries(config.values)) stdout.write(`CONFIG ${key}=${JSON.stringify(value)} (${config.sources[key]})\n`);
     else stdout.write('CONFIG unavailable: a config layer file is invalid\n');
     for (const r of config?.rejected ?? []) stdout.write(`REJECTED ${r.layer} ${r.key}: ${r.reason}\n`);
+    stdout.write(core?.stdout ?? '');
     const failed = checks.filter((c) => !c.ok).length;
     stdout.write(failed ? `doctor: ${failed} of ${checks.length} checks failed\n` : `doctor: all ${checks.length} checks passed\n`);
   }
@@ -276,7 +296,7 @@ async function doctor(args, { platform, probes, now, cwd, stdout, stderr }) {
 
 export async function main(argv, { platform, env, stdout, stderr, probes = {}, now = Date.now(), cwd = process.cwd() }) {
   const [sub, ...rest] = argv;
-  if (sub === 'doctor') return doctor(rest, { platform, probes, now, cwd, stdout, stderr });
+  if (sub === 'doctor') return doctor(rest, { platform, probes, now, cwd, env, stdout, stderr });
   if (sub !== 'install' && sub !== 'uninstall') {
     stderr.write(USAGE);
     return 2;
@@ -303,7 +323,7 @@ export async function main(argv, { platform, env, stdout, stderr, probes = {}, n
     return 2;
   }
   const unitDir = parsed['unit-dir'] ?? defaultUnitDir(platform, env);
-  if (sub === 'install') return install(parsed, platform, unitDir, { dryRun: parsed['dry-run'], stdout, stderr });
+  if (sub === 'install') return install(parsed, platform, unitDir, { dryRun: parsed['dry-run'], env, stdout, stderr });
   return uninstall(unitDir, { stdout, stderr });
 }
 

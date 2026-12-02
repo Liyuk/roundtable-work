@@ -4,6 +4,7 @@
 // again for the same id after a lost acknowledgement, and the provider must not apply the side effect twice.
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { legacyStateDir } from './state-dir.mjs';
 
 export const OUTBOX_PATH = '.roundtable/state/outbox.jsonl';
 export const KINDS = ['comment', 'label', 'merge', 'notification'];
@@ -31,8 +32,8 @@ function validate(item) {
   if (typeof item.payload !== 'object' || item.payload === null) throw new TypeError('payload must be an object');
 }
 
-export function openOutbox(root) {
-  const file = join(root, OUTBOX_PATH);
+export function openOutbox(root, { stateDir = legacyStateDir(root) } = {}) {
+  const file = join(stateDir, 'outbox.jsonl');
   const lines = existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
   const items = [];
   const receipts = new Map();

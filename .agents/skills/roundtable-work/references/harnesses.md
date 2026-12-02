@@ -14,6 +14,7 @@ roundtable <cmd> --repo <abs path>
 - `--repo <abs path>` must be an absolute path to a directory inside a git work tree. Omitting it uses the current directory. A path that is not a git work tree is a usage error (exit 2).
 - Use `paths --json` to read the resolved project id, layout, and state directories. Do not hard-code them.
 - stdout carries results; stderr carries diagnostics. With `--json`, stdout is a single JSON object.
+- The daemon's state is `<work root>/state/`. For the external layout the work root is `<state base>/projects/<projectId>/`; for the legacy layout it is `<repo>/.roundtable/`. Service units log to the layout's `logs/` directory. SETUP.md, "Daemon state path and service logs", has the details.
 
 Exit codes:
 

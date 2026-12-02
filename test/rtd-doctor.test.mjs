@@ -22,6 +22,7 @@ const PASSING = {
   heartbeat: async () => JSON.stringify({ writtenAt: HEARTBEAT_NOW - 1000 }),
   config: async () => ({ values: {}, sources: {}, rejected: [] }),
   versionPin: async () => ({ ok: true, message: 'no requiredVersionRange set' }),
+  coreDoctor: async () => ({ status: 0, stdout: '' }),
 };
 
 // Each failing probe maps to the one check it must fail and the code it must yield.
@@ -92,6 +93,13 @@ test('each failure code has its own distinct one-line fix hint', async () => {
     }
   }
   assert.equal(new Set(hints.values()).size, hints.size);
+});
+
+test('a doctor core that cannot be launched is a failed check with a fix hint, exit 1', async () => {
+  const r = await doctor([], { coreDoctor: async () => undefined });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /^FAIL roundtable-doctor \[DOCTOR_CORE_FAILED\] fix: .+$/m);
+  assert.match(r.stdout, /^runtime\/lib\/cli\.mjs not found$/m);
 });
 
 test('a probe that throws counts as a failed check and its error text is not printed', async () => {
