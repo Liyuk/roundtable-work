@@ -67,6 +67,7 @@ import { notifyEvent } from './lib/watch-rules.mjs';
 import { runChiefCli } from './lib/chief-session.mjs';
 import { executeGate, planGateEnabled, runE2e, loadE2eConfig } from './lib/pipeline.mjs';
 import { checkWorkspacePin } from './lib/version-pin.mjs';
+import { loadConfigLayers } from './lib/config-layers.mjs';
 
 const STAGE = { developing: 'developer', testing: 'test', reviewing: 'reviewer', finalizing: 'finalize' };
 /**
@@ -243,6 +244,7 @@ export async function runQueue({
   if (githubClient && !repoRoot) throw new TypeError('repoRoot is required for tracker workers');
   const mergeMode = await readMergeConfig();
   const localChecks = await loadLocalChecksConfig();
+  const { values: { holdoutCommand } } = await loadConfigLayers({ name: 'limits', workspace: repoRoot ?? workRoot });
   // Merge tiers (#604) are default-off; when on, both merge call sites share one tier policy and journal root.
   const mergeTiers = await readMergeTiers();
   const tierRoot = loopWorkspace(workRoot);
@@ -538,7 +540,7 @@ export async function runQueue({
         const guardedGateStore = { ...gateStore, put: async (...args) => { await ensureLive(signal); return gateStore.put(...args); } };
         const squash = createTieredMerge({ ...mergeOptions, revertOf: record.mergeCommit, github: mergeGithub, gateState: guardedGateStore, store, pullRequestBody: pullRequestBodyClient(githubClient) });
         // The revert PR body is host-written; red-main recovery must not be blocked by the loop-PR `Closes #N` link check.
-        const gated = await runGates({ ...context, issue: String(issue), gates: autoMerge.gates, localChecks, ci: autoMerge.github, github: autoMerge.github, state: guardedGateStore, store, merge: { squash }, models, routing, requireClosesLink: false });
+        const gated = await runGates({ ...context, issue: String(issue), gates: autoMerge.gates, localChecks, holdoutCommand, ci: autoMerge.github, github: autoMerge.github, state: guardedGateStore, store, merge: { squash }, models, routing, requireClosesLink: false });
         if (gated.status !== 'merged') throw new Error(`Revert ${gated.gate}: ${gated.reason}`);
         if (gated.result?.held) throw new Error(`${gated.result.mode} mode: revert merge not executed`);
         return gated.result;
@@ -884,7 +886,7 @@ export async function runQueue({
               let gated;
               try {
                 await requireObservation(item, 'pre-gates', result);
-                gated = await runGates({ ...context, issue: id, gates: autoMerge.gates, localChecks, ci: autoMerge.github, github: autoMerge.github, state: gateState, store, merge: { squash: guardedSquash }, models, routing, modelRouter, usageRows: (await loadUsageLedger(workRoot, id)).rows, precondition: createReviewPrecondition({ clients: observationClients, issue: item, github: autoMerge.github }) });
+                gated = await runGates({ ...context, issue: id, gates: autoMerge.gates, localChecks, holdoutCommand, ci: autoMerge.github, github: autoMerge.github, state: gateState, store, merge: { squash: guardedSquash }, models, routing, modelRouter, usageRows: (await loadUsageLedger(workRoot, id)).rows, precondition: createReviewPrecondition({ clients: observationClients, issue: item, github: autoMerge.github }) });
               } catch (error) {
                 if (error?.observation) return { ...result, mergeHold: { gate: 'observation', reason: error.message } };
                 throw error;
