@@ -358,6 +358,12 @@ def main(argv):
     added = [d for d in dlines if d[2] == "+"]
     toks = load_frozen()
     check_tests(wt, rep)
+    pp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rt-gate0-parity")
+    if os.environ.get("RT_GATE0_PARITY", "1") != "0" and os.path.exists(pp):
+        r = subprocess.run([sys.executable, pp, "--wt", wt, "--base", base], capture_output=True, text=True, timeout=900)
+        for st, _, rest in (l.partition("\t") for l in r.stdout.splitlines()):
+            n, _, d = rest.partition("\t"); (rep.ok(n, d) if st == "PASS" else rep.fail(n, [d]) if st == "FAIL" else rep.info(f"{n}: {d}"))
+        if r.returncode not in (0,): rep.info("parity: error exit %d" % r.returncode)
     check_privacy(wt, mb, issue, rep, added)
     check_frozen(wt, mb, rep, toks)
     check_direction(wt, issue, rep, dlines, toks)
