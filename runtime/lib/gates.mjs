@@ -50,9 +50,11 @@ export function createGateStateStore({ load, save }) {
  * exit code 0 records it and a non-zero exit or missing provider blocks (`hold: false`), and a throwing provider holds.
  * A pull request whose body does not close the issue (`closesLink`) fails the `pr-link` gate with `hold: false`
  * before any review, so the merge never proceeds for an unlinked loop PR.
+ * Optional holdout (`holdoutCommand`, overlay-only config): after the standard Gate 0 passes, the injected `gates.holdout({ issue, head, tree, command })`
+ * runs it against the candidate and returns `{ exitCode }`; non-zero fails Gate 0 with a fixed diagnostic that never echoes the command or its output.
  * The caller must stay fail-closed on `hold: false` and must not treat a hold as a gate pass.
  */
-export async function runGates({ issue, head, tree, highRisk = false, changedFiles = [], pr, gates, ci, merge, state, store, github, models = {}, routing, modelRouter, escalation, precondition, localChecks = { enabled: false }, requireClosesLink = true, usageRows = [] }) {
+export async function runGates({ issue, head, tree, highRisk = false, changedFiles = [], pr, gates, ci, merge, state, store, github, models = {}, routing, modelRouter, escalation, precondition, localChecks = { enabled: false }, holdoutCommand = null, requireClosesLink = true, usageRows = [] }) {
   const id = assertSafeId(issue);
   if (![head, tree].every((v) => typeof v === 'string' && v.length)) throw new TypeError('head and tree are required');
   required(gates, 'gates'); required(ci, 'ci'); required(merge, 'merge'); required(state, 'state'); required(github, 'github');
@@ -91,6 +93,12 @@ export async function runGates({ issue, head, tree, highRisk = false, changedFil
     let result;
     try { result = await gates.gate0({ issue: id, head, tree, changedFiles }); } catch (error) { return failed('gate0', error.message, true); }
     if (!PASS(result)) return failed('gate0', result?.reason ?? 'Gate 0 failed');
+    if (holdoutCommand) {
+      if (typeof gates.holdout !== 'function') return failed('gate0', 'Holdout verification has no implementation');
+      let holdout;
+      try { holdout = await gates.holdout({ issue: id, head, tree, command: holdoutCommand }); } catch { return failed('gate0', 'Holdout verification could not run', true); }
+      if (holdout?.exitCode !== 0) return failed('gate0', 'Holdout verification failed');
+    }
     await persist('gate0');
   }
   if (!passed.has('gate1')) {

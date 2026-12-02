@@ -5,6 +5,7 @@
 //   and    boolean permission: stays on only if every layer keeps it on
 //   subset array: intersects with the lower layer; entries the upper layer adds are rejected
 //   pin    string or null: a layer may set it only when the lower layer has null
+//   overlay string or null: only the external overlay layer may set it (an in-repo or global file cannot)
 // Looser or unknown upper-layer entries are dropped and listed in `rejected` (reason only, never the value).
 // A default key with no rule fails the load. Layer files are untrusted: wrong types fail the load.
 import { readFile } from 'node:fs/promises';
@@ -16,7 +17,7 @@ import { IN_REPO_DIR, configRoot, resolveProjectPaths } from './project-paths.mj
 const RULES = {
   limits: {
     maxConcurrentWorkers: 'min', maxDecideCallsPerIssue: 'min', maxFixRoundsPerIssue: 'min', maxAttemptsPerAssignment: 'min',
-    maxWakeupsPerIssue: 'min', maxReviewRoundsPerIssue: 'min', maxSessionMinutes: 'min', allowAutoFollowups: 'and', requiredVersionRange: 'pin',
+    maxWakeupsPerIssue: 'min', maxReviewRoundsPerIssue: 'min', maxSessionMinutes: 'min', allowAutoFollowups: 'and', requiredVersionRange: 'pin', holdoutCommand: 'overlay',
   },
 };
 
@@ -30,6 +31,11 @@ function applyRule(rule, lower, value, layer, key) {
   if (rule === 'pin') {
     if (value !== null && typeof value !== 'string') throw typeError(layer, key);
     return lower === null ? { next: value } : { reason: 'lower layer already sets it' };
+  }
+  if (rule === 'overlay') {
+    if (layer !== 'overlay') return { reason: 'only the external overlay may set it' };
+    if (value !== null && typeof value !== 'string') throw typeError(layer, key);
+    return { next: value };
   }
   if (rule === 'and') {
     if (typeof value !== 'boolean') throw typeError(layer, key);

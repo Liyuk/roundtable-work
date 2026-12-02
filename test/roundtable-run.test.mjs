@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +12,7 @@ import { loopWorkspace } from '../runtime/lib/daemon-loop.mjs';
 const RTD = fileURLToPath(new URL('../runtime/rtd.mjs', import.meta.url));
 
 async function sandbox(t) {
-  const base = await realpath(await mkdtemp(join(tmpdir(), 'rt-run-')));
+  const base = await mkdtemp(join(realpathSync(tmpdir()), 'rt-run-'));
   t.after(() => rm(base, { recursive: true, force: true }));
   const repo = join(base, 'repo');
   await mkdir(repo, { recursive: true });
