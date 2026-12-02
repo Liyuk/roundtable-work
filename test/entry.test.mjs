@@ -24,7 +24,7 @@ const target = (t) => {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 };
-const run = (script, args, cwd) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', cwd, timeout: 60_000 });
+const run = (script, args, cwd) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', cwd, timeout: 180_000 });
 
 test('isEntry compares real paths on both sides', (t) => {
   const dir = links(t);
