@@ -59,6 +59,13 @@ USAGE_NAMES = (
     "tokens.jsonl",
     "usage-ledger.json",
 )
+USAGE_SUMS = (
+    ("input_tokens", "inputTokens"),
+    ("output_tokens", "outputTokens"),
+    ("cache_read_tokens", "cacheReadTokens"),
+    ("cache_write_tokens", "cacheWriteTokens"),
+    ("cost", "cost"),
+)
 PARK_LABELS = ("rt:hold", "rt:deferred")
 TRACK_LABELS = ("rt:ask", "rt:blocked", "rt:hold", "rt:deferred")
 LOOP_LABELS = {"rt:self", "rt:followup"}
@@ -752,7 +759,11 @@ def avg_busy(samples: list[tuple[datetime, int, int]], lo: datetime, hi: datetim
 # ---------- usage ledger ----------
 
 def find_usage_ledger() -> tuple[Optional[list], str]:
-    """Return (rows_or_none, note). Production host loop has no persisted usage ledger."""
+    """Return (rows_or_none, note). Reads the host ledger that rt-usage-ingest writes, else the legacy search."""
+    host = STATE / "usage-ledger.jsonl"
+    if host.is_file() and host.stat().st_size > 0:
+        rows = [json.loads(t) for t in host.read_text(encoding="utf-8").splitlines() if t.strip()]
+        return rows, f"loaded {len(rows)} rows from {host}"
     candidates: list[Path] = []
     for root in (REPO_ROOT, RT_HOME, RT_HOME / "state", REPO_ROOT / ".roundtable" / "state", RT_HOME / ".roundtable" / "state"):
         if root.is_dir():
@@ -981,6 +992,14 @@ def compute(now: Optional[datetime] = None) -> list[dict]:
     samples = worker_busy_series(sched, now)
     idle_iv = idle_backlog_intervals(sched, samples)
     usage_rows, usage_note = find_usage_ledger()
+    usage_by_date: dict[date, dict[str, float]] = defaultdict(lambda: defaultdict(int))
+    for row in usage_rows or []:
+        if row.get("at") is None:
+            continue  # no timestamp, so no day
+        t = usage_by_date[day_of(datetime.fromtimestamp(row["at"] / 1000, PST))]
+        t["calls"] += 1
+        for k, src in USAGE_SUMS:
+            t[k] += row.get(src) or 0
 
     # claim times per issue
     claim_at: dict[int, datetime] = {}
@@ -1324,6 +1343,8 @@ def compute(now: Optional[datetime] = None) -> list[dict]:
             "unparsed_decisions": 0,
             "tokens_per_merged_pr": rround(tokens, 1) if tokens is not None else None,
             "tokens_note": usage_note if tokens is None else None,
+            **{f"usage_{k}": round(usage_by_date[d][k], 4) if usage_rows is not None else None for k, _ in USAGE_SUMS},
+            "usage_calls": int(usage_by_date[d]["calls"]) if usage_rows is not None else None,
             "worker_util_avg_busy_slots": rround(util, 3),
             "worker_cap_avg": rround(cap, 3),
             "notes": rec_notes,
@@ -1358,6 +1379,7 @@ def upsert_daily(records: list[dict]) -> None:
 def main() -> int:
     METRICS.mkdir(parents=True, exist_ok=True)
     log("rt-metrics start")
+    subprocess.run([sys.executable, str(Path(__file__).with_name("rt-usage-ingest"))], check=True)
     records = compute()
     upsert_daily(records)
     log(f"wrote {len(records)} day(s) -> {DAILY_PATH}")

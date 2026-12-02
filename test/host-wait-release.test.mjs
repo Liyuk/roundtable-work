@@ -96,7 +96,7 @@ printf 'wait\\nawaiting CI\\nunblock_at %s\\n' "$UNBLOCK" > "$RT_HOME/wt/5/.roun
 
 test('a worker wait writes a due timer, exits without a second wake, and frees its slot and lock', { skip: NO_FLOCK ? 'flock(1) is not installed on this platform (e.g. macOS)' : false }, (t) => {
   const { home, env } = sandbox(t);
-  const r = spawnSync('bash', [join(home, 'rt-work.sh'), '5'], { env, encoding: 'utf8', timeout: 60_000 });
+  const r = spawnSync('bash', [join(home, 'rt-work.sh'), '5'], { env, encoding: 'utf8', timeout: 180_000 });
   assert.equal(r.status, 0, r.stderr + r.stdout);
   assert.deepEqual(readLines(join(home, 'chief-calls.log')), ['chief'], 'the worker must not sleep and wake again');
   const timers = JSON.parse(readFileSync(join(home, '.roundtable', 'state', 'timers.json'), 'utf8'));

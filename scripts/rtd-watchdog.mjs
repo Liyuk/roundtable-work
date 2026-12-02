@@ -14,13 +14,14 @@ import { openInterventions } from '../runtime/lib/interventions.mjs';
 import { dispatch, openOutbox } from '../runtime/lib/outbox.mjs';
 import { createGitHubOutboxProvider } from '../runtime/lib/outbox-github.mjs';
 import { createGitHubWriter } from './github-read.mjs';
+import { IN_REPO_DIR } from '../runtime/lib/project-paths.mjs';
 
 const HOUR_MS = 3_600_000;
 const MAX_RESTARTS = 3;
 const UNIT = /^[a-z0-9@._-]+\.service$/;
 const TOOL = /^[a-z0-9._-]+$/;
-const RESTARTS_PATH = '.roundtable/state/watchdog-restarts.jsonl';
-const SAMPLE_PATH = '.roundtable/state/watchdog-sample.json';
+const RESTARTS_PATH = `${IN_REPO_DIR}/state/watchdog-restarts.jsonl`;
+const SAMPLE_PATH = `${IN_REPO_DIR}/state/watchdog-sample.json`;
 const ALERT_ID = /^notice:(?:stall:watchdog|tool-missing):/;
 
 export function check({ workspace, pollMs, now = Date.now() }) {
@@ -87,7 +88,7 @@ export async function watchdog({ workspace, pollMs, restart = false, unit, alert
     return finish(verdict);
   }
   if (verdict.reason !== 'stale') return finish(verdict);
-  if (existsSync(join(root, '.roundtable/state/STOP'))) return finish({ ...verdict, skipped: 'stop' });
+  if (existsSync(join(root, `${IN_REPO_DIR}/state/STOP`))) return finish({ ...verdict, skipped: 'stop' });
 
   // The watchdog's own wall clock ran more than one poll ahead of its monotonic clock on the same boot: it was frozen,
   // so the stale heartbeat says nothing about the daemon.

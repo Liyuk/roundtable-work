@@ -2,13 +2,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { ACKED_PATH, openInbox, sessionOf } from './event-inbox.mjs';
+import { openInbox, sessionOf } from './event-inbox.mjs';
 import { pidAlive } from './lock.mjs';
-
-const STATE = '.roundtable/state';
-const CLAIM_DIR = join(STATE, 'claims');
-const APPLIED = join(STATE, 'applied.jsonl');
-const ACKED = ACKED_PATH;
+import { legacyStateDir } from './state-dir.mjs';
 
 function appendDurable(file, line) {
   mkdirSync(dirname(file), { recursive: true });
@@ -21,8 +17,8 @@ function readIds(file) {
 }
 
 // Claim file content is the owner pid. It is linked into place whole, so a reader never sees an empty claim.
-export function openClaims(root) {
-  const dir = join(root, CLAIM_DIR);
+export function openClaims(root, stateDir = legacyStateDir(root)) {
+  const dir = join(stateDir, 'claims');
   const pathOf = (key) => join(dir, createHash('sha256').update(key).digest('hex'));
   return {
     claim(key) {
@@ -56,8 +52,8 @@ function writeFileDurable(file, text) {
   try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
 }
 
-export function markApplied(root, id) {
-  appendDurable(join(root, APPLIED), id);
+export function markApplied(root, id, stateDir = legacyStateDir(root)) {
+  appendDurable(join(stateDir, 'applied.jsonl'), id);
 }
 
 // Pending events with the same session form one batch; first-seen order is kept. Events with session none stay apart.
@@ -76,17 +72,17 @@ export function coalesce(events) {
 // and dispatched; if the previous holder died mid-dispatch its claim is stale and the event is dispatched again.
 // Each batch event carries source_event_id. A consumer whose effect is keyed by source_event_id can make the effect
 // idempotent; without that, a crash between the effect and the applied marker replays the effect once more.
-export async function processPending(root, dispatch) {
-  const applied = readIds(join(root, APPLIED));
-  const acked = readIds(join(root, ACKED));
-  const claims = openClaims(root);
-  const inbox = openInbox(root);
+export async function processPending(root, dispatch, stateDir = legacyStateDir(root)) {
+  const applied = readIds(join(stateDir, 'applied.jsonl'));
+  const acked = readIds(join(stateDir, 'acked.jsonl'));
+  const claims = openClaims(root, stateDir);
+  const inbox = openInbox(root, { stateDir });
   const todo = [];
   for (const e of inbox.events()) {
     const id = e.source_event_id;
     if (acked.has(id)) continue;
     if (applied.has(id)) {
-      appendDurable(join(root, ACKED), id);
+      appendDurable(join(stateDir, 'acked.jsonl'), id);
       inbox.setStatus(id, 'done');
     } else if (claims.claim(id) === 'claimed') {
       todo.push(e);
@@ -99,8 +95,8 @@ export async function processPending(root, dispatch) {
       await dispatch(batch);
       for (const e of batch.events) {
         const id = e.source_event_id;
-        markApplied(root, id);
-        appendDurable(join(root, ACKED), id);
+        markApplied(root, id, stateDir);
+        appendDurable(join(stateDir, 'acked.jsonl'), id);
         inbox.setStatus(id, 'done');
         finished.add(id);
       }

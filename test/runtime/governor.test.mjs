@@ -91,7 +91,7 @@ test('each governor cap change appends one self resource entry; unchanged cap ap
   let n = 0;
   await runLoop({
     pass: async () => { if (++n === samples.length) ac.abort(); },
-    pollMs: 1000, cycleDeadlineMs: 5000, workRoot: root, baseWorkers: 4,
+    pollMs: 1000, cycleDeadlineMs: 5000, workRoot: root, stateDir: join(dir, '.roundtable', 'state'), baseWorkers: 4,
     wall: clock.wall, mono: clock.mono, sleep: async (ms) => clock.advance(ms), signal: ac.signal,
     sample: () => samples[n],
   });
@@ -105,14 +105,15 @@ test('each governor cap change appends one self resource entry; unchanged cap ap
   assert.equal(entries[0].id, 'iv:' + createHash('sha256').update(JSON.stringify(['self', 'resource', 'none', key])).digest('hex').slice(0, 16));
 });
 
-test('no ledger write when the work root is not inside a workspace', async (t) => {
+test('a governor cap change is recorded under the given state dir, whatever the work root is named', async (t) => {
   const clock = fakeClock(), root = await tmp(t), ac = new AbortController();
   let n = 0;
   await runLoop({
     pass: async () => { if (++n === 3) ac.abort(); },
-    pollMs: 1000, cycleDeadlineMs: 5000, workRoot: root, baseWorkers: 4,
+    pollMs: 1000, cycleDeadlineMs: 5000, workRoot: root, stateDir: join(root, 'state'), baseWorkers: 4,
     wall: clock.wall, mono: clock.mono, sleep: async (ms) => clock.advance(ms), signal: ac.signal,
     sample: () => HOT,
   });
-  assert.equal(existsSync(join(root, '.roundtable', 'state', 'interventions.jsonl')), false);
+  assert.ok(openInterventions(root, { stateDir: join(root, 'state') }).entries().entries.length > 0);
+  assert.equal(existsSync(join(root, '.roundtable')), false);
 });

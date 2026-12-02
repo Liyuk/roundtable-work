@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openInbox } from './event-inbox.mjs';
 import { verifySignature } from './intake-triggers.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
 const MAX_BYTES = 1024 * 1024;
 const DEFAULTS_PATH = fileURLToPath(new URL('../defaults/webhook-listener.json', import.meta.url));
@@ -105,9 +106,9 @@ export async function start({ host = '127.0.0.1', port, root, ...options }) {
 }
 
 // Starts the listener from config, or returns null when it is off (the default). The shipped defaults are
-// overridden by <root>/.roundtable/webhook-listener.json when present. Sources name their secret by env var (secretEnv).
+// overridden by <root>/<IN_REPO_DIR>/webhook-listener.json when present. Sources name their secret by env var (secretEnv).
 export async function startConfiguredListener({ root, inbox = openInbox(root), env = process.env, defaultsPath = DEFAULTS_PATH }) {
-  const override = await readFile(join(root, '.roundtable', 'webhook-listener.json'), 'utf8').then(JSON.parse, (err) => (err.code === 'ENOENT' ? {} : Promise.reject(err)));
+  const override = await readFile(join(root, IN_REPO_DIR, 'webhook-listener.json'), 'utf8').then(JSON.parse, (err) => (err.code === 'ENOENT' ? {} : Promise.reject(err)));
   const config = { ...JSON.parse(await readFile(defaultsPath, 'utf8')), ...override };
   if (!config.enabled) return null;
   const sources = {};

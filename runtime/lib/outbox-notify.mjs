@@ -1,4 +1,4 @@
-// File sink for notification outbox items: one JSON line per item in <root>/.roundtable/state/outbox/notify.jsonl.
+// File sink for notification outbox items: one JSON line per item in <root>/<IN_REPO_DIR>/state/outbox/notify.jsonl.
 // Exports:
 //   createNotifyFileProvider({ root, now })  outbox provider: deliver(item) appends one line; a repeated id returns the stored line
 //   buildNotifyRecord(item, ts)              the JSON record for an item (shared with the webhook sink)
@@ -8,9 +8,10 @@
 // A watch notification's event is its payload event; a `commits` payload is written as an extra `commits` field.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
-export const NOTIFY_PATH = '.roundtable/state/outbox/notify.jsonl';
-export const ACK_PATH = '.roundtable/state/outbox/notify.ack';
+export const NOTIFY_PATH = `${IN_REPO_DIR}/state/outbox/notify.jsonl`;
+export const ACK_PATH = `${IN_REPO_DIR}/state/outbox/notify.ack`;
 
 export function createNotifyFileProvider({ root, now = () => new Date().toISOString() }) {
   const file = join(root, NOTIFY_PATH);

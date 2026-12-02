@@ -2,7 +2,7 @@
 // issues under the daily and open caps, deduped by fingerprint. The body comes from an injected completer, with a
 // deterministic evidence body when its output is invalid. Promotion of held issues is a once timer per issue.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { proposals } from './self-review.mjs';
 import { openTimers } from './event-timers.mjs';
 import { openInterventions } from './interventions.mjs';
@@ -11,10 +11,11 @@ import { duplicatesOf, overlappingIssues } from './overlap.mjs';
 import { scanHygiene } from './hygiene.mjs';
 import { safetyFiles } from './safety.mjs';
 import { intakeRequestIssue } from './intake-backlog.mjs';
+import { legacyStateDir } from './state-dir.mjs';
 
 export const SELF_REVIEW_TIMER = 'self-review:daily';
-const LOG = '.roundtable/state/self-review.jsonl';
-const BENCH = '.roundtable/state/bench.jsonl';
+const LOG = 'self-review.jsonl';
+const BENCH = 'bench.jsonl';
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
 const LOW_LINES = 200;
@@ -29,25 +30,25 @@ export function ensureSelfReviewTimer(timers, goals, now) {
 }
 
 /** Routes an inbox event of a self-review job: the daily review, or the promotion of one held issue. */
-export function runSelfJob({ root, now, event, goals, inputs, client, completer, hygiene }) {
+export function runSelfJob({ root, now, event, goals, inputs, client, completer, hygiene, stateDir = legacyStateDir(root) }) {
   if (event.payload.job === 'self-promote') return promoteHold({ client, number: event.payload.number });
-  return fileSelfReview({ root, now, goals, inputs, client, completer, hygiene });
+  return fileSelfReview({ root, now, goals, inputs, client, completer, hygiene, stateDir });
 }
 
 // Malformed bench.jsonl lines are skipped: the file is the only input parsed here that is not written by this code.
-const readBench = (root) => (existsSync(join(root, BENCH)) ? readFileSync(join(root, BENCH), 'utf8').split('\n').flatMap((line) => {
+const readBench = (stateDir) => (existsSync(join(stateDir, BENCH)) ? readFileSync(join(stateDir, BENCH), 'utf8').split('\n').flatMap((line) => {
   try { return [JSON.parse(line)]; } catch { return []; }
 }).slice(-2) : []);
 
 /** Inputs read from the workspace; metrics, failures and cases are not yet recorded by the runtime and stay empty. */
-export function gatherInputs(root) {
+export function gatherInputs(root, stateDir = legacyStateDir(root)) {
   const file = join(root, 'docs/host-patch-inventory.md');
   return {
     metrics: { mtbiHours: [], firstPassRate: [], ownerPullInsPerWeek: [] },
     failures: [],
     cases: [],
-    bench: readBench(root),
-    interventions: openInterventions(root).entries().entries,
+    bench: readBench(stateDir),
+    interventions: openInterventions(root, { stateDir }).entries().entries,
     inventory: existsSync(file) ? readFileSync(file, 'utf8') : '',
   };
 }
@@ -77,28 +78,28 @@ function draftOf(candidate, spec) {
   return { title: candidate.title, body: [body, ...touch, ...bench, '', '## Evidence', ...candidate.evidence.map((item) => `- Evidence: ${item}`), '', marker(candidate.fingerprint)].join('\n') };
 }
 
-const readLog = (root) => (existsSync(join(root, LOG)) ? readFileSync(join(root, LOG), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
-function appendLog(root, record) {
-  mkdirSync(dirname(join(root, LOG)), { recursive: true });
-  appendFileSync(join(root, LOG), `${JSON.stringify(record)}\n`);
+const readLog = (stateDir) => (existsSync(join(stateDir, LOG)) ? readFileSync(join(stateDir, LOG), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+function appendLog(stateDir, record) {
+  mkdirSync(stateDir, { recursive: true });
+  appendFileSync(join(stateDir, LOG), `${JSON.stringify(record)}\n`);
 }
 
 const findFiled = async (client, fp) => (await client.search(fp)).find((issue) => issue.body?.includes(marker(fp)));
 
 /** Files this run's candidates. Every outcome is appended to the self-review log; the function returns those records. */
-export async function fileSelfReview({ root, now, goals, inputs, client, completer, hygiene }) {
+export async function fileSelfReview({ root, now, goals, inputs, client, completer, hygiene, stateDir = legacyStateDir(root) }) {
   const { maxPerDay, maxOpen } = goals.selfReview;
   const open = (await client.listOpen()).map((issue) => ({ ...issue, labels: names(issue.labels), body: issue.body ?? '' }));
   const closed = (await client.listClosed()).map((issue) => ({ ...issue, labels: names(issue.labels), body: issue.body ?? '' }));
   const linked = typeof client.listLinked === 'function' ? await client.listLinked() : {};
   const recentlyClosed = closed.filter((issue) => Date.parse(issue.closedAt) > now - 30 * DAY);
   const day = new Date(now).toISOString().slice(0, 10);
-  let filedToday = readLog(root).filter((r) => r.outcome === 'filed' && r.at.slice(0, 10) === day).length;
+  let filedToday = readLog(stateDir).filter((r) => r.outcome === 'filed' && r.at.slice(0, 10) === day).length;
   let openSelf = open.filter((issue) => issue.labels.includes('source:self')).length;
   const results = [];
   const record = (candidate, outcome, extra = {}) => {
     const entry = { at: new Date(now).toISOString(), rule: candidate.rule, fingerprint: candidate.fingerprint, outcome, ...extra };
-    appendLog(root, entry);
+    appendLog(stateDir, entry);
     results.push(entry);
   };
 
@@ -131,8 +132,8 @@ export async function fileSelfReview({ root, now, goals, inputs, client, complet
     const low = candidate.risk === 'low' && safetyFiles(spec.touchSet).length === 0 && spec.lines <= LOW_LINES;
     const type = ['T1', 'T4', 'B1'].includes(candidate.rule) ? 'type:bug' : 'type:feature';
     for (const label of ['source:self', type, `priority:${candidate.priority}`, low ? 'rt:go' : 'rt:hold']) await client.addLabel(number, label);
-    if (!low) openTimers(root).once({ id: `self-promote:${number}`, at: new Date(now + DAY).toISOString(), event: job('self-promote', { number }) });
-    openInterventions(root).append({ category: 'backlog', ref: `#${number}`, reason: candidate.title, internalized: 'no', source: 'self', at: new Date(now).toISOString() }, { key: fp });
+    if (!low) openTimers(root, { stateDir }).once({ id: `self-promote:${number}`, at: new Date(now + DAY).toISOString(), event: job('self-promote', { number }) });
+    openInterventions(root, { stateDir }).append({ category: 'backlog', ref: `#${number}`, reason: candidate.title, internalized: 'no', source: 'self', at: new Date(now).toISOString() }, { key: fp });
     record(candidate, 'filed', { number });
     filedToday++;
     openSelf++;

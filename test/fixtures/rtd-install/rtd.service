@@ -13,3 +13,5 @@ ExecStart=/usr/bin/env node /opt/example/workspace/runtime/rtd.mjs --work-root /
 Restart=always
 RestartSec=30
 KillMode=control-group
+StandardOutput=append:/opt/example/workspace/.roundtable/logs/rtd.out.log
+StandardError=append:/opt/example/workspace/.roundtable/logs/rtd.err.log

@@ -13,9 +13,10 @@ import { loopWorkspace } from './daemon-loop.mjs';
 import { readLine } from './decision-cards.mjs';
 import { DEFAULT_POLL_MS } from './daemon-loop.mjs';
 import { GAP_FACTOR } from './liveness.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 import { HEARTBEAT_PATH, parseHeartbeat } from '../supervisor/heartbeat.mjs';
 
-const LINES_DIR = '.roundtable/state/lines';
+const LINES_DIR = `${IN_REPO_DIR}/state/lines`;
 
 const readText = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : undefined);
 
@@ -65,9 +66,9 @@ export async function chiefSay({ root, owner, command, now = Date.now }) {
 /** `chief status [--json]` and `chief say <command...>`: the owner session's view of, and input to, the daemon. Returns the exit code. */
 export async function runChiefCli(argv) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { json: { type: 'boolean' }, repo: { type: 'string' }, 'work-root': { type: 'string' } } });
-  const root = loopWorkspace(values['work-root'] ?? '.roundtable');
+  const root = loopWorkspace(values['work-root'] ?? IN_REPO_DIR);
   if (!root) {
-    console.error('chief: --work-root must be a directory named .roundtable');
+    console.error(`chief: --work-root must be a directory named ${IN_REPO_DIR}`);
     return 2;
   }
   const [sub, ...rest] = positionals;

@@ -2,8 +2,9 @@
 // deliveries, because both paths build source_event_id with sourceEventId().
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
-export const POLL_STATE_PATH = '.roundtable/state/github-poll.json';
+export const POLL_STATE_PATH = `${IN_REPO_DIR}/state/github-poll.json`;
 export const RECONCILE_MS = 15 * 60_000;
 const MODES = ['webhook', 'poll', 'hybrid'];
 const ACTIVE_MS = 10 * 60_000;

@@ -2,6 +2,36 @@
 
 A harness is the agent runtime that runs a role's session. This file describes the harness interface in the runtime, each built-in adapter and its declared capabilities, the degraded review path, and how to map host tools in a live session. Facts below come from `runtime/lib/harness.mjs`, `runtime/lib/agent-adapter.mjs`, and `runtime/lib/reviewer-session.mjs`, and from `runtime/harness.config.json`.
 
+## Inbound Contract: How a Host Calls Roundtable Work
+
+A host that has the thin skill installed does not run the loop itself. It calls the `roundtable` CLI, and the CLI resolves the project from the repository:
+
+```text
+roundtable <cmd> --repo <abs path>
+```
+
+- `<cmd>` is one of `paths [--json]`, `doctor [--json]`, `run`, `migrate`, `skill install|uninstall`. `init` is not available yet (#606).
+- `--repo <abs path>` must be an absolute path to a directory inside a git work tree. Omitting it uses the current directory. A path that is not a git work tree is a usage error (exit 2).
+- Use `paths --json` to read the resolved project id, layout, and state directories. Do not hard-code them.
+- stdout carries results; stderr carries diagnostics. With `--json`, stdout is a single JSON object.
+- The daemon's state is `<work root>/state/`. For the external layout the work root is `<state base>/projects/<projectId>/`; for the legacy layout it is `<repo>/.roundtable/`. Service units log to the layout's `logs/` directory. SETUP.md, "Daemon state path and service logs", has the details.
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| `0` | OK |
+| `1` | The command or the doctor check failed |
+| `2` | Usage error, or `--repo` is not a git work tree |
+| `3` | Fail-closed refusal: invalid config or harness table, unknown harness, missing capability, or version-pin mismatch |
+
+The thin skill is installed only into user skill directories, never into the target repository:
+
+- `<skill-root>/.claude/skills/roundtable-work/` (Claude Code)
+- `<skill-root>/.agents/skills/roundtable-work/` (Codex and other Agent Skills harnesses)
+
+`<skill-root>` is the user home directory unless `--skill-root` is given. The thin skill is `SKILL.md` plus `references/`; it contains no runtime code and only tells the host to call `roundtable <cmd> --repo <abs path>`.
+
 ## Harness Interface
 
 A harness is an object with this shape:

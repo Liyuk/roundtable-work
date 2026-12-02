@@ -11,6 +11,7 @@ import { childEnv, createAdapterLauncher } from '../runtime/lib/agent-adapter.mj
 import { dispatchTarget, loadHarnessConfig } from '../runtime/lib/harness.mjs';
 import { createWriteProxy, runHostCommand, startWriteProxy } from '../runtime/lib/gh-write-proxy.mjs';
 import { loadRouting, routingFacts } from '../runtime/lib/routing.mjs';
+import { IN_REPO_DIR, resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
 import { assembleRolePrompt } from '../runtime/lib/role-prompt.mjs';
 import { recordUsageRow } from '../runtime/lib/usage-ledger.mjs';
 
@@ -39,7 +40,9 @@ export async function main(argv, deps = {}) {
       return 0;
     }
     if (command !== 'start') { stderr.write(USAGE); return 1; }
-    const config = await loadHarnessConfig(deps.harnessConfig, readFile); // fails closed on an invalid table, before any spawn
+    // The table is the project overlay, else the global one, else shipped; a workspace that is not a git repo has none.
+    const paths = await resolveProjectPaths({ workspace, env }).catch((err) => { if (err.code !== 'NOT_A_REPO') throw err; });
+    const config = await loadHarnessConfig(deps.harnessConfig, readFile, paths); // fails closed on an invalid table, before any spawn
     const routing = flag(rest, '--routing');
     const facts = routing ? routingFacts(await loadRouting(routing), Date.now()) : undefined;
     // The chief must be a dispatch row; a native chief is the main session and is never started as a process. RT_AGENT_BIN, when set, is the executable for that row.
@@ -49,7 +52,7 @@ export async function main(argv, deps = {}) {
     const proxy = await startWriteProxy({ socketPath, proxy: createWriteProxy({ repo: env.RT_GH_REPO, execute: (cmd) => (deps.execute ?? runHostCommand)({ ...cmd, cwd: workspace }) }) });
     try {
       // Usage goes to the workspace state root under the issue named by RT_ISSUE; the model comes from --routing when given.
-      const root = join(workspace, '.roundtable');
+      const root = join(workspace, IN_REPO_DIR);
       const recordUsage = (row) => recordUsageRow(root, row);
       const launch = deps.launch ?? (env.RT_AGENT_BIN
         ? defaultLaunch(target.command, { ...childEnv(env), RT_GH_PROXY_SOCKET: socketPath })

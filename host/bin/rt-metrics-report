@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Print a compact markdown summary of ~/rt-loop/state/metrics/daily.jsonl
 by phase and by ISO week (America/Los_Angeles). For the self-iteration case study.
+`--usage` prints only the token usage breakdown of state/usage-ledger.jsonl (by harness, model, role, top issues).
 
 Zero-LLM. Read-only.
 """
@@ -20,6 +21,8 @@ HOME = Path(os.environ.get("HOME") or os.path.expanduser("~"))
 RT_HOME = Path(os.environ.get("RT_HOME") or (HOME / "rt-loop")).resolve()
 DAILY = Path(os.environ.get("RT_METRICS_DAILY") or (RT_HOME / "state" / "metrics" / "daily.jsonl"))
 PHASES = RT_HOME / "state" / "metrics" / "phases.tsv"
+USAGE_LEDGER = RT_HOME / "state" / "usage-ledger.jsonl"  # written by rt-usage-ingest
+USAGE_FIELDS = ("inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "cost")
 
 
 def load_daily() -> list[dict]:
@@ -161,7 +164,50 @@ def table(rows: list[dict], title: str) -> str:
     return "\n".join(lines)
 
 
+def load_ledger() -> list[dict]:
+    if not USAGE_LEDGER.is_file():
+        return []
+    return [json.loads(t) for t in USAGE_LEDGER.read_text(encoding="utf-8").splitlines() if t.strip()]
+
+
+def usage_total(g: dict) -> float:
+    return g["inputTokens"] + g["outputTokens"] + g["cacheReadTokens"] + g["cacheWriteTokens"]
+
+
+def rollup(rows: list[dict], by: str) -> list[tuple[str, dict]]:
+    """Totals per value of `by`, largest first. Legacy rows without a field group under 'unknown'."""
+    groups: dict[str, dict] = defaultdict(lambda: {"calls": 0, **dict.fromkeys(USAGE_FIELDS, 0)})
+    for r in rows:
+        g = groups[str(r.get(by) or "unknown")]
+        g["calls"] += 1
+        for k in USAGE_FIELDS:
+            g[k] += r.get(k) or 0
+    return sorted(groups.items(), key=lambda kv: usage_total(kv[1]), reverse=True)
+
+
+def usage_table(title: str, groups: list[tuple[str, dict]]) -> str:
+    lines = [f"### {title}", "", "| group | calls | input | output | cache read | cache write | cost |", "| --- | --- | --- | --- | --- | --- | --- |"]
+    for key, g in groups:
+        lines.append(f"| {key} | {g['calls']} | {int(g['inputTokens'])} | {int(g['outputTokens'])} | "
+                     f"{int(g['cacheReadTokens'])} | {int(g['cacheWriteTokens'])} | {g['cost']:.4f} |")
+    return "\n".join(lines) + "\n"
+
+
+def usage_section() -> str:
+    rows = load_ledger()
+    if not rows:
+        return f"## Usage\n\nNo usage rows in `{USAGE_LEDGER}` (run rt-usage-ingest).\n"
+    parts = [f"## Usage ({len(rows)} model calls from `{USAGE_LEDGER}`)", ""]
+    for by, title in (("harness", "By harness"), ("model", "By model"), ("role", "By role")):
+        parts.append(usage_table(title, rollup(rows, by)))
+    parts.append(usage_table("Top issues by total tokens (top 10)", rollup(rows, "issue")[:10]))
+    return "\n".join(parts)
+
+
 def main() -> int:
+    if "--usage" in sys.argv[1:]:
+        print(usage_section())
+        return 0
     rows = load_daily()
     now = datetime.now(PST).strftime("%Y-%m-%d %H:%M %Z")
     first, last = rows[0]["date"], rows[-1]["date"]
@@ -237,6 +283,7 @@ def main() -> int:
         "progress) is marked on today's row in daily.jsonl (`partial: true`)."
     )
     print()
+    print(usage_section())
     return 0
 
 

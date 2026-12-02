@@ -1,10 +1,12 @@
-// Watch rules: `.roundtable/notify.json` under the RT root lists which loop events a supervising agent subscribes to.
+// Watch rules: `<IN_REPO_DIR>/notify.json` under the RT root lists which loop events a supervising agent subscribes to.
 // A matching event enqueues one outbox notification whose id is the event id, so a replay enqueues nothing new.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openOutbox } from './outbox.mjs';
+import { legacyStateDir } from './state-dir.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
-export const WATCH_PATH = '.roundtable/notify.json';
+export const WATCH_PATH = `${IN_REPO_DIR}/notify.json`;
 export const EVENTS = ['issue-merged', 'issue-closed', 'pr-merged', 'ask-opened', 'blocked', 'main-red', 'window-reset', 'umbrella-done'];
 
 const isIssue = (n) => Number.isInteger(n) && n > 0;
@@ -33,15 +35,15 @@ export function matchesRule(rule, event) {
 }
 
 // Enqueues the notification when a rule matches. `key` identifies the cause within the event (e.g. the issue number).
-export function notifyEvent(root, { event, issue = null, umbrella, recipient = 'supervisor', key, commits }) {
+export function notifyEvent(root, { event, issue = null, umbrella, recipient = 'supervisor', key, commits, stateDir = legacyStateDir(root) }) {
   const cause = { event, issue, umbrella, recipient };
   if (!loadWatchRules(root).some((rule) => matchesRule(rule, cause))) return false;
-  return openOutbox(root).enqueue({ id: `watch:${event}:${key}`, kind: 'notification', issue, payload: { subtype: 'watch', event, key: String(key), recipient, commits } });
+  return openOutbox(root, { stateDir }).enqueue({ id: `watch:${event}:${key}`, kind: 'notification', issue, payload: { subtype: 'watch', event, key: String(key), recipient, commits } });
 }
 
 // Enqueues `umbrella-done` (id `watch:umbrella-done:<umbrella>`, so a re-run enqueues nothing) once every child has a merge commit.
 // The caller supplies the children as `[{ issue, commit }]`, with `commit: null` until that child merges, and the final main commit.
-export function checkUmbrellaDone(root, { umbrella, children, main }) {
+export function checkUmbrellaDone(root, { umbrella, children, main, stateDir }) {
   if (children.some((child) => child.commit === null)) return false;
-  return notifyEvent(root, { event: 'umbrella-done', issue: umbrella, umbrella, key: umbrella, commits: { children: children.map((child) => child.commit), main } });
+  return notifyEvent(root, { event: 'umbrella-done', issue: umbrella, umbrella, key: umbrella, commits: { children: children.map((child) => child.commit), main }, stateDir });
 }

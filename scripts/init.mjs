@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { isEntry } from './entry.mjs';
+import { IN_REPO_DIR } from '../runtime/lib/project-paths.mjs';
 import { checkSkills, loadManifest } from './skill-deps.mjs';
 import {
   e2eTable, harnessTable, imTables, intakeTable, readJson, RUNTIME_DIR, tightenAutonomy, writeJson,
@@ -72,9 +73,9 @@ async function main(argv) {
   if (input.roles.length) plan.push(['runtime/harness.config.json', harnessPath, harnessTable(await readJson(harnessPath), input.roles)]);
   const intakePath = join(workspace, 'runtime', 'intake-sources.config.json');
   if (input.intake.length) plan.push(['runtime/intake-sources.config.json', intakePath, intakeTable(await readJson(intakePath, { sources: [] }), input.intake)]);
-  const imPath = join(workspace, '.roundtable', 'im-routes.json');
+  const imPath = join(workspace, IN_REPO_DIR, 'im-routes.json');
   if (input.imChannels.length || input.imRoutes.length) {
-    plan.push(['.roundtable/im-routes.json', imPath, imTables(await readJson(imPath, { channels: {}, routes: {} }), { channels: input.imChannels, routes: input.imRoutes })]);
+    plan.push([`${IN_REPO_DIR}/im-routes.json`, imPath, imTables(await readJson(imPath, { channels: {}, routes: {} }), { channels: input.imChannels, routes: input.imRoutes })]);
   }
   const e2ePath = join(runtimeDir, 'e2e.config.json');
   if (input.e2eCommand !== undefined || input.e2eTimeoutMs !== undefined) {

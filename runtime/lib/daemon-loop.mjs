@@ -6,7 +6,9 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { GAP_CLAIM_HOLD_MS, admissionHold, createGovernor, governorDefaults, readAdmissionConfig, readMemAvailableMiB, readMemAvailableRatio, readPsiSomeAvg60 } from './governor.mjs';
 import { openInterventions } from './interventions.mjs';
 import { GAP_FACTOR, boundedWait, createCapState, createFreezeLedger, effectiveCap, recordCycleGap } from './liveness.mjs';
-import { HEARTBEAT_PATH, SCHEMA_VERSION, parseHeartbeat, writeHeartbeat } from '../supervisor/heartbeat.mjs';
+import { SCHEMA_VERSION, parseHeartbeat, writeHeartbeat } from '../supervisor/heartbeat.mjs';
+import { legacyStateDir } from './state-dir.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 import { processPending } from './event-claim.mjs';
 import { produceEvents } from './daemon-events.mjs';
 import { pollDue } from './github-poll.mjs';
@@ -15,9 +17,14 @@ import { openOutbox } from './outbox.mjs';
 
 export const EXIT_CYCLE_DEADLINE = 77;
 export const DEFAULT_POLL_MS = 300_000;
-export const LEDGER_PATH = '.roundtable/state/freeze-ledger.jsonl';
-/** The workspace root that contains `.roundtable/` for a work root ending in `.roundtable`; undefined otherwise. */
-export const loopWorkspace = (workRoot) => (basename(resolve(workRoot)) === '.roundtable' ? dirname(resolve(workRoot)) : undefined);
+export const LEDGER_PATH = `${IN_REPO_DIR}/state/freeze-ledger.jsonl`;
+/** The workspace root that contains `<IN_REPO_DIR>/` for a work root ending in `<IN_REPO_DIR>`; undefined otherwise. */
+export const loopWorkspace = (workRoot) => (basename(resolve(workRoot)) === IN_REPO_DIR ? dirname(resolve(workRoot)) : undefined);
+/** The daemon's state files for a work root: `<workRoot>/state`, for a legacy `<IN_REPO_DIR>` work root and an external anchor alike. */
+export function daemonStatePaths(workRoot) {
+  const stateDir = join(resolve(workRoot), 'state');
+  return { stateDir, heartbeatFile: join(stateDir, 'heartbeat.json'), ledgerFile: join(stateDir, 'freeze-ledger.jsonl') };
+}
 const ERROR_CODE_POINTS = 300;
 const THROTTLE_LOG_MS = 10 * 60_000; // the same throttle reason is logged at most once per this interval
 const DEADLINE = Symbol('cycle deadline');
@@ -77,15 +84,16 @@ export function watchdogVerdict({ heartbeat, ledgerEntries, now, pollMs }) {
  * Resolves 0 on abort, EXIT_CYCLE_DEADLINE when a pass does not settle within `cycleDeadlineMs`. A throwing pass writes a
  * stopped heartbeat and rethrows.
  */
-export async function runLoop({ pass, pollMs, cycleDeadlineMs, workRoot, baseWorkers, wall = Date.now, mono = () => performance.now(), sleep = defaultSleep, signal, wake, sample = hostSample, prune, budget }) {
-  const ledger = createFreezeLedger({ store: fileLedgerStore(join(workRoot, LEDGER_PATH)) });
+export async function runLoop({ pass, pollMs, cycleDeadlineMs, workRoot, stateDir = legacyStateDir(workRoot), baseWorkers, wall = Date.now, mono = () => performance.now(), sleep = defaultSleep, signal, wake, sample = hostSample, prune, budget }) {
+  const ledger = createFreezeLedger({ store: fileLedgerStore(join(stateDir, 'freeze-ledger.jsonl')) });
   const cap = createCapState(baseWorkers);
   const governor = createGovernor({ ...governorDefaults, max: baseWorkers });
   let governorCap = baseWorkers;
   const aborted = new Promise((resolve) => signal?.addEventListener('abort', resolve, { once: true }));
 
   const heartbeat = (state, lastCycleAt, error) => {
-    const prior = parseHeartbeat(readText(join(workRoot, HEARTBEAT_PATH)));
+    const heartbeatFile = join(stateDir, 'heartbeat.json');
+    const prior = parseHeartbeat(readText(heartbeatFile));
     const kept = prior.ok ? prior.value : {};
     writeHeartbeat({
       schemaVersion: SCHEMA_VERSION,
@@ -93,7 +101,7 @@ export async function runLoop({ pass, pollMs, cycleDeadlineMs, workRoot, baseWor
       daemon: { pid: process.pid, lastCycleAt, state, ...(error !== undefined && { error: clip(String(error?.message ?? error), ERROR_CODE_POINTS) }) },
       frontChief: kept.frontChief ?? { session: 'none', lastTurnAt: 0, state: 'gone' },
       lastMaterialProgress: kept.lastMaterialProgress ?? null,
-    }, { write: (path, text) => writeAtomic(join(workRoot, path), text) });
+    }, { write: (_path, text) => writeAtomic(heartbeatFile, text) });
   };
 
   let last = null, gapHoldUntil = 0;
@@ -114,8 +122,8 @@ export async function runLoop({ pass, pollMs, cycleDeadlineMs, workRoot, baseWor
       console.error(`INFO throttle: reason=${key} load1=${s.load1} cpus=${s.cpus} memAvailableMiB=${s.memAvailableMiB} memPsiAvg60=${s.memPsiAvg60}`);
     }
     if (next !== governorCap) {
-      const at = new Date(start).toISOString(), workspace = loopWorkspace(workRoot);
-      if (workspace) openInterventions(workspace).append({ at, category: 'resource', ref: 'none', internalized: 'no', source: 'self', reason: `load1=${s.load1} cpus=${s.cpus} memAvailableRatio=${s.memAvailableRatio} from=${governorCap} to=${next}` }, { key: `governor:${at}:${governorCap}->${next}` });
+      const at = new Date(start).toISOString();
+      openInterventions(workRoot, { stateDir }).append({ at, category: 'resource', ref: 'none', internalized: 'no', source: 'self', reason: `load1=${s.load1} cpus=${s.cpus} memAvailableRatio=${s.memAvailableRatio} from=${governorCap} to=${next}` }, { key: `governor:${at}:${governorCap}->${next}` });
       governorCap = next;
     }
 
@@ -153,7 +161,7 @@ export async function runLoop({ pass, pollMs, cycleDeadlineMs, workRoot, baseWor
  * when `poll` ({ mode, poller, paths, lastPollAt, intervalMs }, owned by the caller) is due, then each session's pending
  * events are dispatched once through `dispatchLine(batch)`. `now` is epoch ms.
  */
-export async function cycleSteps({ root, inbox, timers, reader, since, now = Date.now(), dispatchLine, poll }) {
+export async function cycleSteps({ root, inbox, timers, reader, since, now = Date.now(), dispatchLine, poll, stateDir = legacyStateDir(root) }) {
   timers.fire(now);
   if (reader) await produceEvents({ inbox, reader, since });
   if (poll && pollDue({ mode: poll.mode, lastPollAt: poll.lastPollAt, now, intervalMs: poll.intervalMs })) {
@@ -164,13 +172,13 @@ export async function cycleSteps({ root, inbox, timers, reader, since, now = Dat
     try {
       await dispatchLine(batch);
     } catch (error) {
-      applyRecovery(root, timers, batch, error, now);
+      applyRecovery(root, stateDir, timers, batch, error, now);
     }
-  });
+  }, stateDir);
 }
 
 /** Applies the recovery table to a failed line: a `wait` writes a due timer, any other action enqueues a stall-alert. */
-function applyRecovery(root, timers, batch, error, now) {
+function applyRecovery(root, stateDir, timers, batch, error, now) {
   const cls = error.failureClass ?? 'unknown';
   const result = recover({ class: cls, retryAfterMs: error.retryAfterMs }, { now });
   if (result.action === 'wait') {
@@ -179,5 +187,5 @@ function applyRecovery(root, timers, batch, error, now) {
   }
   const first = batch.events[0].source_event_id;
   const issue = Number.isInteger(batch.issue) && batch.issue > 0 ? batch.issue : null;
-  openOutbox(root).enqueue({ id: `notice:stall-alert:${cls}:${first}`, kind: 'notification', issue, payload: { subtype: 'stall-alert', class: cls, action: result.action, spendsBudget: result.spendsBudget } });
+  openOutbox(root, { stateDir }).enqueue({ id: `notice:stall-alert:${cls}:${first}`, kind: 'notification', issue, payload: { subtype: 'stall-alert', class: cls, action: result.action, spendsBudget: result.spendsBudget } });
 }

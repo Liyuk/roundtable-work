@@ -581,6 +581,27 @@ def check_diff_size(wt, mb, issue, rep, dlines):
         rep.ok("diff_size", msg)
 
 
+# Destructive commands that must not be added under host/, runtime/, scripts/ unless the line carries the marker.
+# Comment-only lines (stripped text starts with #, //, *, <!--) are ignored. The literal is split so this file
+# does not match its own check.
+SAFETY_RE = re.compile("--no" + r"-verify|git\s+push\s+(?:-f|--force)(?![\w-])|git\s+reset\s+--hard")
+SAFETY_PATHS = re.compile(r"^(?:host|runtime|scripts)/")
+SAFETY_MARK = "# rt-safety-ok"
+
+
+def check_safety_static(rep, diff_added):
+    items = []
+    for path, ln, _, text in diff_added:
+        if not SAFETY_PATHS.match(path) or SAFETY_MARK in text or text.strip().startswith(("#", "//", "*", "<!--")):
+            continue
+        if SAFETY_RE.search(text):
+            items.append("%s:%s: %s" % (path, ln, text.strip()[:120]))
+    if items:
+        rep.fail("safety-static", items, "%d added line(s) with destructive git/shell commands" % len(items))
+    else:
+        rep.ok("safety-static", "no destructive git/shell commands in added host/runtime/scripts lines")
+
+
 # ------------------------------------------------------------------- main ----
 def main(argv):
     if len(argv) >= 2 and argv[1] == "--scan-text":
@@ -617,6 +638,7 @@ def main(argv):
     check_direction(wt, issue, rep, dlines, toks)
     check_test_weakening(wt, mb, rep, added)
     check_diff_size(wt, mb, issue, rep, dlines)
+    check_safety_static(rep, added)
     print("\n".join(rep.lines))
     if rep.failed:
         print("FAILED_CHECKS: " + ",".join(rep.failed))

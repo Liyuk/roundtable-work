@@ -3,13 +3,14 @@ import { readFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADAPTERS, createAdapterLauncher } from './agent-adapter.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 import { nativeSubagentSpec } from './claude-code-native.mjs';
 import { ROLE_ALIASES, ROLES, resolveRole, routingFacts } from './routing.mjs';
 import { recordUsageRow } from './usage-ledger.mjs';
 
 export const HARNESS_CONFIG = fileURLToPath(new URL('../harness.config.json', import.meta.url));
-// Workspace-relative file where install writes the per-role candidate table.
-export const CANDIDATES_FILE = join('.roundtable', 'harness-candidates.json');
+/** Deprecated: the workspace-relative candidate table, used only by the legacy read fallback. */
+export const CANDIDATES_FILE = join(IN_REPO_DIR, 'harness-candidates.json');
 
 // One harness per agent runtime. Each declares what it can do and how it is invoked; `buildArgs` returns the process
 // arguments (or null when nothing is spawned). Existing ADAPTERS args are reused, so pi/codex invocations are unchanged.
@@ -102,8 +103,27 @@ export function selectHarness(name) {
   return HARNESSES[name];
 }
 
-/** Reads and validates the settings table. A missing or malformed file fails closed, naming the file. */
-export async function loadHarnessConfig(file = HARNESS_CONFIG, read = readFile) {
+/**
+ * The settings table in effect: the project overlay, then the global table, then the shipped one. An in-repo
+ * `<repo>/<IN_REPO_DIR>/harness.json` is never read (see `inRepoHarnessIgnored`).
+ */
+export async function resolveHarnessConfigFile(paths) {
+  const overlay = join(paths.projectConfigDir, 'harness.json');
+  if (existsSync(overlay)) return { file: overlay, table: 'overlay' };
+  const global = join(paths.configRoot, 'harness.json');
+  if (existsSync(global)) return { file: global, table: 'global' };
+  return { file: HARNESS_CONFIG, table: 'shipped' };
+}
+
+/** True when an in-repo `<repo>/<IN_REPO_DIR>/harness.json` exists, so doctor can warn that it is ignored. */
+export const inRepoHarnessIgnored = (paths) => existsSync(join(paths.inRepoDir, 'harness.json'));
+
+/**
+ * Reads and validates the settings table. With no `file` and `paths`, the table chosen by `resolveHarnessConfigFile`
+ * is loaded. A missing or malformed file fails closed, naming the file.
+ */
+export async function loadHarnessConfig(file, read = readFile, paths) {
+  if (file === undefined) file = paths ? (await resolveHarnessConfigFile(paths)).file : HARNESS_CONFIG;
   let config;
   try { config = JSON.parse(await read(file, 'utf8')); } catch (err) { throw new Error(`harness config ${file} cannot be loaded (missing or malformed JSON): ${err.message}`); }
   return validateModes(config);

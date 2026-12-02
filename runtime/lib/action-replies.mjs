@@ -2,11 +2,12 @@
 // against the journal state first; an unknown, illegal or non-owner reply is ignored and changes nothing.
 import { ACTION_COMMANDS, parseRtCommand } from './rt-commands.mjs';
 import { noticeId, openOutbox } from './outbox.mjs';
+import { legacyStateDir } from './state-dir.mjs';
 
 /** True while an action of this issue is rolling back: the line is held until the revert ends. */
 export const isLineHeld = (journal, issue) => journal.list().some((a) => a.issue === issue && a.state === 'rolling_back');
 
-export async function applyActionReply({ root, journal, inbox, owner, event, now = Date.now }) {
+export async function applyActionReply({ root, journal, inbox, owner, event, now = Date.now, stateDir = legacyStateDir(root) }) {
   const cmd = parseRtCommand(event.payload.body);
   if (!cmd.ok || !ACTION_COMMANDS.includes(cmd.command)) {
     return { outcome: 'ignored', reason: cmd.reason ?? 'not an action command' };
@@ -23,7 +24,7 @@ export async function applyActionReply({ root, journal, inbox, owner, event, now
   if (cmd.command === 'rollback') {
     if (!['executed_pending_confirmation', 'revert_failed'].includes(state) || !action.revert) return { outcome: 'ignored', reason: `cannot roll back from ${state}` };
     const result = await journal.rollback(id, { notify: () => {} });
-    openOutbox(root).enqueue({ id: noticeId({ kind: 'action', actionId: id, state: result.state }), kind: 'notification', issue, payload: { subtype: 'rollback-result', actionId: id, state: result.state } });
+    openOutbox(root, { stateDir }).enqueue({ id: noticeId({ kind: 'action', actionId: id, state: result.state }), kind: 'notification', issue, payload: { subtype: 'rollback-result', actionId: id, state: result.state } });
     return { outcome: 'applied', state: result.state };
   }
   if (state !== 'executed_pending_confirmation') return { outcome: 'ignored', reason: `cannot amend from ${state}` };
