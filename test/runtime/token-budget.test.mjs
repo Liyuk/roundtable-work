@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,6 +8,11 @@ import { loadConfigLayers } from '../../runtime/lib/config-layers.mjs';
 import { IN_REPO_DIR } from '../../runtime/lib/project-paths.mjs';
 import { recordUsageRow } from '../../runtime/lib/usage-ledger.mjs';
 import { main } from '../../bin/rt-chief.mjs';
+
+// The front Chief lock follows process.env (see startFrontChief), so this file takes it in a private anchor, as rt-chief-env.test.mjs does.
+const ANCHOR = await mkdtemp(join(tmpdir(), 'token-budget-anchor-'));
+process.env.RTW_STATE_DIR = ANCHOR;
+after(() => rm(ANCHOR, { recursive: true, force: true }));
 
 // Seams: checkTokenBudget (pure), loadBudget (persisted flag), loadConfigLayers (limits tighten-only rules), and main('start') with RT_ISSUE.
 // Every file lives in a temp dir; the real home and config are never read (RTW_CONFIG_DIR points at an empty temp dir).
@@ -113,8 +118,8 @@ test('layer rule: warnRatio may only be lowered and must stay in (0, 1]', async 
 });
 
 test('layer rule: a wrong type fails the load and the error names only the key', async () => {
-  await assert.rejects(limits(undefined, { maxIssueOutputTokens: 'lots-secret' }), (err) => /maxIssueOutputTokens/.test(err.message) && !err.message.includes('lots-secret'));
-  await assert.rejects(limits(undefined, { warnRatio: 'high-secret' }), (err) => /warnRatio/.test(err.message) && !err.message.includes('high-secret'));
+  await assert.rejects(limits(undefined, { maxIssueOutputTokens: 'not-a-number' }), (err) => /maxIssueOutputTokens/.test(err.message) && !err.message.includes('not-a-number'));
+  await assert.rejects(limits(undefined, { warnRatio: 'not-a-number' }), (err) => /warnRatio/.test(err.message) && !err.message.includes('not-a-number'));
 });
 
 // Wiring: the chief start checks the issue's output tokens before launching a wake.
