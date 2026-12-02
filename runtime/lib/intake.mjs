@@ -64,17 +64,10 @@ export function admission(issue, scope = {}) {
   const body = draft || String(issue.body ?? '');
   const text = { number: issue.number, title: issue.title, body };
   const overlap = overlappingIssues(text, scope.closed, scope);
-  const result = parseAdmission(body, draft ? 'chief_draft' : 'body', overlap, duplicatesOf(text, scope));
-  return isPrOnly(issue) ? { ...result, prOnly: true } : result;
+  return parseAdmission(body, draft ? 'chief_draft' : 'body', overlap, duplicatesOf(text, scope));
 }
 
 const admissionText = issue => `${issue.body ?? ''}\n${chiefDraft(issue)}`;
-
-// PR-only tagging: a high-risk label, or a `Risk:` line in the body or Chief draft that names one of these words. Such runs are never auto-merged.
-const HIGH_RISK = /^(?:deploy|migration|secrets|auth)$/i;
-const RISK_WORD = /\b(?:deploy|migration|secrets|auth)\b/i;
-const isPrOnly = issue => labelsOf(issue).some(label => HIGH_RISK.test(label))
-  || [...admissionText(issue).matchAll(/^[ \t]*risk[ \t]*:[ \t]*(.*)$/gim)].some(([, value]) => RISK_WORD.test(value));
 
 export function dependencies(body = '') {
   const found = new Set();
@@ -113,7 +106,7 @@ export function selectIssues({ issues, owner, dependencyStates = {}, includeRunn
     candidates.push({ issue, bug: labels.includes('type:bug') ? 0 : 1, rank: rank < 0 ? 3 : rank, self: loopCreated ? 0 : 1 });
   }
   candidates.sort((a, b) => a.bug - b.bug || a.rank - b.rank || a.self - b.self || String(a.issue.createdAt).localeCompare(String(b.issue.createdAt)) || a.issue.number - b.issue.number);
-  return { issues: candidates.map(({ issue }) => ({ id: String(issue.number), priority: 0, state: 'queued', title: issue.title, series: seriesKey(issue.title), number: issue.number, url: issue.url, ...(isPrOnly(issue) ? { prOnly: true } : {}), ...(includeRunning ? { labels: issue.labels, body: issue.body, author: issue.author } : {}) })), triage, admission: admissionResults };
+  return { issues: candidates.map(({ issue }) => ({ id: String(issue.number), priority: 0, state: 'queued', title: issue.title, series: seriesKey(issue.title), number: issue.number, url: issue.url, ...(includeRunning ? { labels: issue.labels, body: issue.body, author: issue.author } : {}) })), triage, admission: admissionResults };
 }
 
 // Linked pull requests are a best-effort dedupe signal, as in status: a failed read leaves intake running without them.
