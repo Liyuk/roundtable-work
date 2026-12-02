@@ -125,8 +125,9 @@ test('observer mode denies every actuator action and allows only the read and re
   assert.equal(observerAllows('unknown-action'), false);
 });
 
-// CLI tests: a temp workspace whose clock is the real one, so the window always holds the fixture entries.
-const T = Date.now();
+// CLI tests: the CLI subprocess reads Date.now(), so a preload pins it to the same fixed NOW as the fixtures.
+const T = NOW;
+const PIN_CLOCK = `data:text/javascript,Date.now=()=>${T}`;
 const passingEntries = () => [selfEntry(T - HOUR), selfEntry(T - 25 * HOUR), selfEntry(T - 49 * HOUR)];
 
 async function workspace(t, { entries = passingEntries(), merged = 6, selfClosed = 1, heartbeat = heartbeatBody(T, T), freezeLines = [] } = {}) {
@@ -142,7 +143,7 @@ async function workspace(t, { entries = passingEntries(), merged = 6, selfClosed
   await writeFile(join(state, 'freeze-ledger.jsonl'), lines(freezeLines));
   return root;
 }
-const cli = (root, ...args) => spawnSync(process.execPath, [CLI, '--workspace', root, ...args], { encoding: 'utf8' });
+const cli = (root, ...args) => spawnSync(process.execPath, ['--import', PIN_CLOCK, CLI, '--workspace', root, ...args], { encoding: 'utf8' });
 const failing = (stdout) => stdout.split('\n').filter((line) => / fail /.test(line)).map((line) => line.match(/condition=(\S+)/)[1]);
 
 test('CLI default output is one JSON line with the stage fields', async (t) => {
