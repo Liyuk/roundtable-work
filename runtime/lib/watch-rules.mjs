@@ -1,11 +1,12 @@
-// Watch rules: `.roundtable/notify.json` under the RT root lists which loop events a supervising agent subscribes to.
+// Watch rules: `<IN_REPO_DIR>/notify.json` under the RT root lists which loop events a supervising agent subscribes to.
 // A matching event enqueues one outbox notification whose id is the event id, so a replay enqueues nothing new.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openOutbox } from './outbox.mjs';
 import { legacyStateDir } from './state-dir.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
-export const WATCH_PATH = '.roundtable/notify.json';
+export const WATCH_PATH = `${IN_REPO_DIR}/notify.json`;
 export const EVENTS = ['issue-merged', 'issue-closed', 'pr-merged', 'ask-opened', 'blocked', 'main-red', 'window-reset', 'umbrella-done'];
 
 const isIssue = (n) => Number.isInteger(n) && n > 0;

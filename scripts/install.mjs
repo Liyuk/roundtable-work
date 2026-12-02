@@ -17,14 +17,14 @@ const usage = `Usage: node scripts/install.mjs --target <repo> [--in-repo] [--sk
 
 Installs the Roundtable Work skill into the user skill dirs (default: the home directory) and creates the
 external project roots for the repository. Writes nothing into the repository.
-  --in-repo          also writes .roundtable/project.json (the project id pin)
+  --in-repo          also writes ${IN_REPO_DIR}/project.json (the project id pin)
   --skill-root <dir> install the user skill dirs under <dir> instead of the home directory
   --dry-run          print the plan without writing
-  --workspace-skill  deprecated: also copies the skill, rt-*.md and .roundtable/{team,policy}.md into the repository
+  --workspace-skill  deprecated: also copies the skill, rt-*.md and ${IN_REPO_DIR}/{team,policy}.md into the repository
   --harness          with --workspace-skill: claude -> .claude/skills + .claude/agents/rt-*.md; codex -> .agents/skills (default: both)
   --update           with --workspace-skill: refresh skill files and rt-* subagents that differ from this version
-  --routing          with --workspace-skill: routing table JSON; writes .roundtable/harness-candidates.json
-User-owned files in .roundtable/ are never overwritten.`;
+  --routing          with --workspace-skill: routing table JSON; writes ${IN_REPO_DIR}/harness-candidates.json
+User-owned files in ${IN_REPO_DIR}/ are never overwritten.`;
 
 export async function exists(path) {
   try { await stat(path); return true; } catch { return false; }

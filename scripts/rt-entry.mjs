@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createAdapterLauncher } from '../runtime/lib/agent-adapter.mjs';
 import { dispatchTarget, loadHarnessConfig } from '../runtime/lib/harness.mjs';
-import { resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
+import { IN_REPO_DIR, resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
 import { loadRouting, renderRolePrompt, routingFacts } from '../runtime/lib/routing.mjs';
 import { buildReviewerPrompt } from '../runtime/lib/reviewer-session.mjs';
 import { recordUsageRow } from '../runtime/lib/usage-ledger.mjs';
@@ -33,7 +33,7 @@ async function launchRole(argv, deps, role, promptOf) {
     const target = dispatchTarget(config, name, { model: facts?.roles[name].model }, { env }); // refuses native roles and unlisted launches
     const prompt = await promptOf({ argv, workspace, readFile, git, facts });
     // Usage rows go to the workspace state root; the issue comes from RT_ISSUE, and no row is recorded without one.
-    const root = join(workspace, '.roundtable');
+    const root = join(workspace, IN_REPO_DIR);
     const recordUsage = (row) => mkdir(root, { recursive: true }).then(() => recordUsageRow(root, row));
     const launch = createAdapterLauncher({ adapter: target.adapter, command: target.command, env, spawnFn, recordUsage });
     return await launch({ workspace, sessionId: randomId(), resume: false, prompt, issue: env.RT_ISSUE, role: name, model: target.model });

@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { exists } from './install.mjs';
+import { IN_REPO_DIR } from '../runtime/lib/project-paths.mjs';
 
 export const MANIFEST = resolve(import.meta.dirname, '..', 'practice', 'skills', 'manifest.json');
 export const PIN_FILE = '.rt-pin';
 const INSTALL_DIR = join('.agents', 'skills');
 const SKILL_DIRS = [INSTALL_DIR, join('.claude', 'skills')];
-const LICENSE_RECORD = join('.roundtable', 'skill-licenses.json');
+const LICENSE_RECORD = join(IN_REPO_DIR, 'skill-licenses.json');
 const ALLOWED = ['MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC'];
 const LICENSE_TEXTS = [
   ['MIT', /MIT License/],

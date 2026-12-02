@@ -1,13 +1,14 @@
-// Action journal: an append-only record of every deferred action (`.roundtable/state/actions.jsonl`), its state
+// Action journal: an append-only record of every deferred action (`<IN_REPO_DIR>/state/actions.jsonl`), its state
 // changes, and the revert recipe that undoes it. Each record is fsynced before the side effect it describes.
 import { copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync, closeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { legacyStateDir } from './state-dir.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
-export const ACTIONS_PATH = '.roundtable/state/actions.jsonl';
-export const SNAPSHOTS_DIR = '.roundtable/state/action-snapshots';
+export const ACTIONS_PATH = `${IN_REPO_DIR}/state/actions.jsonl`;
+export const SNAPSHOTS_DIR = `${IN_REPO_DIR}/state/action-snapshots`;
 const DAY = 24 * 60 * 60 * 1000;
 
 const sha256 = async (file) => createHash('sha256').update(await readFile(file)).digest('hex');

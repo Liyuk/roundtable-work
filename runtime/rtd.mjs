@@ -6,6 +6,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { PathEscapeError } from './lib/paths.mjs';
 import { acquireLock } from './lib/lock.mjs';
+import { IN_REPO_DIR } from './lib/project-paths.mjs';
 import { readQueue, isTerminal } from './lib/queue.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createStateStore, ledgerEntry, PHASES, CorruptStateError, StaleEpochError } from './lib/state.mjs';
@@ -244,7 +245,7 @@ export async function runQueue({
   // Merge tiers (#604) are default-off; when on, both merge call sites share one tier policy and journal root.
   const mergeTiers = await readMergeTiers();
   const tierRoot = loopWorkspace(workRoot);
-  if (mergeTiers && !tierRoot) throw new TypeError('mergeTiers requires a work root named .roundtable');
+  if (mergeTiers && !tierRoot) throw new TypeError(`mergeTiers requires a work root named ${IN_REPO_DIR}`);
   const mergeOptions = { enabled: mergeTiers, autonomy: mergeTiers ? (await loadAutonomy()).autonomy : undefined, root: tierRoot, mode: mergeMode, localChecks };
   // The lock must be renewed well before it expires: at least two renewals fit into one lease.
   for (const [name, value] of [['lockTtlMs', lockTtlMs], ['lockRenewMinMs', lockRenewMinMs], ['leaseTtlMs', leaseTtlMs]]) {
@@ -260,7 +261,7 @@ export async function runQueue({
   const store = await createStateStore({ workRoot, now, leaseTtlMs, heartbeatTimeoutMs });
   // Per-role candidates with fallback and interval probing (#309); without a candidate table the developer runs as before.
   const candidateRouter = candidates && createCandidateRouter({ candidates, now, probeIntervalMs, records: loadCandidateRecords(workRoot) });
-  const ruleFiles = ['.agents/skills/roundtable-work/prompts/roles/chief.md', '.agents/skills/roundtable-work/prompts/roles/reviewer.md', '.roundtable/policy.md'];
+  const ruleFiles = ['.agents/skills/roundtable-work/prompts/roles/chief.md', '.agents/skills/roundtable-work/prompts/roles/reviewer.md', `${IN_REPO_DIR}/policy.md`];
   const ruleRoot = repoRoot ?? workRoot;
   const ruleContents = await Promise.all(ruleFiles.map((path) => readFile(resolve(ruleRoot, path)).catch((error) => {
     if (error.code === 'ENOENT') return Buffer.alloc(0);
@@ -1160,7 +1161,7 @@ async function main(argv) {
     console.error('       rtd.mjs --work-root DIR --providers MODULE --clear-main-pause');
     return 2;
   }
-  // The project pin lives in the repo: --repo-root names it, else the workspace is the parent of `.roundtable/`. A mismatch refuses to start any work.
+  // The project pin lives in the repo: --repo-root names it, else the workspace is the parent of `<IN_REPO_DIR>/`. A mismatch refuses to start any work.
   const pin = await checkWorkspacePin(args['repo-root'] ? resolve(args['repo-root']) : resolve(args['work-root'], '..'));
   if (!pin.ok) {
     console.error(pin.message);
@@ -1179,10 +1180,10 @@ async function main(argv) {
     return 2;
   }
   if (args.loop && !loopWorkspace(args['work-root']) && !args.anchor) {
-    console.error('--loop requires --work-root to be a directory named .roundtable');
+    console.error(`--loop requires --work-root to be a directory named ${IN_REPO_DIR}`);
     return 2;
   }
-  // The loop's freeze ledger and heartbeat live under the work root's state dir; the workspace is the parent of `.roundtable/`.
+  // The loop's freeze ledger and heartbeat live under the work root's state dir; the workspace is the parent of `<IN_REPO_DIR>/`.
   const workspace = args.loop ? (loopWorkspace(args['work-root']) ?? resolve(args['work-root'])) : undefined;
   const { stateDir } = daemonStatePaths(args['work-root']);
   const timeouts = {};
@@ -1271,7 +1272,7 @@ async function main(argv) {
     const stateStore = await createStateStore({ workRoot: args['work-root'] });
     // An inbox write from this process ends the inter-cycle wait early.
     const wake = createWakeSignal();
-    // Off unless <workspace>/.roundtable/webhook-listener.json enables it; an accepted delivery wakes the loop like any inbox write.
+    // Off unless <workspace>/<IN_REPO_DIR>/webhook-listener.json enables it; an accepted delivery wakes the loop like any inbox write.
     const webhook = await startConfiguredListener({ root: workspace, inbox: openInbox(workspace, { onWrite: () => wake.notify(), stateDir }) });
     const governor = createResourceGovernor({ root: workspace, stateDir });
     const code = await runLoop({ pass: async ({ workers, admit, claimHold }) => {
@@ -1310,7 +1311,7 @@ async function main(argv) {
       await sweepAskTimeouts({ root: workspace, policy, stateDir });
       // A closed disk budget (admit false) starts no new queue run; running inbox and outbox work still go on.
       if (admit) console.log(JSON.stringify(await pass(workers, claimHold)));
-      // End of each cycle: raise anomaly alerts, then flush the outbox. Notifications also go to the IM channels routed for their subtype in .roundtable/im-routes.json (none when it is missing); a shadow run sends nothing to IM.
+      // End of each cycle: raise anomaly alerts, then flush the outbox. Notifications also go to the IM channels routed for their subtype in <IN_REPO_DIR>/im-routes.json (none when it is missing); a shadow run sends nothing to IM.
       if (outbox) enqueueAnomalies({ outbox, now: Date.now(), fired: anomalies(supervisionSignals({ workspace, stateDir, goals, outbox, now: Date.now() })) });
       const github = createGitHubOutboxProvider({ writer: shadow ? createShadowGitHub(writer) : writer, digestIssue: goals.reporting.digestIssue });
       await dispatch({ outbox, provider: withWebhook(withIm(github, shadow ? null : loadImRouter({ root: workspace, send: fetchTransport, stateDir })), shadow ? null : createWebhookSink({ env: process.env })), backoffMs: OUTBOX_BACKOFF_MS, deadAfter: OUTBOX_DEAD_AFTER });

@@ -1,4 +1,4 @@
-// Layered config: built-in defaults < global (<configRoot>/<name>.json) < project (<workspace>/.roundtable/<name>.json)
+// Layered config: built-in defaults < global (<configRoot>/<name>.json) < project (<workspace>/<IN_REPO_DIR>/<name>.json)
 // < overlay (<configRoot>/projects/<projectId>/<name>.json).
 // Every key is tighten-only: an upper layer may only be stricter than the value below it. Rules per key:
 //   min    number cap: the lowest value wins

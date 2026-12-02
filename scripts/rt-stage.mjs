@@ -7,13 +7,14 @@ import { loadGoals } from '../runtime/lib/goals.mjs';
 import { openInterventions } from '../runtime/lib/interventions.mjs';
 import { exitConditions, heartbeatVerdict, stage } from '../runtime/lib/stage.mjs';
 import { parseHeartbeat } from '../runtime/supervisor/heartbeat.mjs';
+import { IN_REPO_DIR } from '../runtime/lib/project-paths.mjs';
 
 const { values } = parseArgs({ options: { workspace: { type: 'string' }, exit: { type: 'boolean' } } });
 const readLines = async (file) => (existsSync(file) ? (await readFile(file, 'utf8')).split('\n').filter((line) => line !== '').map((line) => JSON.parse(line)) : []);
 
 try {
   if (!values.workspace) throw new TypeError('usage: rt-stage.mjs --workspace DIR [--exit]');
-  const state = (name) => join(values.workspace, '.roundtable', 'state', name);
+  const state = (name) => join(values.workspace, IN_REPO_DIR, 'state', name);
   const heartbeat = parseHeartbeat(existsSync(state('heartbeat.json')) ? await readFile(state('heartbeat.json'), 'utf8') : undefined);
   const freezes = await readLines(state('freeze-ledger.jsonl'));
   const now = Date.now();

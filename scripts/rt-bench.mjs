@@ -13,6 +13,7 @@ import { computeD } from './rt-bench/metrics-d.mjs';
 import { computeQ } from './rt-bench/metrics-q.mjs';
 import { computeC } from './rt-bench/metrics-cost.mjs';
 import { score } from './rt-bench/score.mjs';
+import { IN_REPO_DIR } from '../runtime/lib/project-paths.mjs';
 
 const hours = (v) => `${v.toFixed(1)} h`;
 const percent = (v) => `${v.toFixed(1)}%`;
@@ -43,7 +44,7 @@ const ROWS = [
 
 // Normalized sources: { asOf (epoch ms, undefined when no events), events }.
 export async function collect(io, workspace) {
-  const state = join(workspace, '.roundtable', 'state');
+  const state = join(workspace, IN_REPO_DIR, 'state');
   const ivText = await io.readText(join(state, 'interventions.tsv'));
   const logText = await io.readText(join(state, 'sched.log'));
   const benchText = await io.readText(join(state, 'bench.jsonl'));
@@ -120,7 +121,7 @@ export function summaryTable(row) {
 
 export async function appendDaily(io, row, { workspace, metricsDir }) {
   const line = JSON.stringify(row) + '\n';
-  await io.appendText(join(workspace, '.roundtable', 'state', 'bench.jsonl'), line);
+  await io.appendText(join(workspace, IN_REPO_DIR, 'state', 'bench.jsonl'), line);
   if (metricsDir) await io.appendText(join(metricsDir, 'bench.jsonl'), line);
 }
 

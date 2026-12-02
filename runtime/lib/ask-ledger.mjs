@@ -4,8 +4,9 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { legacyStateDir } from './state-dir.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
-export const ASK_LEDGER_PATH = '.roundtable/state/ask-ledger.jsonl';
+export const ASK_LEDGER_PATH = `${IN_REPO_DIR}/state/ask-ledger.jsonl`;
 
 /** Appends one ask route under `<root>`, once per (route, issue, key). */
 export function recordAsk(root, { issue, key, route, at, stateDir = legacyStateDir(root) }) {

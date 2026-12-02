@@ -8,6 +8,7 @@ import { openInterventions } from './interventions.mjs';
 import { GAP_FACTOR, boundedWait, createCapState, createFreezeLedger, effectiveCap, recordCycleGap } from './liveness.mjs';
 import { SCHEMA_VERSION, parseHeartbeat, writeHeartbeat } from '../supervisor/heartbeat.mjs';
 import { legacyStateDir } from './state-dir.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 import { processPending } from './event-claim.mjs';
 import { produceEvents } from './daemon-events.mjs';
 import { pollDue } from './github-poll.mjs';
@@ -16,10 +17,10 @@ import { openOutbox } from './outbox.mjs';
 
 export const EXIT_CYCLE_DEADLINE = 77;
 export const DEFAULT_POLL_MS = 300_000;
-export const LEDGER_PATH = '.roundtable/state/freeze-ledger.jsonl';
-/** The workspace root that contains `.roundtable/` for a work root ending in `.roundtable`; undefined otherwise. */
-export const loopWorkspace = (workRoot) => (basename(resolve(workRoot)) === '.roundtable' ? dirname(resolve(workRoot)) : undefined);
-/** The daemon's state files for a work root: `<workRoot>/state`, for a legacy `.roundtable` work root and an external anchor alike. */
+export const LEDGER_PATH = `${IN_REPO_DIR}/state/freeze-ledger.jsonl`;
+/** The workspace root that contains `<IN_REPO_DIR>/` for a work root ending in `<IN_REPO_DIR>`; undefined otherwise. */
+export const loopWorkspace = (workRoot) => (basename(resolve(workRoot)) === IN_REPO_DIR ? dirname(resolve(workRoot)) : undefined);
+/** The daemon's state files for a work root: `<workRoot>/state`, for a legacy `<IN_REPO_DIR>` work root and an external anchor alike. */
 export function daemonStatePaths(workRoot) {
   const stateDir = join(resolve(workRoot), 'state');
   return { stateDir, heartbeatFile: join(stateDir, 'heartbeat.json'), ledgerFile: join(stateDir, 'freeze-ledger.jsonl') };

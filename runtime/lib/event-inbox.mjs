@@ -3,9 +3,10 @@
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { legacyStateDir } from './state-dir.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
-export const INBOX_PATH = '.roundtable/state/event-inbox.jsonl';
-export const ACKED_PATH = '.roundtable/state/acked.jsonl';
+export const INBOX_PATH = `${IN_REPO_DIR}/state/event-inbox.jsonl`;
+export const ACKED_PATH = `${IN_REPO_DIR}/state/acked.jsonl`;
 export const KINDS = ['heartbeat', 'ci', 'owner_comment', 'intake', 'webhook', 'timer'];
 
 function validate(event) {

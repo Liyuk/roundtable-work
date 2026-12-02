@@ -27,9 +27,9 @@ const CONFIG_LAYERS = fileURLToPath(new URL('../runtime/lib/config-layers.mjs', 
 const VERSION_PIN = fileURLToPath(new URL('../runtime/lib/version-pin.mjs', import.meta.url));
 // Project paths (heartbeat, logs, state dir) come from the resolver, launched as a child process like the layers above.
 const PROJECT_PATHS = fileURLToPath(new URL('../runtime/lib/project-paths.mjs', import.meta.url));
+const PROJECT_PATHS_URL = new URL('../runtime/lib/project-paths.mjs', import.meta.url).href;
 // The shared doctor core (same report as `roundtable doctor`), launched as a child process and its lines appended.
 const CORE_CLI = fileURLToPath(new URL('../runtime/lib/cli.mjs', import.meta.url));
-const LEGACY_DIR = '.roundtable';
 const USAGE = 'usage: rtd install|uninstall|doctor [options]\n';
 const HINTS = {
   DOCTOR_GH_AUTH: 'Run `gh auth login` and grant the repo scope.',
@@ -216,7 +216,8 @@ function defaultProbes({ workspace }, platform, env) {
 function resolvePaths(ws, env = process.env) {
   const r = spawnSync(process.execPath, [PROJECT_PATHS, ws], { encoding: 'utf8', env });
   if (r.status === 0) return JSON.parse(r.stdout);
-  const inRepoDir = join(ws, LEGACY_DIR);
+  // Only reached when the resolver cannot run: take its IN_REPO_DIR export rather than repeating the name here.
+  const inRepoDir = join(ws, spawnSync(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(PROJECT_PATHS_URL)}).then((m) => process.stdout.write(m.IN_REPO_DIR))`], { encoding: 'utf8' }).stdout);
   return { inRepoDir, stateDir: join(inRepoDir, 'state'), heartbeatFile: join(inRepoDir, 'state', 'heartbeat.json'), logsDir: join(inRepoDir, 'logs') };
 }
 

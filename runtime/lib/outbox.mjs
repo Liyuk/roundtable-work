@@ -5,8 +5,9 @@
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { legacyStateDir } from './state-dir.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
-export const OUTBOX_PATH = '.roundtable/state/outbox.jsonl';
+export const OUTBOX_PATH = `${IN_REPO_DIR}/state/outbox.jsonl`;
 export const KINDS = ['comment', 'label', 'merge', 'notification'];
 export const OUTCOMES = ['send', 'do-not-send', 'suspend'];
 

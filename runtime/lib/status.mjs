@@ -10,6 +10,7 @@ import { openInterventions } from './interventions.mjs';
 import { selfMetrics } from './self-metrics.mjs';
 import { dependencies, selectIssues } from './intake.mjs';
 import { normalizeState } from './state.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 import { homedir, hostname, userInfo } from 'node:os';
 import { RULES } from '../../scripts/validate-site.mjs';
 
@@ -69,15 +70,15 @@ const budget = (used, limit) => ({
 
 // Actions the owner still has to act on: confirm or amend, approve, or retry a failed rollback.
 const OPEN_ACTION_STATES = ['executed_pending_confirmation', 'awaiting_approval', 'revert_failed'];
-// Read-only: opening the journal performs no side effect. The journal root is the workspace above `.roundtable`.
+// Read-only: opening the journal performs no side effect. The journal root is the workspace above `<IN_REPO_DIR>`.
 const openActions = (workRoot) => {
   const abs = resolve(workRoot);
-  const root = basename(abs) === '.roundtable' ? dirname(abs) : abs;
+  const root = basename(abs) === IN_REPO_DIR ? dirname(abs) : abs;
   return openActionJournal(root).list().filter((a) => OPEN_ACTION_STATES.includes(a.state)).map(({ id, kind, issue, state }) => ({ id, kind, issue, state }));
 };
 
-// The daemon state dir: `<anchor>/state` for an external anchor (no `.roundtable` inside, as the daemon takes it); `<workspace>/.roundtable/state` for a legacy root.
-const stateDirOf = (workRoot) => (basename(resolve(workRoot)) !== '.roundtable' && !existsSync(join(workRoot, '.roundtable'))
+// The daemon state dir: `<anchor>/state` for an external anchor (no `<IN_REPO_DIR>` inside, as the daemon takes it); `<workspace>/<IN_REPO_DIR>/state` for a legacy root.
+const stateDirOf = (workRoot) => (basename(resolve(workRoot)) !== IN_REPO_DIR && !existsSync(join(workRoot, IN_REPO_DIR))
   ? daemonStatePaths(workRoot).stateDir : legacyStateDir(loopWorkspace(workRoot) ?? resolve(workRoot)));
 
 const DAY = 86_400_000;

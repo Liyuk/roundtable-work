@@ -11,7 +11,7 @@ import { childEnv, createAdapterLauncher } from '../runtime/lib/agent-adapter.mj
 import { dispatchTarget, loadHarnessConfig } from '../runtime/lib/harness.mjs';
 import { createWriteProxy, runHostCommand, startWriteProxy } from '../runtime/lib/gh-write-proxy.mjs';
 import { loadRouting, routingFacts } from '../runtime/lib/routing.mjs';
-import { resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
+import { IN_REPO_DIR, resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
 import { assembleRolePrompt } from '../runtime/lib/role-prompt.mjs';
 import { recordUsageRow } from '../runtime/lib/usage-ledger.mjs';
 
@@ -52,7 +52,7 @@ export async function main(argv, deps = {}) {
     const proxy = await startWriteProxy({ socketPath, proxy: createWriteProxy({ repo: env.RT_GH_REPO, execute: (cmd) => (deps.execute ?? runHostCommand)({ ...cmd, cwd: workspace }) }) });
     try {
       // Usage goes to the workspace state root under the issue named by RT_ISSUE; the model comes from --routing when given.
-      const root = join(workspace, '.roundtable');
+      const root = join(workspace, IN_REPO_DIR);
       const recordUsage = (row) => recordUsageRow(root, row);
       const launch = deps.launch ?? (env.RT_AGENT_BIN
         ? defaultLaunch(target.command, { ...childEnv(env), RT_GH_PROXY_SOCKET: socketPath })

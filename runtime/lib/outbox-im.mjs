@@ -6,19 +6,20 @@
 //   createSlackProvider({ root, name, urlEnv, env, send })    Slack incoming webhook JSON {text}
 //   createTelegramProvider({ root, name, tokenEnv, chatEnv, env, send })  POST sendMessage {chat_id, text}
 //   createImRouter({ routes, providers })  outbox provider: delivers a notification to each channel routed for its subtype
-//   loadImRouter({ root, send, env })  reads <root>/.roundtable/im-routes.json (missing = empty) and builds the router for it
+//   loadImRouter({ root, send, env })  reads <root>/<IN_REPO_DIR>/im-routes.json (missing = empty) and builds the router for it
 //   withIm(provider, router)  adds IM delivery after an outbox provider, for notification items only
 // Endpoints and secrets are read from env by variable name at delivery time. Each provider records its receipts in
-// <root>/.roundtable/state/im-sent.jsonl, keyed by item id and channel; a repeated item returns the stored receipt.
+// <root>/<IN_REPO_DIR>/state/im-sent.jsonl, keyed by item id and channel; a repeated item returns the stored receipt.
 // Network: this module makes no network call itself. `send(url, init)` is injected (REQUIRED) and must resolve to
 // { ok, status }, a subset of an HTTP response. The real transport lives outside runtime/, in
 // scripts/im-transport.mjs. A non-2xx response throws an Error with the status only.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { legacyStateDir } from './state-dir.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
-export const SENT_PATH = '.roundtable/state/im-sent.jsonl';
-export const IM_ROUTES_PATH = '.roundtable/im-routes.json';
+export const SENT_PATH = `${IN_REPO_DIR}/state/im-sent.jsonl`;
+export const IM_ROUTES_PATH = `${IN_REPO_DIR}/im-routes.json`;
 const TELEGRAM_API = 'https://api.telegram.org';
 
 const TEMPLATES = {

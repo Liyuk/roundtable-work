@@ -20,7 +20,7 @@ const SENSITIVE = [
 ];
 const REASON_MAX = 300;
 
-/** Open the append-only intervention ledger under the state dir (default `<root>/.roundtable/state`): `interventions.jsonl`. */
+/** Open the append-only intervention ledger under the state dir (default `<root>/<IN_REPO_DIR>/state`): `interventions.jsonl`. */
 export function openInterventions(root, { stateDir = legacyStateDir(root) } = {}) {
   const file = join(stateDir, 'interventions.jsonl');
   const read = () => {

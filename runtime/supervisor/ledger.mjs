@@ -1,8 +1,9 @@
 // Append-only supervisor decision ledger. `append(line)` is injected; record() never reads or rewrites the file.
 import { appendFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { IN_REPO_DIR } from '../lib/project-paths.mjs';
 
-export const LEDGER_PATH = '.roundtable/state/supervisor-ledger.jsonl';
+export const LEDGER_PATH = `${IN_REPO_DIR}/state/supervisor-ledger.jsonl`;
 
 const isText = (v) => typeof v === 'string' && v.length > 0;
 

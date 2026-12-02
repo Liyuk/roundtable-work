@@ -105,7 +105,7 @@ export function selectHarness(name) {
 
 /**
  * The settings table in effect: the project overlay, then the global table, then the shipped one. An in-repo
- * `<repo>/.roundtable/harness.json` is never read (see `inRepoHarnessIgnored`).
+ * `<repo>/<IN_REPO_DIR>/harness.json` is never read (see `inRepoHarnessIgnored`).
  */
 export async function resolveHarnessConfigFile(paths) {
   const overlay = join(paths.projectConfigDir, 'harness.json');
@@ -115,7 +115,7 @@ export async function resolveHarnessConfigFile(paths) {
   return { file: HARNESS_CONFIG, table: 'shipped' };
 }
 
-/** True when an in-repo `<repo>/.roundtable/harness.json` exists, so doctor can warn that it is ignored. */
+/** True when an in-repo `<repo>/<IN_REPO_DIR>/harness.json` exists, so doctor can warn that it is ignored. */
 export const inRepoHarnessIgnored = (paths) => existsSync(join(paths.inRepoDir, 'harness.json'));
 
 /**

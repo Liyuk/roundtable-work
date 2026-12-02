@@ -6,8 +6,9 @@ import { dirname, join } from 'node:path';
 import { decide } from './machine.mjs';
 import { openInbox } from './event-inbox.mjs';
 import { legacyStateDir } from './state-dir.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
-export const TIMERS_PATH = '.roundtable/state/timers.json';
+export const TIMERS_PATH = `${IN_REPO_DIR}/state/timers.json`;
 
 export function openTimers(root, { stateDir = legacyStateDir(root) } = {}) {
   const file = join(stateDir, 'timers.json');

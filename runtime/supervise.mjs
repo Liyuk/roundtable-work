@@ -8,6 +8,7 @@ import { dispatch } from './supervisor/modes.mjs';
 import { createLedger, fileAppender, LEDGER_PATH } from './supervisor/ledger.mjs';
 import { HEARTBEAT_PATH } from './supervisor/heartbeat.mjs';
 import { loadUsageLedger } from './lib/usage-ledger.mjs';
+import { IN_REPO_DIR } from './lib/project-paths.mjs';
 
 /**
  * One supervisor cycle. Records a cycle root, then one or more decisions per finding, all on the root's trace.
@@ -84,7 +85,7 @@ export async function main(argv, deps = {}) {
   const ledger = createLedger({ append: appender(ledgerPath) });
   // Persisted usage rows for the issue named by RT_ISSUE feed tokens-no-commit; no issue means no usage ledger.
   const issueId = env.RT_ISSUE;
-  const usage = issueId ? await loadUsageLedger(join(workspace, '.roundtable'), issueId) : undefined;
+  const usage = issueId ? await loadUsageLedger(join(workspace, IN_REPO_DIR), issueId) : undefined;
   // Observe mode: any accidental actuator call fails loudly.
   const actuator = { act: async () => { throw new Error('observe mode must not act'); } };
 
