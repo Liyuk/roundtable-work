@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { startFrontChief, statusOf } from '../runtime/lib/front-chief.mjs';
 import { childEnv, createAdapterLauncher } from '../runtime/lib/agent-adapter.mjs';
 import { dispatchTarget, loadHarnessConfig } from '../runtime/lib/harness.mjs';
+import { createSessionStore } from '../runtime/lib/session-store.mjs';
 import { createWriteProxy, runHostCommand, startWriteProxy } from '../runtime/lib/gh-write-proxy.mjs';
 import { loadRouting, routingFacts } from '../runtime/lib/routing.mjs';
 import { IN_REPO_DIR, resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
@@ -54,9 +55,10 @@ export async function main(argv, deps = {}) {
       // Usage goes to the workspace state root under the issue named by RT_ISSUE; the model comes from --routing when given.
       const root = join(workspace, IN_REPO_DIR);
       const recordUsage = (row) => recordUsageRow(root, row);
+      const sessionStore = createSessionStore(paths?.sessionsDir ?? join(root, 'sessions'));
       const launch = deps.launch ?? (env.RT_AGENT_BIN
         ? defaultLaunch(target.command, { ...childEnv(env), RT_GH_PROXY_SOCKET: socketPath })
-        : createAdapterLauncher({ adapter: target.adapter, command: target.command, env, spawnFn: spawn, proxySocket: socketPath, recordUsage }));
+        : createAdapterLauncher({ adapter: target.adapter, command: target.command, env, spawnFn: spawn, proxySocket: socketPath, recordUsage, sessionStore }));
       const roleFile = flag(rest, '--role-prompt');
       const rolePrompt = roleFile ? await readFile(roleFile, 'utf8') : await assembleRolePrompt('chief', { readFile });
       const result = await startFrontChief({ workspace, launch, rolePrompt, readFile, issue: env.RT_ISSUE, model: target.model });

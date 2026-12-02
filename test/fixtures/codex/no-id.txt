@@ -1,0 +1,3 @@
+OpenAI Codex (fixture)
+--------
+no session header here

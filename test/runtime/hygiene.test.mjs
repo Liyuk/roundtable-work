@@ -80,6 +80,8 @@ test('runtime code has no model-name references in code, tests or docs', async (
       assert.ok(text.includes(familyDefaults), 'FAMILY_MODEL block moved or renamed');
       checked = text.replace(familyDefaults, '');
     }
+    // The family label, quoted as a family name (#571, #710), is allowed; any other mention is a model-name reference.
+    checked = checked.replace(/(['"])haiku\1/g, '');
     assert.doesNotMatch(checked, new RegExp(['hai', 'ku'].join(''), 'i'), file);
   }
 });

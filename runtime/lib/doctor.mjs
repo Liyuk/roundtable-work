@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join, sep } from 'node:path';
 import { loadConfigLayers } from './config-layers.mjs';
-import { loadHarnessConfig, inRepoHarnessIgnored, resolveHarnessConfigFile } from './harness.mjs';
+import { familyOverridesOf, loadHarnessConfig, inRepoHarnessIgnored, resolveHarnessConfigFile } from './harness.mjs';
 import { resolveProjectPaths } from './project-paths.mjs';
 
 // Invalid config or harness table refuses with code FAIL_CLOSED (the CLI maps it to exit 3).
@@ -33,6 +33,7 @@ export async function doctorReport({ repo, env = process.env, home = homedir() }
   const harness = await failClosed(loadHarnessConfig(file));
   lines.push(`HARNESS table=${table} ${show(file)}`);
   if (inRepoHarnessIgnored(paths)) lines.push('WARN in-repo harness.json ignored');
+  for (const { role, family } of familyOverridesOf(harness)) lines.push(`OVERRIDE role=${role} family=${family}`);
 
   const dispatched = new Set(Object.values(harness.roles).filter((row) => row.mode === 'dispatch').map((row) => row.harness));
   const failures = [...dispatched].filter((name) => !onPath(name, env)).map((name) => `FAIL harness ${name} not found on PATH`);

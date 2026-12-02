@@ -21,6 +21,7 @@ async function tempWorkRoot() {
 const fakeSpawn = (stdoutText, code = 0) => () => {
   const child = new EventEmitter();
   child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
   queueMicrotask(() => {
     child.stdout.emit('data', Buffer.from(stdoutText));
     child.emit('exit', code);
@@ -58,7 +59,7 @@ test('launcher without recordUsage keeps the original stdio (stdout inherited, n
   let stdio;
   const spawnFn = (command, args, options) => { stdio = options.stdio; return fakeSpawn('')(); };
   const launch = createAdapterLauncher({ adapter: ADAPTERS.pi, command: 'pi-bin', spawnFn });
-  await launch({ workspace: '.', sessionId: 's', resume: false, prompt: 'p' });
+  await launch({ workspace: '.', sessionId: 's', resume: false, prompt: 'p', model: 'm' });
   assert.deepEqual(stdio, ['ignore', 'inherit', 'inherit']);
 });
 

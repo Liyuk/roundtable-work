@@ -48,8 +48,8 @@ test('flag-driven init sets every area, writes no daemon state, and the doctor v
   assert.equal(r.status, 0, r.stderr);
 
   const harness = json(join(f.runtimeDir, 'harness.config.json'));
-  assert.deepEqual(harness.roles.developer, { mode: 'dispatch', harness: 'pi', model: 'tokenarmy/example-execution-model' });
-  assert.deepEqual(harness.roles.chief, { mode: 'dispatch', harness: 'pi', model: 'tokenarmy/claude-sonnet-5-5' });
+  assert.deepEqual(harness.roles.developer, { mode: 'dispatch', harness: 'pi', family: 'haiku', model: 'tokenarmy/example-execution-model' });
+  assert.deepEqual(harness.roles.chief, { mode: 'dispatch', harness: 'pi', family: 'sonnet', model: 'tokenarmy/claude-sonnet-5-5' });
   assert.equal(harness.roles.reviewer, undefined);
   assert.deepEqual(json(join(f.workspace, 'runtime', 'intake-sources.config.json')), { sources: [{ name: 'news', module: 'adapters/news.mjs' }] });
   assert.deepEqual(json(join(f.workspace, '.roundtable', 'im-routes.json')).channels, { ops: { type: 'webhook', urlEnv: 'OPS_HOOK_URL' } });

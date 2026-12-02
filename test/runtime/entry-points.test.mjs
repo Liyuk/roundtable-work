@@ -39,7 +39,7 @@ async function setup(t) {
   // Settings table: every role is a dispatch row on the named harness (default pi) with the routing fixture's model.
   const config = async (overrides, implementerRole = 'developer') => {
     const file = join(dir, 'harness.json');
-    const roles = Object.fromEntries(ROLES.map((role) => [role, { mode: 'dispatch', harness: 'pi', model: `test-${role}` }]));
+    const roles = Object.fromEntries(ROLES.map((role) => [role, { mode: 'dispatch', harness: 'pi', family: ['chief', 'researcher'].includes(role) ? 'sonnet' : 'haiku', model: `test-${role}` }]));
     for (const [role, harness] of Object.entries(overrides)) roles[role] = { mode: 'dispatch', harness, model: `test-${role}` };
     await writeFile(file, JSON.stringify({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles, implementerRole }));
     return file;
@@ -72,9 +72,9 @@ test('rt-fix: reads the dispatch config, invokes pi once in the workspace withou
   assert.equal(call.cmd, 'pi');
   assert.equal(call.argv[0], '--session-id');
   assert.match(call.argv[1], UUID);
-  assert.equal(call.argv[2], '-p');
-  assert.match(call.argv[3], /^Bug fix without an issue number\. /);
-  assert.ok(call.argv[3].includes(TASK));
+  assert.equal(call.argv[4], '-p');
+  assert.match(call.argv.at(-1), /^Bug fix without an issue number\. /);
+  assert.ok(call.argv.at(-1).includes(TASK));
   assert.equal(call.cwd, await realpath(workspace));
   assert.equal(call.gh, '');
 });
@@ -87,8 +87,8 @@ test('rt-fix: the run prompt carries the routing block with the developer model 
   const now = Date.parse('2026-06-01T00:00:00Z');
   assert.equal(await fixMain(['--workspace', workspace, '--task', TASK, '--routing', ROUTING, '--config', pi], deps(s, env, { now })), 0, s.out.stderr);
   const [call] = await readCalls(log);
-  assert.ok(call.argv[3].includes('## Routing for this run'));
-  assert.ok(call.argv[3].includes(`- developer: harness=${harness} model=${model} tier=`));
+  assert.ok(call.argv.at(-1).includes('## Routing for this run'));
+  assert.ok(call.argv.at(-1).includes(`- developer: harness=${harness} model=${model} tier=`));
 });
 
 test('rt-fix: missing --routing exits 1 and spawns nothing', async (t) => {
@@ -119,9 +119,9 @@ test('rt-review: reads the dispatch config, invokes pi with the head sha, in a s
   assert.equal(review.argv[0], '--session-id');
   assert.match(review.argv[1], UUID);
   assert.notEqual(review.argv[1], fix.argv[1], 'reviewer must not reuse the implementer session');
-  assert.equal(review.argv[2], '-p');
-  assert.ok(review.argv[3].includes(`Review the change at head ${SHA}`));
-  assert.ok(review.argv[3].includes('No Gate 0 summary was recorded; do not assume tests passed.'));
+  assert.equal(review.argv[4], '-p');
+  assert.ok(review.argv.at(-1).includes(`Review the change at head ${SHA}`));
+  assert.ok(review.argv.at(-1).includes('No Gate 0 summary was recorded; do not assume tests passed.'));
   assert.notEqual(review.pid, fix.pid, 'reviewer must run as its own OS process');
 });
 
@@ -132,7 +132,7 @@ test('rt-review: --gate0 file contents are the Gate 0 summary in the prompt', as
   const s = sinks();
   assert.equal(await reviewMain(['--workspace', workspace, '--gate0', gate0, '--config', pi], deps(s, env)), 0);
   const [call] = await readCalls(log);
-  assert.ok(call.argv[3].includes('npm test: exit 0, 42 passing'));
+  assert.ok(call.argv.at(-1).includes('npm test: exit 0, 42 passing'));
 });
 
 test('config is read: reviewer role codex runs `codex exec <prompt>`, implementer role codex runs `codex exec`', async (t) => {
@@ -145,11 +145,11 @@ test('config is read: reviewer role codex runs `codex exec <prompt>`, implemente
   const [review, fix] = await readCalls(log);
   assert.equal(review.cmd, 'codex');
   assert.equal(review.argv[0], 'exec');
-  assert.ok(review.argv[1].includes(`Review the change at head ${SHA}`));
-  assert.equal(review.argv.length, 2);
+  assert.ok(review.argv.at(-1).includes(`Review the change at head ${SHA}`));
+  assert.equal(review.argv.length, 9);
   assert.equal(fix.cmd, 'codex');
   assert.equal(fix.argv[0], 'exec');
-  assert.ok(fix.argv[1].includes(TASK));
+  assert.ok(fix.argv.at(-1).includes(TASK));
 });
 
 test('fail closed: unknown reviewer harness exits 1 and spawns nothing', async (t) => {
@@ -188,5 +188,5 @@ test('script wrappers: rt-fix.mjs and rt-review.mjs run the entry points and exi
   await exec(process.execPath, [fileURLToPath(new URL('rt-review.mjs', SCRIPTS)), '--workspace', workspace, '--config', pi], { env });
   const calls = await readCalls(log);
   assert.deepEqual(calls.map((c) => c.cmd), ['pi', 'pi']);
-  assert.ok(calls[1].argv[3].includes('Review the change at head'));
+  assert.ok(calls[1].argv.at(-1).includes('Review the change at head'));
 });

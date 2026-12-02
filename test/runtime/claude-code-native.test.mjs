@@ -47,7 +47,7 @@ test('a native row may override the model only under a Claude Code main session;
 });
 
 test('a dispatch role is refused by the native adapter and spawns nothing', () => {
-  const config = validateModes(base({ developer: { mode: 'dispatch', harness: 'pi', model: 'model-dev' } }));
+  const config = validateModes(base({ developer: { mode: 'dispatch', harness: 'pi', family: 'haiku', model: 'model-dev' } }));
   assert.throws(() => nativeLaunch({ config, role: 'developer', prompt: 'P', capability: CAPABLE }), /role "developer" is dispatch/);
 });
 

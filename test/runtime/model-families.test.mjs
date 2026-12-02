@@ -17,7 +17,7 @@ const tableFile = async (dir, table) => {
   return file;
 };
 const base = (extra = {}) => ({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles: {}, implementerRole: 'developer', deny: [], ...extra });
-const dispatch = (harness, model) => ({ mode: 'dispatch', harness, model });
+const dispatch = (harness, model) => ({ mode: 'dispatch', harness, model, family: harness === 'codex' ? 'codex' : 'haiku' });
 
 test('the repo default resolves chief and researcher to design, and the execution roles to execution', async () => {
   const config = await loadHarnessConfig(HARNESS_CONFIG);
