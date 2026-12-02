@@ -2,10 +2,11 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { PathEscapeError } from './lib/paths.mjs';
 import { acquireLock } from './lib/lock.mjs';
+import { IN_REPO_DIR } from './lib/project-paths.mjs';
 import { readQueue, isTerminal } from './lib/queue.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createStateStore, ledgerEntry, PHASES, CorruptStateError, StaleEpochError } from './lib/state.mjs';
@@ -40,7 +41,7 @@ import { CANDIDATES_FILE } from './lib/harness.mjs';
 import { createCandidateRouter } from './lib/fallback.mjs';
 import { openTimers } from './lib/event-timers.mjs';
 import { loadCandidateRecords, openContinuation, runRound, saveCandidateRecords } from './lib/executor-record.mjs';
-import { runLoop, loopWorkspace, cycleSteps, fileLedgerStore, LEDGER_PATH, EXIT_CYCLE_DEADLINE, DEFAULT_POLL_MS } from './lib/daemon-loop.mjs';
+import { runLoop, loopWorkspace, daemonStatePaths, cycleSteps, fileLedgerStore, EXIT_CYCLE_DEADLINE, DEFAULT_POLL_MS } from './lib/daemon-loop.mjs';
 import { createResourceGovernor } from './lib/prune.mjs';
 import { makeDispatchLine, ownerOf } from './lib/daemon-cards.mjs';
 import { sweepAskTimeouts } from './lib/ask-timeout.mjs';
@@ -91,9 +92,9 @@ const OUTBOX_BACKOFF_MS = 60_000;
 const OUTBOX_DEAD_AFTER = 5;
 
 // Self-supervision signals for the digest and the anomaly rules, read from the intervention ledger and the freeze ledger.
-function supervisionSignals({ workspace, goals, outbox, now }) {
-  const entries = openInterventions(workspace).entries().entries;
-  const freezes = fileLedgerStore(join(workspace, LEDGER_PATH)).load();
+function supervisionSignals({ workspace, stateDir, goals, outbox, now }) {
+  const entries = openInterventions(workspace, { stateDir }).entries().entries;
+  const freezes = fileLedgerStore(join(stateDir, 'freeze-ledger.jsonl')).load();
   return { entries, metrics: selfMetrics({ entries, freezes, now, windowDays: goals.metrics.windowDays }), thresholds: goals.metrics, deadLetters: deadLetterCount(outbox) };
 }
 /** Sent in the same session when a finalizing wake ends without a usable DECISION; the wake budget is not spent. */
@@ -245,7 +246,7 @@ export async function runQueue({
   // Merge tiers (#604) are default-off; when on, both merge call sites share one tier policy and journal root.
   const mergeTiers = await readMergeTiers();
   const tierRoot = loopWorkspace(workRoot);
-  if (mergeTiers && !tierRoot) throw new TypeError('mergeTiers requires a work root named .roundtable');
+  if (mergeTiers && !tierRoot) throw new TypeError(`mergeTiers requires a work root named ${IN_REPO_DIR}`);
   const mergeOptions = { enabled: mergeTiers, autonomy: mergeTiers ? (await loadAutonomy()).autonomy : undefined, root: tierRoot, mode: mergeMode, localChecks };
   // The lock must be renewed well before it expires: at least two renewals fit into one lease.
   for (const [name, value] of [['lockTtlMs', lockTtlMs], ['lockRenewMinMs', lockRenewMinMs], ['leaseTtlMs', leaseTtlMs]]) {
@@ -261,14 +262,14 @@ export async function runQueue({
   const store = await createStateStore({ workRoot, now, leaseTtlMs, heartbeatTimeoutMs });
   // Per-role candidates with fallback and interval probing (#309); without a candidate table the developer runs as before.
   const candidateRouter = candidates && createCandidateRouter({ candidates, now, probeIntervalMs, records: loadCandidateRecords(workRoot) });
-  const ruleFiles = ['.agents/skills/roundtable-work/prompts/roles/chief.md', '.agents/skills/roundtable-work/prompts/roles/reviewer.md', '.roundtable/policy.md'];
+  const ruleFiles = ['.agents/skills/roundtable-work/prompts/roles/chief.md', '.agents/skills/roundtable-work/prompts/roles/reviewer.md', `${IN_REPO_DIR}/policy.md`];
   const ruleRoot = repoRoot ?? workRoot;
   const ruleContents = await Promise.all(ruleFiles.map((path) => readFile(resolve(ruleRoot, path)).catch((error) => {
     if (error.code === 'ENOENT') return Buffer.alloc(0);
     throw error;
   })));
   const rulesFingerprint = createHash('sha256').update(Buffer.concat(ruleContents.flatMap((bytes, i) => [Buffer.from(`${ruleFiles[i]}\0${bytes.length}\0`), bytes]))).digest('hex');
-  const lock = await acquireLock({ lockPath: await store.confinement.resolve('.roundtable/state/rtd.lock.d'), repoRoot: workRoot, owner, now, ttlMs: lockTtlMs });
+  const lock = await acquireLock({ lockPath: await store.confinement.resolve('state', 'rtd.lock.d'), repoRoot: workRoot, owner, now, ttlMs: lockTtlMs });
   if (!lock.acquired) return { status: 'locked', holder: lock.holder, reason: lock.reason };
   store.setEpoch(lock.epoch); // fence every state write by the lock epoch (R4)
   store.setFence({ highWater: () => lock.anchorHighWater() }); // and by the anchor high-water mark, not the state file
@@ -825,7 +826,7 @@ export async function runQueue({
             if (candidateRouter && phase === 'developing') {
               // The developer round runs over the candidates; a quota wait leaves the round open and writes the due timer.
               const cont = state.continuation ?? openContinuation();
-              const round = await runRound({ router: candidateRouter, role, cont, kind: state.attempts.developer > 0 ? 'fix' : 'implement', timers: openTimers(workRoot),
+              const round = await runRound({ router: candidateRouter, role, cont, kind: state.attempts.developer > 0 ? 'fix' : 'implement', timers: openTimers(workRoot, { stateDir: daemonStatePaths(workRoot).stateDir }),
                 timerId: `wait:${id}:developer`, event: { kind: 'heartbeat', issue: Number(id), payload: { wait: 'quota' } },
                 probe: probe && ((candidate) => probe({ item, candidate })), worker: (candidate) => call({}, candidate) });
               saveCandidateRecords(workRoot, candidateRouter.unavailable());
@@ -1089,7 +1090,7 @@ export async function clearMainPause({
   if (providers.pause !== undefined && (typeof providers.pause?.get !== 'function' || typeof providers.pause?.put !== 'function')) throw new TypeError('provider pause.get and pause.put are required');
   await mkdir(workRoot, { recursive: true });
   const store = await createStateStore({ workRoot, now });
-  const lock = await acquireLock({ lockPath: await store.confinement.resolve('.roundtable/state/rtd.lock.d'), repoRoot: workRoot, owner, now, ttlMs: lockTtlMs });
+  const lock = await acquireLock({ lockPath: await store.confinement.resolve('state', 'rtd.lock.d'), repoRoot: workRoot, owner, now, ttlMs: lockTtlMs });
   if (!lock.acquired) return { status: 'locked', holder: lock.holder, reason: lock.reason };
   store.setEpoch(lock.epoch);
   store.setFence({ highWater: () => lock.anchorHighWater() });
@@ -1140,7 +1141,7 @@ async function main(argv) {
   }
   let args;
   try {
-    args = parseArgs({ args: argv, options: { 'work-root': { type: 'string' }, queue: { type: 'string' }, github: { type: 'boolean' }, repo: { type: 'string' }, handler: { type: 'string' }, providers: { type: 'string' }, 'repo-root': { type: 'string' }, workers: { type: 'string' }, 'phase-timeout-ms': { type: 'string' }, 'queue-timeout-ms': { type: 'string' }, 'grace-ms': { type: 'string' }, 'clear-main-pause': { type: 'boolean' }, routing: { type: 'string' }, 'live-decisions': { type: 'string' }, live: { type: 'boolean' }, 'exclusive-with': { type: 'string' }, loop: { type: 'boolean' }, 'poll-ms': { type: 'string' }, 'cycle-deadline-ms': { type: 'string' } } }).values;
+    args = parseArgs({ args: argv, options: { 'work-root': { type: 'string' }, queue: { type: 'string' }, github: { type: 'boolean' }, repo: { type: 'string' }, handler: { type: 'string' }, providers: { type: 'string' }, 'repo-root': { type: 'string' }, workers: { type: 'string' }, 'phase-timeout-ms': { type: 'string' }, 'queue-timeout-ms': { type: 'string' }, 'grace-ms': { type: 'string' }, 'clear-main-pause': { type: 'boolean' }, routing: { type: 'string' }, 'live-decisions': { type: 'string' }, live: { type: 'boolean' }, 'exclusive-with': { type: 'string' }, loop: { type: 'boolean' }, 'poll-ms': { type: 'string' }, 'cycle-deadline-ms': { type: 'string' }, anchor: { type: 'boolean' } } }).values;
   } catch (err) {
     console.error(err.message);
     return 2;
@@ -1157,15 +1158,15 @@ async function main(argv) {
     return exitCodeFor(result);
   }
   if (!args['work-root'] || !args.handler || Boolean(args.queue) === Boolean(args.github) || (args.repo && !args.github) || (args['live-decisions'] && !args.github) || (args.live && !args.github)) {
-    console.error('usage: rtd.mjs --work-root DIR (--queue FILE | --github [--repo OWNER/REPO] [--repo-root DIR] [--workers N]) --handler MODULE [--providers MODULE] --routing FILE [--phase-timeout-ms N] [--queue-timeout-ms N] [--grace-ms N] [--live-decisions FILE] [--live] [--exclusive-with PIDFILE] [--loop [--poll-ms N] [--cycle-deadline-ms N]] (MODULE is trusted operator code, not confined to the work root)');
+    console.error('usage: rtd.mjs --work-root DIR (--queue FILE | --github [--repo OWNER/REPO] [--repo-root DIR] [--workers N]) --handler MODULE [--providers MODULE] --routing FILE [--phase-timeout-ms N] [--queue-timeout-ms N] [--grace-ms N] [--live-decisions FILE] [--live] [--exclusive-with PIDFILE] [--loop [--poll-ms N] [--cycle-deadline-ms N]] [--anchor] (MODULE is trusted operator code, not confined to the work root)');
     console.error('       rtd.mjs --work-root DIR --providers MODULE --clear-main-pause');
     return 2;
   }
-  // The project pin lives in the workspace, the parent of `.roundtable/`; a mismatch refuses to start any work.
-  const pin = await checkWorkspacePin(resolve(args['work-root'], '..'));
+  // The project pin lives in the repo: --repo-root names it, else the workspace is the parent of `<IN_REPO_DIR>/`. A mismatch refuses to start any work.
+  const pin = await checkWorkspacePin(args['repo-root'] ? resolve(args['repo-root']) : resolve(args['work-root'], '..'));
   if (!pin.ok) {
     console.error(pin.message);
-    return 1;
+    return 3;
   }
   if (args['exclusive-with']) {
     const refusal = await exclusiveRefusal(args['exclusive-with']);
@@ -1174,12 +1175,18 @@ async function main(argv) {
       return 2;
     }
   }
-  // The loop's freeze ledger and heartbeat live under the workspace root, the parent of `.roundtable/`.
-  const workspace = args.loop ? loopWorkspace(args['work-root']) : undefined;
-  if (args.loop && !workspace) {
-    console.error('--loop requires --work-root to be a directory named .roundtable');
+  // `--anchor` (passed by roundtable run) marks the work root as an external anchor: an absolute path that is its own workspace.
+  if (args.anchor && !isAbsolute(args['work-root'])) {
+    console.error('--anchor requires an absolute --work-root path');
     return 2;
   }
+  if (args.loop && !loopWorkspace(args['work-root']) && !args.anchor) {
+    console.error(`--loop requires --work-root to be a directory named ${IN_REPO_DIR}`);
+    return 2;
+  }
+  // The loop's freeze ledger and heartbeat live under the work root's state dir; the workspace is the parent of `<IN_REPO_DIR>/`.
+  const workspace = args.loop ? (loopWorkspace(args['work-root']) ?? resolve(args['work-root'])) : undefined;
+  const { stateDir } = daemonStatePaths(args['work-root']);
   const timeouts = {};
   const loop = {};
   for (const [flag, option] of [['phase-timeout-ms', 'phaseTimeoutMs'], ['queue-timeout-ms', 'queueTimeoutMs'], ['grace-ms', 'graceMs'], ['poll-ms', 'pollMs'], ['cycle-deadline-ms', 'cycleDeadlineMs']]) {
@@ -1240,7 +1247,7 @@ async function main(argv) {
     autoMerge.git = createShadowProvider(autoMerge.git, new Set());
   }
   const writer = createGitHubWriter({ repo: args.repo });
-  const outbox = args.loop ? openOutbox(workspace) : undefined;
+  const outbox = args.loop ? openOutbox(workspace, { stateDir }) : undefined;
   const patrolMs = args.loop ? patrolCadenceMs(process.env) : undefined;
   const reader = args.github ? createGitHubReader({ repo: args.repo }) : undefined;
   // Daily self-review (RT-S8b) runs in GitHub loop mode only; the hygiene denylist is pinned by the operator through the environment.
@@ -1253,7 +1260,7 @@ async function main(argv) {
   const queue = args.github ? createIntakeProvider(reader, { includeRunning: true }) : args.queue;
   // One pass: the existing single runQueue call. `workers` is a number, or a function when looping.
   const pass = async (workers, claimHold) => {
-    const result = await runQueue({ workRoot: args['work-root'], queue, handler, preDispatch, memory, autoMerge, baseSync: !shadow, escalationAdapter, modelRouter, maxEscalationAttempts, observationClients: autoMerge?.observationClients ?? handlerModule.observationClients, models, routing, candidates, probe: handlerModule.probe, notify: workspace && ((event) => notifyEvent(workspace, event)), claimHold, planGate: await planGateEnabled(), e2eConfig: await loadE2eConfig(), ...timeouts, ...(args.github ? { githubClient: shadow ? createShadowGitHub(writer) : writer, outbox, repoRoot: resolve(args['repo-root'] ?? '.'), workers } : {}) });
+    const result = await runQueue({ workRoot: args['work-root'], queue, handler, preDispatch, memory, autoMerge, baseSync: !shadow, escalationAdapter, modelRouter, maxEscalationAttempts, observationClients: autoMerge?.observationClients ?? handlerModule.observationClients, models, routing, candidates, probe: handlerModule.probe, notify: workspace && ((event) => notifyEvent(workspace, { ...event, stateDir })), claimHold, planGate: await planGateEnabled(), e2eConfig: await loadE2eConfig(), ...timeouts, ...(args.github ? { githubClient: shadow ? createShadowGitHub(writer) : writer, outbox, repoRoot: resolve(args['repo-root'] ?? '.'), workers } : {}) });
     if (args.github) {
       result.triage = queue.triage;
       if (shadow && result.outcomes) await writeShadowCycle({ workRoot: args['work-root'], outcomes: result.outcomes, live });
@@ -1266,53 +1273,53 @@ async function main(argv) {
     const stateStore = await createStateStore({ workRoot: args['work-root'] });
     // An inbox write from this process ends the inter-cycle wait early.
     const wake = createWakeSignal();
-    // Off unless <workspace>/.roundtable/webhook-listener.json enables it; an accepted delivery wakes the loop like any inbox write.
-    const webhook = await startConfiguredListener({ root: workspace, inbox: openInbox(workspace, { onWrite: () => wake.notify() }) });
-    const governor = createResourceGovernor({ root: workspace });
+    // Off unless <workspace>/<IN_REPO_DIR>/webhook-listener.json enables it; an accepted delivery wakes the loop like any inbox write.
+    const webhook = await startConfiguredListener({ root: workspace, inbox: openInbox(workspace, { onWrite: () => wake.notify(), stateDir }) });
+    const governor = createResourceGovernor({ root: workspace, stateDir });
     let lastIntakePollAt;
     const code = await runLoop({ pass: async ({ workers, admit, claimHold }) => {
       // Owner replies (/rt confirm|rollback|amend) are applied to the action journal before the line's batch runs.
       const owner = ownerOf(args.repo);
-      const inbox = openInbox(workspace, { onWrite: () => wake.notify() });
-      const journal = openActionJournal(workspace, { git: autoMerge?.git, github: shadow ? createShadowGitHub(writer) : writer });
-      const ledger = openInterventions(workspace);
+      const inbox = openInbox(workspace, { onWrite: () => wake.notify(), stateDir });
+      const journal = openActionJournal(workspace, { git: autoMerge?.git, github: shadow ? createShadowGitHub(writer) : writer, stateDir });
+      const ledger = openInterventions(workspace, { stateDir });
       const policy = { autonomy: (await loadAutonomy()).autonomy, journal, ledger };
-      const dispatchLine = makeDispatchLine({ root: workspace, owner, policy });
-      const timers = openTimers(workspace);
+      const dispatchLine = makeDispatchLine({ root: workspace, owner, policy, stateDir });
+      const timers = openTimers(workspace, { stateDir });
       if (selfReview) ensureSelfReviewTimer(timers, selfReview.goals, Date.now());
       ensurePatrolTimer(timers, Date.now(), patrolMs);
       if (selfReview) ensureDigestTimer(timers, goals, Date.now());
       // Off by default: polls configured intake sources at most once per cadence interval (intake-sources.config.json).
       lastIntakePollAt = await intakeCycle({ root: workspace, lastPollAt: lastIntakePollAt, now: Date.now() });
-      await cycleSteps({ root: workspace, inbox, timers, reader,
+      await cycleSteps({ root: workspace, stateDir, inbox, timers, reader,
         dispatchLine: async (batch) => {
           for (const event of batch.events) if (event.kind === 'owner_comment') {
             recordOwnerEvent({ ledger, event, state: await stateStore.load(String(batch.issue)), owner });
-            await applyActionReply({ root: workspace, journal, inbox, owner, event });
+            await applyActionReply({ root: workspace, journal, inbox, owner, event, stateDir });
           }
           for (const event of batch.events) if (selfReview && event.kind === 'heartbeat' && event.payload.job === 'digest') {
-            const signals = supervisionSignals({ workspace, goals, outbox, now: Date.now() });
+            const signals = supervisionSignals({ workspace, stateDir, goals, outbox, now: Date.now() });
             const since = Date.parse(signals.metrics.window.since);
             const merged = ((await reader.listRecentMerges()) ?? []).filter((pr) => Date.parse(pr.mergedAt) >= since);
             const actions = journal.list().filter((a) => a.at >= since);
             const text = buildDigest({ window: signals.metrics.window, metrics: signals.metrics, entries: signals.entries, merged, actions, stage: 'not computed (RT-S12)', thresholds: signals.thresholds, deadLetters: signals.deadLetters });
             await enqueueDigest({ outbox, now: Date.now(), issue: goals.reporting.digestIssue, text, hygiene: selfReview.hygiene });
-            notifyEvent(workspace, { event: 'window-reset', key: signals.metrics.window.since });
+            notifyEvent(workspace, { event: 'window-reset', key: signals.metrics.window.since, stateDir });
           }
           for (const event of batch.events) if (selfReview && event.kind === 'heartbeat' && event.payload.job && !['digest', 'patrol'].includes(event.payload.job)) {
-            await runSelfJob({ root: workspace, now: Date.now(), event, goals: selfReview.goals, inputs: gatherInputs(workspace), client: selfReview.client, hygiene: selfReview.hygiene });
+            await runSelfJob({ root: workspace, now: Date.now(), event, goals: selfReview.goals, inputs: gatherInputs(workspace, stateDir), client: selfReview.client, hygiene: selfReview.hygiene, stateDir });
           }
-          for (const event of batch.events) if (event.kind === 'heartbeat' && event.payload.job === 'patrol') await runPatrol({ root: workspace, now: Date.now(), outbox });
+          for (const event of batch.events) if (event.kind === 'heartbeat' && event.payload.job === 'patrol') await runPatrol({ root: workspace, now: Date.now(), outbox, stateDir });
           await dispatchLine(batch);
         } });
-      await sweepAskTimeouts({ root: workspace, policy });
+      await sweepAskTimeouts({ root: workspace, policy, stateDir });
       // A closed disk budget (admit false) starts no new queue run; running inbox and outbox work still go on.
       if (admit) console.log(JSON.stringify(await pass(workers, claimHold)));
-      // End of each cycle: raise anomaly alerts, then flush the outbox. Notifications also go to the IM channels routed for their subtype in .roundtable/im-routes.json (none when it is missing); a shadow run sends nothing to IM.
-      if (outbox) enqueueAnomalies({ outbox, now: Date.now(), fired: anomalies(supervisionSignals({ workspace, goals, outbox, now: Date.now() })) });
+      // End of each cycle: raise anomaly alerts, then flush the outbox. Notifications also go to the IM channels routed for their subtype in <IN_REPO_DIR>/im-routes.json (none when it is missing); a shadow run sends nothing to IM.
+      if (outbox) enqueueAnomalies({ outbox, now: Date.now(), fired: anomalies(supervisionSignals({ workspace, stateDir, goals, outbox, now: Date.now() })) });
       const github = createGitHubOutboxProvider({ writer: shadow ? createShadowGitHub(writer) : writer, digestIssue: goals.reporting.digestIssue });
-      await dispatch({ outbox, provider: withWebhook(withIm(github, shadow ? null : loadImRouter({ root: workspace, send: fetchTransport })), shadow ? null : createWebhookSink({ env: process.env })), backoffMs: OUTBOX_BACKOFF_MS, deadAfter: OUTBOX_DEAD_AFTER });
-    }, pollMs: loop.pollMs ?? DEFAULT_POLL_MS, cycleDeadlineMs: loop.cycleDeadlineMs ?? 60 * 60_000, workRoot: workspace, baseWorkers, wake, prune: governor.prune, budget: governor.budget });
+      await dispatch({ outbox, provider: withWebhook(withIm(github, shadow ? null : loadImRouter({ root: workspace, send: fetchTransport, stateDir })), shadow ? null : createWebhookSink({ env: process.env })), backoffMs: OUTBOX_BACKOFF_MS, deadAfter: OUTBOX_DEAD_AFTER });
+    }, pollMs: loop.pollMs ?? DEFAULT_POLL_MS, cycleDeadlineMs: loop.cycleDeadlineMs ?? 60 * 60_000, workRoot: workspace, stateDir, baseWorkers, wake, prune: governor.prune, budget: governor.budget });
     webhook?.close();
     // A pass that never settled may still hold the process open: end it after stdout is flushed.
     if (code === EXIT_CYCLE_DEADLINE) { process.stdout.write('cycle deadline exceeded\n', () => process.exit(code)); return new Promise(() => {}); }

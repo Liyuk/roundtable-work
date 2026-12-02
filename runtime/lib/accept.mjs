@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { validateDiffPolicy } from './diff-policy.mjs';
 import { scanHygiene } from './hygiene.mjs';
 import { runGateExecution } from './gate-exec.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
 // Gate 0 composition layer. It collects the trusted git evidence once (argument-based execFile,
 // no shell, pinned full SHAs) and composes the already-reviewed modules: the deterministic diff
@@ -125,7 +126,7 @@ function commitParts(text) {
   return { identities, message };
 }
 
-const RULE_PATHS = /^(?:runtime\/lib\/|runtime\/prompts\/|\.agents\/skills\/roundtable-work\/|\.roundtable\/policy\.md$)/;
+const RULE_PATHS = new RegExp(`^(?:runtime\\/lib\\/|runtime\\/prompts\\/|\\.agents\\/skills\\/roundtable-work\\/|${IN_REPO_DIR.replace('.', '\\.')}\\/policy\\.md$)`);
 
 /** A rule patch must carry a changed test path (the reproducing test) and a Stall-Evidence citation in its PR body. */
 export function rulePatchErrors({ changedPaths = [], metadata = {}, commitMessages = [] } = {}) {

@@ -2,7 +2,7 @@
 // through a symlink, and must stay false when the module is only imported.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,6 +22,9 @@ const links = (t) => {
 const target = (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rtw-entry-target-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', ...args], { cwd: dir });
+  git('init', '-q');
+  git('commit', '--allow-empty', '-m', 'init');
   return dir;
 };
 const run = (script, args, cwd) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', cwd, timeout: 180_000 });
@@ -43,7 +46,7 @@ test('isEntry compares real paths on both sides', (t) => {
 
 test('install.mjs runs main() through a directory symlink with --dry-run --json', (t) => {
   const dir = links(t);
-  const r = run(join(dir, 'repo', 'scripts', 'install.mjs'), ['--target', target(t), '--dry-run', '--json'], dir);
+  const r = run(join(dir, 'repo', 'scripts', 'install.mjs'), ['--target', target(t), '--workspace-skill', '--dry-run', '--json'], dir);
   assert.equal(r.status, 0, r.stderr);
   assert.notEqual(r.stdout.trim(), '', 'must not exit 0 silently');
   const plan = JSON.parse(r.stdout);
@@ -55,11 +58,11 @@ test('install.mjs runs main() through a file symlink and from a symlinked cwd', 
   const dir = links(t);
   const out = target(t);
   symlinkSync(join(scripts, 'install.mjs'), join(dir, 'install-link.mjs'));
-  const viaFile = run(join(dir, 'install-link.mjs'), ['--target', out, '--dry-run'], dir);
+  const viaFile = run(join(dir, 'install-link.mjs'), ['--target', out, '--workspace-skill', '--dry-run'], dir);
   assert.equal(viaFile.status, 0, viaFile.stderr);
   assert.match(viaFile.stdout, /Summary:/);
   // Relative argv[1] from inside the symlinked directory: the macOS /tmp case.
-  const viaCwd = run(join('scripts', 'install.mjs'), ['--target', out, '--dry-run'], join(dir, 'repo'));
+  const viaCwd = run(join('scripts', 'install.mjs'), ['--target', out, '--workspace-skill', '--dry-run'], join(dir, 'repo'));
   assert.equal(viaCwd.status, 0, viaCwd.stderr);
   assert.match(viaCwd.stdout, /Summary:/);
 });

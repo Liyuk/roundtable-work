@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { loadAutonomy, mergeAutonomy } from './autonomy.mjs';
 import { loadHarnessConfig, validateModes } from './harness.mjs';
 import { loadRoutes } from './outbox-im.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
 export const RUNTIME_DIR = fileURLToPath(new URL('..', import.meta.url));
 const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
@@ -143,9 +144,9 @@ export async function checkConfigFiles({ workspace, runtimeDir = RUNTIME_DIR, au
   if (autonomyHost) checks.push(['autonomy host override', autonomyHost, (p) => loadAutonomy({ defaultsPath: defaults, hostPath: p })]);
   if (workspace) {
     const intake = join(workspace, 'runtime', 'intake-sources.config.json');
-    const im = join(workspace, '.roundtable', 'im-routes.json');
+    const im = join(workspace, IN_REPO_DIR, 'im-routes.json');
     if (existsSync(intake)) checks.push(['runtime/intake-sources.config.json', intake, (p) => readJson(p).then(validateIntake)]);
-    if (existsSync(im)) checks.push(['.roundtable/im-routes.json', im, (p) => readJson(p).then(validateIm)]);
+    if (existsSync(im)) checks.push([`${IN_REPO_DIR}/im-routes.json`, im, (p) => readJson(p).then(validateIm)]);
   }
   const results = [];
   for (const [file, path, check] of checks) {

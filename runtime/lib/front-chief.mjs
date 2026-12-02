@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile as fsReadFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { acquireLock } from './lock.mjs';
+import { legacyStateDir } from './state-dir.mjs';
 
 export const PROMPT_CAP_TOKENS = 4000;
 export const STATES = Object.freeze(['queued', 'assigned', 'working', 'review', 'ready', 'done', 'waiting_external', 'waiting_person', 'blocked', 'failed', 'cancelled', 'unknown']);
@@ -11,10 +12,10 @@ const CLOSED = new Set(['done', 'cancelled']);
 const TTL_MS = 5 * 60_000;
 const OMITTED = (n) => `... ${n} more open tasks omitted; run the status command for the full list`;
 
-const pathsOf = (workspace) => ({
-  ledger: join(workspace, '.roundtable', 'state', 'task-ledger.jsonl'),
-  session: join(workspace, '.roundtable', 'state', 'front-chief-session.json'),
-  lock: join(workspace, '.roundtable', 'state', 'front-chief.lock.d'),
+const pathsOf = (workspace, stateDir = legacyStateDir(workspace)) => ({
+  ledger: join(stateDir, 'task-ledger.jsonl'),
+  session: join(stateDir, 'front-chief-session.json'),
+  lock: join(stateDir, 'front-chief.lock.d'),
 });
 
 const isText = (v) => v === undefined || v === null || typeof v === 'string';
@@ -72,8 +73,8 @@ const readOptional = (readFile, path) => readFile(path, 'utf8').catch((err) => {
 });
 
 /** Status of a workspace; reads only the ledger. */
-export async function statusOf(workspace, readFile = fsReadFile) {
-  return buildStatus(await readOptional(readFile, pathsOf(workspace).ledger));
+export async function statusOf(workspace, readFile = fsReadFile, stateDir) {
+  return buildStatus(await readOptional(readFile, pathsOf(workspace, stateDir).ledger));
 }
 
 /**
@@ -81,14 +82,14 @@ export async function statusOf(workspace, readFile = fsReadFile) {
  * holder has the lock; otherwise runs `launch({ workspace, sessionId, resume, prompt, issue, role, model })` and returns its exit code.
  */
 export async function startFrontChief({
-  workspace, launch, rolePrompt, anchorRoot, now = Date.now, newId = randomUUID, ttlMs = TTL_MS, readFile = fsReadFile, issue, model,
+  workspace, launch, rolePrompt, anchorRoot, now = Date.now, newId = randomUUID, ttlMs = TTL_MS, readFile = fsReadFile, issue, model, stateDir,
 }) {
-  const paths = pathsOf(workspace);
+  const paths = pathsOf(workspace, stateDir);
   const lock = await acquireLock({ lockPath: paths.lock, repoRoot: workspace, anchorRoot, owner: 'front-chief', now, ttlMs });
   if (!lock.acquired) return { started: false, reason: 'already_running' };
   let timer;
   try {
-    const prompt = renderPrompt({ rolePrompt, status: await statusOf(workspace, readFile) });
+    const prompt = renderPrompt({ rolePrompt, status: await statusOf(workspace, readFile, stateDir) });
     const raw = await readOptional(readFile, paths.session);
     const resume = raw !== '';
     const sessionId = resume ? JSON.parse(raw).sessionId : newId();

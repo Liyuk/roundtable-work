@@ -15,7 +15,7 @@ export function checkVersionPin(range, installed) {
   return { ok, message: `installed version ${installed} ${verdict} requiredVersionRange ${range}` };
 }
 
-/** Reads the project pin through the layered limits config for the workspace (the parent of `.roundtable/`). */
+/** Reads the project pin through the layered limits config for the workspace (the parent of `<IN_REPO_DIR>/`). */
 export async function checkWorkspacePin(workspace) {
   const { values } = await loadConfigLayers({ name: 'limits', workspace });
   return checkVersionPin(values.requiredVersionRange, INSTALLED_VERSION);

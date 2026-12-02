@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 // Load Roundtable Work into a temp dir outside the target repo, run a command against the target, then remove the temp dir.
 // Usage: node scripts/ephemeral.mjs --target <workspace> [--harness claude,codex] -- <command> [args...]
-// The command runs with cwd=<workspace> and RT_HOME=<temp dir>. The temp dir holds the skill, the default .roundtable/
-// config and state, plus runtime/ and scripts/ copies. It is removed on exit, including failures. Git worktree metadata
-// the command may have added to the target is pruned once its directories are gone.
+// The command runs with cwd=<workspace>, RT_HOME=<temp dir>, and RTW_CONFIG_DIR/RTW_STATE_DIR under the temp dir. The temp
+// dir holds the skill, the project config and state, plus runtime/ and scripts/ copies. It is removed on exit, including
+// failures. Git worktree metadata the command may have added to the target is pruned once its directories are gone.
 import { spawn, spawnSync } from 'node:child_process';
 import { cp, mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { apply, exists, harnessDirs, plan } from './install.mjs';
+import { ensureProjectRoots, resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const usage = 'usage: node scripts/ephemeral.mjs --target <workspace> [--harness claude,codex] -- <command> [args...]';
@@ -40,7 +41,10 @@ async function main() {
     await apply(actions);
     for (const dir of ['runtime', 'scripts']) await cp(join(root, dir), join(home, dir), { recursive: true });
     await cp(join(root, 'package.json'), join(home, 'package.json'));
-    const child = spawn(command, args, { cwd: target, env: { ...process.env, RT_HOME: home }, stdio: 'inherit' });
+    // Config and state for this target go under the temp dir, so the removal below takes them too.
+    const env = { ...process.env, RT_HOME: home, RTW_CONFIG_DIR: join(home, 'config'), RTW_STATE_DIR: join(home, 'state') };
+    await ensureProjectRoots(await resolveProjectPaths({ workspace: target, env }));
+    const child = spawn(command, args, { cwd: target, env, stdio: 'inherit' });
     for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));
     code = await new Promise((done, fail) => {
       child.on('error', fail);

@@ -1,8 +1,10 @@
 import { copyFile, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
+import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isEntry } from './entry.mjs';
+import { ensureProjectRoots, IN_REPO_DIR, resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
+import { installSkill } from '../runtime/lib/skill-install.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 export const skillSource = join(root, '.agents', 'skills', 'roundtable-work');
@@ -10,15 +12,19 @@ export const harnessDirs = {
   claude: join('.claude', 'skills', 'roundtable-work'),
   codex: join('.agents', 'skills', 'roundtable-work'),
 };
-const usage = `Usage: node scripts/install.mjs --target <workspace> [--harness claude,codex] [--dry-run] [--update] [--json]
+const DEPRECATED = 'DEPRECATED: --workspace-skill writes into the repository';
+const usage = `Usage: node scripts/install.mjs --target <repo> [--in-repo] [--skill-root <dir>] [--dry-run] [--json]
 
-Installs the Roundtable Work skill into a workspace for the chosen harnesses and
-creates .roundtable/team.md and policy.md from templates when they are missing.
-  --routing     routing table JSON; writes .roundtable/harness-candidates.json (per-role candidates)
-  --harness   claude -> .claude/skills + .claude/agents/rt-*.md; codex -> .agents/skills (default: both)
-  --dry-run   print the plan without writing
-  --update    refresh skill files and rt-* subagents that differ from this version
-User-owned files in .roundtable/ are never overwritten.`;
+Installs the Roundtable Work skill into the user skill dirs (default: the home directory) and creates the
+external project roots for the repository. Writes nothing into the repository.
+  --in-repo          also writes ${IN_REPO_DIR}/project.json (the project id pin)
+  --skill-root <dir> install the user skill dirs under <dir> instead of the home directory
+  --dry-run          print the plan without writing
+  --workspace-skill  deprecated: also copies the skill, rt-*.md and ${IN_REPO_DIR}/{team,policy}.md into the repository
+  --harness          with --workspace-skill: claude -> .claude/skills + .claude/agents/rt-*.md; codex -> .agents/skills (default: both)
+  --update           with --workspace-skill: refresh skill files and rt-* subagents that differ from this version
+  --routing          with --workspace-skill: routing table JSON; writes ${IN_REPO_DIR}/harness-candidates.json
+User-owned files in ${IN_REPO_DIR}/ are never overwritten.`;
 
 export async function exists(path) {
   try { await stat(path); return true; } catch { return false; }
@@ -52,6 +58,7 @@ async function planFile(from, to, { update, owned }) {
   return { op: 'skip', to, reason: owned ? 'differs; rerun with --update to refresh' : 'user-owned; not overwritten' };
 }
 
+// Deprecated --workspace-skill plan: everything it writes is inside the repository.
 export async function plan({ target, harnesses, update, candidates }) {
   const actions = [];
   const version = await skillVersion(skillSource);
@@ -79,22 +86,10 @@ export async function plan({ target, harnesses, update, candidates }) {
   }
   const templates = join(skillSource, 'templates');
   for (const file of ['team.md', 'policy.md']) {
-    actions.push(await planFile(join(templates, file), join(target, '.roundtable', file), { update: false, owned: false }));
+    actions.push(await planFile(join(templates, file), join(target, IN_REPO_DIR, file), { update: false, owned: false }));
   }
-  for (const dir of ['tickets', 'state', 'memory']) {
-    const to = join(target, '.roundtable', dir);
-    actions.push(await exists(to) ? { op: 'unchanged', to } : { op: 'mkdir', to });
-  }
-  const recordPath = join(target, '.roundtable', 'install.json');
-  let previous = [];
-  try { previous = JSON.parse(await readFile(recordPath, 'utf8')).harnesses ?? []; } catch {}
-  const allHarnesses = [...new Set([...previous, ...harnesses])].filter((h) => harnessDirs[h]);
-  const head = spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout?.trim() ?? '';
-  const sourceCommit = /^[0-9a-f]{40,64}$/.test(head) ? head : null;
-  const record = { schemaVersion: 1, skillVersion: version, harnesses: allHarnesses, source: root, sourceCommit, installedAt: new Date().toISOString() };
   if (candidates) actions.push({ op: 'write', to: candidates.file, content: `${JSON.stringify(candidates.table, null, 2)}\n` });
-  actions.push({ op: 'write', to: recordPath, content: `${JSON.stringify(record, null, 2)}\n` });
-  return { version, actions };
+  return { actions };
 }
 
 export async function apply(actions) {
@@ -102,8 +97,6 @@ export async function apply(actions) {
     if (action.op === 'create' || action.op === 'update') {
       await mkdir(dirname(action.to), { recursive: true });
       await copyFile(action.from, action.to);
-    } else if (action.op === 'mkdir') {
-      await mkdir(action.to, { recursive: true });
     } else if (action.op === 'write') {
       await mkdir(dirname(action.to), { recursive: true });
       await writeFile(action.to, action.content);
@@ -120,6 +113,9 @@ async function main() {
       update: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
       routing: { type: 'string' },
+      'in-repo': { type: 'boolean', default: false },
+      'workspace-skill': { type: 'boolean', default: false },
+      'skill-root': { type: 'string' },
       help: { type: 'boolean', default: false },
     },
   });
@@ -133,7 +129,12 @@ async function main() {
   const harnesses = [...new Set(values.harness.split(',').map((h) => h.trim()).filter(Boolean))];
   const unknown = harnesses.filter((h) => !harnessDirs[h]);
   if (unknown.length || !harnesses.length) throw new Error(`unknown harness: ${unknown.join(', ') || '(none)'}; use claude and/or codex`);
+  if (values.routing && !values['workspace-skill']) throw new Error('--routing needs --workspace-skill');
 
+  const workspace = values['workspace-skill'];
+  const dryRun = values['dry-run'];
+  const skillRoot = resolve(values['skill-root'] ?? homedir());
+  const paths = await resolveProjectPaths({ workspace: target });
   let candidates;
   if (values.routing) {
     // Loaded lazily: the runtime is only needed for candidate generation, and the installer may run without it.
@@ -144,15 +145,22 @@ async function main() {
     const table = { version: 1, roles: applyDeny(buildCandidates({ config, routing, now: Date.now() }), config.deny) };
     candidates = { file: join(target, CANDIDATES_FILE), table: validateCandidates(table, { routing, deny: config.deny }) };
   }
-  const { version, actions } = await plan({ target, harnesses, update: values.update, candidates });
-  const dryRun = values['dry-run'];
-  if (!dryRun) await apply(actions);
+  const { actions } = workspace ? await plan({ target, harnesses, update: values.update, candidates }) : { actions: [] };
+  let rootFiles = [];
+  if (!dryRun) {
+    await installSkill({ skillRoot });
+    ({ written: rootFiles } = await ensureProjectRoots(paths, { inRepo: values['in-repo'] }));
+    await apply(actions);
+  }
+  const version = await skillVersion(skillSource);
   const summary = actions.reduce((acc, a) => ({ ...acc, [a.op]: (acc[a.op] ?? 0) + 1 }), {});
   if (values.json) {
-    console.log(JSON.stringify({ schemaVersion: 1, target, version, harnesses, dryRun, summary, actions: actions.map(({ content, from, ...a }) => a) }, null, 2));
+    console.log(JSON.stringify({ schemaVersion: 1, target, version, harnesses, dryRun, skillRoot, layout: paths.layout, projectRoots: rootFiles, deprecated: workspace ? DEPRECATED : undefined, summary, actions: actions.map(({ content, from, ...a }) => a) }, null, 2));
     return;
   }
-  console.log(`Roundtable Work ${version} → ${target}${dryRun ? ' (dry run, nothing written)' : ''}`);
+  if (workspace) console.log(DEPRECATED);
+  console.log(`Roundtable Work ${version} → ${skillRoot} (user skill dirs)${dryRun ? ' (dry run, nothing written)' : ''}`);
+  console.log(`  project ${paths.layout} ${paths.stateDir}${values['in-repo'] ? `; pin ${IN_REPO_DIR}/project.json` : ''}`);
   // Collapse per-file skill actions into one line per skill directory and operation.
   const lines = new Map();
   for (const a of actions) {
@@ -169,9 +177,9 @@ async function main() {
     const detail = [count > 1 ? `${count} files` : '', reason ?? ''].filter(Boolean).join('; ');
     console.log(`  ${op.padEnd(9)} ${path}${detail ? `  (${detail})` : ''}`);
   }
-  console.log(`Summary: ${Object.entries(summary).map(([k, v]) => `${k} ${v}`).join(', ')}`);
+  if (workspace) console.log(`Summary: ${Object.entries(summary).map(([k, v]) => `${k} ${v}`).join(', ')}`);
   if (!dryRun) {
-    console.log('Next: edit .roundtable/policy.md, then run `node scripts/doctor.mjs --target <workspace>`.');
+    console.log('Next: run `node scripts/doctor.mjs --target <workspace>`.');
     console.log('This installs instructions and config only; it does not start agents or verify background wake-up.');
   }
 }

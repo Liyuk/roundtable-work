@@ -8,6 +8,7 @@ import { askConsent, checkSkills, loadManifest, MANIFEST } from './skill-deps.mj
 import { CANDIDATES_FILE, HARNESS_CONFIG, HARNESSES, loadHarnessConfig, validateCandidates } from '../runtime/lib/harness.mjs';
 import { checkConfigFiles } from '../runtime/lib/init-config.mjs';
 import { loadRouting } from '../runtime/lib/routing.mjs';
+import { IN_REPO_DIR } from '../runtime/lib/project-paths.mjs';
 
 const { values } = parseArgs({ options: { json: { type: 'boolean', default: false }, target: { type: 'string' }, routing: { type: 'string' }, 'runtime-dir': { type: 'string' }, 'autonomy-host': { type: 'string' } } });
 
@@ -63,17 +64,17 @@ async function inspect(target, routing) {
     agents.push({ name: `rt-${role}`, installed: await exists(join(target, '.claude', 'agents', `rt-${role}.md`)) });
   }
   let installRecord = null;
-  try { installRecord = JSON.parse(await readFile(join(target, '.roundtable', 'install.json'), 'utf8')); } catch {}
+  try { installRecord = JSON.parse(await readFile(join(target, IN_REPO_DIR, 'install.json'), 'utf8')); } catch {}
   return {
     target,
     sourceVersion,
     skills,
     claudeAgents: agents,
     config: {
-      team: await exists(join(target, '.roundtable', 'team.md')),
-      policy: await exists(join(target, '.roundtable', 'policy.md')),
+      team: await exists(join(target, IN_REPO_DIR, 'team.md')),
+      policy: await exists(join(target, IN_REPO_DIR, 'policy.md')),
     },
-    installedVersion: installRecord?.skillVersion ?? null,
+    installedVersion: (await skillVersion(join(target, harnessDirs.claude))) ?? installRecord?.skillVersion ?? null,
     candidates: await candidatesOf(target, routing),
   };
 }
@@ -111,7 +112,7 @@ else {
     for (const s of inst.skills) console.log(`  ${s.harness} skill (${s.path}): ${s.installed ? `v${s.version}${s.current ? '' : ' — outdated, rerun install with --update'}` : 'not installed'}`);
     const agents = inst.claudeAgents.filter((a) => a.installed).map((a) => a.name);
     console.log(`  Claude Code subagents: ${agents.length ? agents.join(', ') : 'none'}`);
-    console.log(`  .roundtable/team.md: ${inst.config.team ? 'present' : 'missing'} · policy.md: ${inst.config.policy ? 'present' : 'missing'}`);
+    console.log(`  ${IN_REPO_DIR}/team.md: ${inst.config.team ? 'present' : 'missing'} · policy.md: ${inst.config.policy ? 'present' : 'missing'}`);
     if (inst.candidates) for (const [role, list] of Object.entries(inst.candidates)) console.log(`  candidates ${role}: ${list.join(' → ')}`);
   }
   const deps = report.skillDependencies;

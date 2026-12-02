@@ -2,13 +2,15 @@ import { readdir, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { openActionJournal } from './action-journal.mjs';
-import { fileLedgerStore, LEDGER_PATH, loopWorkspace } from './daemon-loop.mjs';
+import { daemonStatePaths, fileLedgerStore, loopWorkspace } from './daemon-loop.mjs';
+import { legacyStateDir } from './state-dir.mjs';
 import { loadGoals } from './goals.mjs';
 import { computeMetrics, loadMetricSources } from './metrics.mjs';
 import { openInterventions } from './interventions.mjs';
 import { selfMetrics } from './self-metrics.mjs';
 import { dependencies, selectIssues } from './intake.mjs';
 import { normalizeState } from './state.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 import { homedir, hostname, userInfo } from 'node:os';
 import { RULES } from '../../scripts/validate-site.mjs';
 
@@ -68,23 +70,27 @@ const budget = (used, limit) => ({
 
 // Actions the owner still has to act on: confirm or amend, approve, or retry a failed rollback.
 const OPEN_ACTION_STATES = ['executed_pending_confirmation', 'awaiting_approval', 'revert_failed'];
-// Read-only: opening the journal performs no side effect. The journal root is the workspace above `.roundtable`.
+// Read-only: opening the journal performs no side effect. The journal root is the workspace above `<IN_REPO_DIR>`.
 const openActions = (workRoot) => {
   const abs = resolve(workRoot);
-  const root = basename(abs) === '.roundtable' ? dirname(abs) : abs;
+  const root = basename(abs) === IN_REPO_DIR ? dirname(abs) : abs;
   return openActionJournal(root).list().filter((a) => OPEN_ACTION_STATES.includes(a.state)).map(({ id, kind, issue, state }) => ({ id, kind, issue, state }));
 };
+
+// The daemon state dir: `<anchor>/state` for an external anchor (no `<IN_REPO_DIR>` inside, as the daemon takes it); `<workspace>/<IN_REPO_DIR>/state` for a legacy root.
+const stateDirOf = (workRoot) => (basename(resolve(workRoot)) !== IN_REPO_DIR && !existsSync(join(workRoot, IN_REPO_DIR))
+  ? daemonStatePaths(workRoot).stateDir : legacyStateDir(loopWorkspace(workRoot) ?? resolve(workRoot)));
 
 const DAY = 86_400_000;
 // Self-supervision block (#419): ledger metrics plus #337's tokens per merged PR and first-pass rate over the same window.
 async function selfSupervision(workRoot, now) {
-  const workspace = loopWorkspace(workRoot) ?? resolve(workRoot);
+  const stateDir = stateDirOf(workRoot);
   const windowDays = await loadGoals().then((goals) => goals.metrics.windowDays, () => 7);
-  const ledgerFile = join(workspace, '.roundtable', 'state', 'interventions.jsonl');
-  const freezeFile = join(workspace, LEDGER_PATH);
+  const ledgerFile = join(stateDir, 'interventions.jsonl');
+  const freezeFile = join(stateDir, 'freeze-ledger.jsonl');
   const metrics = !existsSync(ledgerFile) ? { na: 'intervention ledger absent' }
     : !existsSync(freezeFile) ? { na: 'freeze ledger absent' }
-      : selfMetrics({ entries: openInterventions(workspace).entries().entries, freezes: fileLedgerStore(freezeFile).load(), now, windowDays });
+      : selfMetrics({ entries: openInterventions(resolve(workRoot), { stateDir }).entries().entries, freezes: fileLedgerStore(freezeFile).load(), now, windowDays });
   const total = await loadMetricSources(workRoot).then(
     (sources) => computeMetrics({ since: now - windowDays * DAY, until: now, owner: null, ...sources }).total,
     () => null,
