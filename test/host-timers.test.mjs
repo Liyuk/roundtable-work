@@ -86,3 +86,49 @@ test('host: the cycle-gap hold skips timer firing', () => withRoot((root) => {
   assert.equal(inboxLines(root).length, 0);
   assert.equal(openTimers(root).list().length, 1);
 }));
+
+// Host path (A3, A5): the rt-timers.mjs CLI with an explicit `now`, and the cadence line of an issue body.
+const CLI = join(repo, 'host', 'bin', 'rt-timers.mjs');
+const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
+const MIN = 60000;
+
+test('host CLI: a recurring card advanced over three cadences fires three times into the inbox', () => withRoot((root) => {
+  assert.equal(cli('recurring', root, '5', BASE, String(MIN)).status, 0);
+  assert.equal(cli(root, String(baseMs + 2 * MIN)).stdout, '3\n');
+  assert.deepEqual(inboxLines(root).map((e) => e.source_event_id), [0, 1, 2].map((i) => `timer:cadence:5:${baseMs + i * MIN}`));
+  assert.equal(openTimers(root).list()[0].kind, 'recurring');
+}));
+
+test('host CLI: a one-shot timer fires once and does not recur', () => withRoot((root) => {
+  openTimers(root).once({ id: 'o', at: BASE, event });
+  assert.equal(cli(root, String(baseMs + 3 * MIN)).stdout, '1\n');
+  assert.equal(cli(root, String(baseMs + 4 * MIN)).stdout, '0\n');
+  assert.deepEqual(openTimers(root).list(), []);
+}));
+
+test('host CLI: a recurring card keeps its timer when it is registered again', () => withRoot((root) => {
+  cli('recurring', root, '5', BASE, String(MIN));
+  cli('recurring', root, '5', '2030-01-01T00:00:00Z', String(MIN));
+  assert.equal(openTimers(root).list()[0].at, baseMs);
+}));
+
+// Scheduler (python): a `cadence: <N>m|h|d` line in an issue body registers a recurring timer; no line, no timer.
+const CADENCE_SNIPPET = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("rt_sched", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.Sched(False, True).cadence_timers(json.loads(sys.stdin.read()))
+`;
+test('host: a cadence line in an issue body registers one recurring timer for that issue', () => withRoot((root) => {
+  const issues = [{ number: 5, body: 'Check the queue.\ncadence: 2h\n' }, { number: 6, body: 'one-shot work' }];
+  const run = () => spawnSync('python3', ['-c', CADENCE_SNIPPET, join(repo, 'host', 'rt-sched.py')], {
+    env: { ...process.env, RT_HOME: root, PYTHONDONTWRITEBYTECODE: '1' }, input: JSON.stringify(issues), encoding: 'utf8',
+  });
+  assert.equal(run().status, 0);
+  const [timer] = openTimers(root).list();
+  assert.deepEqual([timer.id, timer.kind, timer.cadenceMs, timer.event.issue], ['cadence:5', 'recurring', 2 * 3600000, 5]);
+  assert.equal(run().status, 0);
+  assert.equal(openTimers(root).list().length, 1, 'a second cycle does not add or reset the timer');
+  assert.equal(openTimers(root).list()[0].at, timer.at);
+}));
