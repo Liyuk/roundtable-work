@@ -39,6 +39,8 @@ RERUN_WAIT_S = _env("RT_GATE0_RERUN_WAIT_S", 300.0)
 RERUN_POLL_S = _env("RT_GATE0_RERUN_POLL_S", 15.0)
 FAKE_SKEW_S = _env("RT_GATE0_FAKE_SKEW_S", 0.0)  # test-only
 FAKE_LOAD = _env("RT_GATE0_FAKE_LOAD", None)  # test-only
+DELETE_WARN = _env("RT_GATE0_DELETE_WARN", 400, int)
+DELETE_FAIL = _env("RT_GATE0_DELETE_FAIL", 1000, int)
 
 # ---------------------------------------------------------------- privacy ----
 IPV4_RE = re.compile(r"(?<![\w.])((?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})(?!\w|\.\w)")
@@ -337,6 +339,7 @@ def check_tests(wt, rep, base=None):
     test_cmd = _cmd_env("RT_GATE0_TEST_CMD", ["npm", "test"], rep)
     rerun_cmd = _cmd_env("RT_GATE0_RERUN_CMD", ["node", "--test"], rep)
     check_cmd = _cmd_env("RT_GATE0_CHECK_CMD", ["node", "scripts/check.mjs"], rep)
+    rep.tests = " ".join(test_cmd)
     r0, h0 = run_attempt([test_cmd], wt)
     rep.info(_host_line(h0, r0["after"], 0))
     if r0["rc"] == 0:
@@ -375,11 +378,16 @@ def check_tests(wt, rep, base=None):
             if last["rc"] == 0:
                 passed = True
                 break
+    F2 = parse_node_test_failures(last["output"], wt) if mode == "targeted" and not passed else []
+    red = {f["file"] for f in F2 if f["file"] and upstream_red(wt, f["file"], rerun_cmd)}
+    upstream_only = bool(F2) and all(f["file"] in red for f in F2)
     if passed:
         rep.ok("tests")
         rep.info("tests-rerun: mode=%s reason=%s attempts=%d" % (mode, reason, runs))
         if F:
             rep.info(("tests-flaky: " + "; ".join("%s (%s)" % (f["name"], f["file"] or "?") for f in F[:10]))[:400])
+    elif upstream_only:
+        rep.ok("tests", "upstream_main_red: %s also fail on origin/main; not charged to this branch" % ", ".join(sorted(red)))
     else:
         state = "paused" if last_h["paused"] else "loaded" if last_h["loaded"] else "stable"
         items = ["npm test exit %s" % ("timeout" if r0["rc"] is None else r0["rc"]),
@@ -388,11 +396,47 @@ def check_tests(wt, rep, base=None):
             items.append("rerun: %s also failed (reproducible)" % mode)
         if clash and mode is None and RERUNS and r0["rc"] is not None:
             items.append("rerun skipped: failing test file(s) modified by this PR")
-        items += ["\u2716 %s \u2014 %s" % (f["name"], f["file"] or "?") for f in parse_node_test_failures(last["output"], wt)[:10]]
+        items += ["\u2716 %s \u2014 %s" % (f["name"], f["file"] or "?") for f in parse_node_test_failures(last["output"], wt) if f["file"] not in red][:10]
         items += ["| " + t[:200] for t in last["output"].strip().splitlines()[-15:]]
         rep.fail("tests", items)
     if all(h["unstable"] for h in hosts):
         rep.info("tests-host-unstable: all attempts ran on an unstable host")
+
+
+def upstream_red(wt, path, rerun_cmd):
+    """True when test file `path` also fails on origin/main (clean detached worktree, cached per main SHA).
+    Only a definite outcome is red (non-zero rc) or green (rc 0); timeout, missing command (127) or any error is
+    unknown: False and not cached, so the branch failure stands."""
+    sha = git(wt, "rev-parse", "--verify", "-q", "origin/main").stdout.strip()
+    if not sha:
+        return False
+    cache_p = os.path.join(RT_HOME, "state", "gate0-upstream.json")
+    try:
+        with open(cache_p, encoding="utf-8") as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    key = "%s %s" % (sha, path)
+    if key in cache:
+        return cache[key]
+    tmp = tempfile.mkdtemp(prefix="rt-gate0-main-")
+    main_wt = os.path.join(tmp, "main")
+    rc = None
+    try:
+        if git(wt, "worktree", "add", "-q", "--detach", main_wt, sha).returncode == 0:
+            rc = run_test_cmd(rerun_cmd + [path], main_wt, TEST_TIMEOUT)["rc"]
+    except Exception:
+        rc = None
+    finally:
+        git(wt, "worktree", "remove", "--force", main_wt)
+        shutil.rmtree(tmp, ignore_errors=True)
+    if not isinstance(rc, int) or rc == 127:
+        return False
+    cache[key] = rc != 0
+    os.makedirs(os.path.dirname(cache_p), exist_ok=True)
+    with open(cache_p, "w", encoding="utf-8") as f:
+        json.dump(cache, f)
+    return cache[key]
 
 
 def pr_text(issue):
@@ -523,6 +567,20 @@ def check_test_weakening(wt, mb, rep, diff_added):
         rep.ok("test-weakening", "test files kept; test(/it( count %d -> %d" % (b, h))
 
 
+def check_diff_size(wt, mb, issue, rep, dlines):
+    dels = sum(1 for d in dlines if d[2] == "-")
+    ins = len(dlines) - dels
+    net = dels - ins
+    rep.info("pr_claims: files=%d +%d/-%d tests=%s -> %s" % (len(pr_changed_files(wt, mb)), ins, dels, rep.tests, "fail" if "tests" in rep.failed else "pass"))
+    msg = "net deletions=%d (warn>%d, fail>%d)" % (net, DELETE_WARN, DELETE_FAIL)
+    if net > DELETE_FAIL and "rt-allow-large-delete" not in (pr_text(issue) or ""):
+        rep.fail("diff_size", [msg], "net deletions over fail limit; add rt-allow-large-delete to the PR text to opt in")
+    elif net > DELETE_WARN:
+        rep.info("WARN diff_size: " + msg)
+    else:
+        rep.ok("diff_size", msg)
+
+
 # ------------------------------------------------------------------- main ----
 def main(argv):
     if len(argv) >= 2 and argv[1] == "--scan-text":
@@ -558,6 +616,7 @@ def main(argv):
     check_frozen(wt, mb, rep, toks)
     check_direction(wt, issue, rep, dlines, toks)
     check_test_weakening(wt, mb, rep, added)
+    check_diff_size(wt, mb, issue, rep, dlines)
     print("\n".join(rep.lines))
     if rep.failed:
         print("FAILED_CHECKS: " + ",".join(rep.failed))
