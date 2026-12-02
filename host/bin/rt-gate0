@@ -12,15 +12,33 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RT_HOME = os.environ.get("RT_HOME") or os.path.dirname(HERE)
 GH = os.environ.get("RT_GH_REAL", "/usr/bin/gh")
 REPO = os.environ.get("RT_REPO", "Liyuk/roundtable-work")
 TEST_TIMEOUT = int(os.environ.get("RT_GATE0_TEST_TIMEOUT", "900"))  # 15 min
+
+
+def _env(name, default, cast=float):
+    v = os.environ.get(name)
+    return default if v in (None, "") else cast(v)
+
+
+RERUNS = min(2, max(0, _env("RT_GATE0_RERUNS", 1, int)))
+RERUN_MAX_FAILS = _env("RT_GATE0_RERUN_MAX_FAILS", 5, int)
+LOAD_MAX = _env("RT_GATE0_LOAD_MAX", 8.0)
+PAUSE_SKEW_S = _env("RT_GATE0_PAUSE_SKEW_S", 60.0)
+RERUN_WAIT_S = _env("RT_GATE0_RERUN_WAIT_S", 300.0)
+RERUN_POLL_S = _env("RT_GATE0_RERUN_POLL_S", 15.0)
+FAKE_SKEW_S = _env("RT_GATE0_FAKE_SKEW_S", 0.0)  # test-only
+FAKE_LOAD = _env("RT_GATE0_FAKE_LOAD", None)  # test-only
 
 # ---------------------------------------------------------------- privacy ----
 IPV4_RE = re.compile(r"(?<![\w.])((?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})(?!\w|\.\w)")
@@ -182,21 +200,199 @@ class Report:
         self.lines.append("[info] " + msg)
 
 
-def check_tests(wt, rep):
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+FAIL_RE = re.compile(r"^\s*\u2716 (.+?)(?: \((\d+(?:\.\d+)?)ms\))?\s*$")
+AT_RE = re.compile(r"test at (\S+?):\d+:\d+")
+TEST_FILE_RE = re.compile(r"\.test\.(mjs|js|cjs)$")
+
+
+def host_snapshot():
     try:
-        r = subprocess.run(["npm", "test"], cwd=wt, capture_output=True, text=True, errors="replace",
-                           timeout=TEST_TIMEOUT, stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        rep.fail("tests", ["npm test timed out after %ds" % TEST_TIMEOUT])
-        return
-    except FileNotFoundError:
-        rep.fail("tests", ["npm not found"])
-        return
-    if r.returncode == 0:
+        load1 = os.getloadavg()[0]
+    except OSError:
+        load1 = None
+    if FAKE_LOAD is not None:
+        load1 = FAKE_LOAD
+    return {"wall": time.time(), "mono": time.monotonic(), "load1": load1, "ncpu": os.cpu_count()}
+
+
+def host_instability(before, after, load_max, skew_max):
+    skew = (after["wall"] - before["wall"]) - (after["mono"] - before["mono"]) + FAKE_SKEW_S
+    load1 = after["load1"]
+    paused = skew > skew_max
+    loaded = load1 is not None and load1 > load_max
+    return {"skew_s": skew, "load1": load1, "paused": paused, "loaded": loaded, "unstable": paused or loaded}
+
+
+def run_test_cmd(argv, wt, timeout):
+    tmp = tempfile.mkdtemp(prefix="rt-gate0-")
+    try:
+        before = host_snapshot()
+        try:
+            r = subprocess.run(argv, cwd=wt, capture_output=True, text=True, errors="replace", timeout=timeout,
+                               stdin=subprocess.DEVNULL, env={**os.environ, "TMPDIR": tmp})
+            rc, out = r.returncode, r.stdout + r.stderr
+        except subprocess.TimeoutExpired as e:
+            rc = None
+            out = "".join(x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "") for x in (e.stdout, e.stderr))
+        except FileNotFoundError:
+            rc, out = 127, "%s not found" % argv[0]
+        return {"rc": rc, "output": out, "before": before, "after": host_snapshot()}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def run_attempt(cmds, wt):
+    """Run cmds in order until one fails; returns (last run, host instability over the whole attempt)."""
+    runs = []
+    for argv in cmds:
+        runs.append(run_test_cmd(argv, wt, TEST_TIMEOUT))
+        if runs[-1]["rc"] != 0:
+            break
+    return runs[-1], host_instability(runs[0]["before"], runs[-1]["after"], LOAD_MAX, PAUSE_SKEW_S)
+
+
+def _norm_path(p, wt):
+    if p.startswith("file://"):
+        p = p[len("file://"):]
+    root = os.path.realpath(wt)
+    full = os.path.realpath(os.path.join(wt, p))
+    if not full.startswith(root + os.sep) or not os.path.isfile(full) or not TEST_FILE_RE.search(full):
+        return None
+    return os.path.relpath(full, root)
+
+
+def parse_node_test_failures(output, wt):
+    # Node's summary prints `test at` before each `✖`; the inline output prints it after. Accept both.
+    found, cur, pending = [], None, None  # cur: failure still waiting for a following `test at`
+    for line in ANSI_RE.sub("", output).splitlines():
+        m = FAIL_RE.match(line)
+        if m:
+            if m.group(1).strip() == "failing tests:":  # node's summary header, not a test
+                cur = pending = None
+                continue
+            cur = {"name": m.group(1), "file": pending, "ms": float(m.group(2)) if m.group(2) else None}
+            pending = None
+            found.append(cur)
+            if cur["file"]:
+                cur = None
+        elif re.match(r"\s*\u2714", line):
+            cur = pending = None
+        else:
+            a = AT_RE.search(line)
+            if a:
+                f = _norm_path(a.group(1), wt)
+                if cur is not None:
+                    cur["file"], cur = f, None
+                else:
+                    pending = f
+    uniq = {}
+    for f in found:
+        uniq.setdefault((f["name"], f["file"]), f)
+    # Inline failures carry no `test at` line; drop them when the summary gives the same name a file.
+    named = {n for n, fl in uniq if fl}
+    F = [f for (n, fl), f in uniq.items() if fl or n not in named]
+    # Suite-level entries: a name that is a prefix-parent of another failure in the same file.
+    return [f for f in F if not any(g["file"] == f["file"] and g["name"].startswith(f["name"] + " ") for g in F)]
+
+
+def wait_for_quiet_host(load_max, wait_s, poll_s):
+    deadline = time.monotonic() + wait_s
+    while True:
+        load1 = host_snapshot()["load1"]
+        if load1 is None or load1 <= load_max or time.monotonic() >= deadline:
+            return load1
+        time.sleep(poll_s)
+
+
+def pr_changed_files(wt, base):
+    if base is None:
+        return set()
+    r = git(wt, "diff", "--name-only", "%s...HEAD" % base)
+    return set(r.stdout.splitlines()) if r.returncode == 0 else set()
+
+
+def _cmd_env(name, default, rep):
+    v = os.environ.get(name)
+    if not v:
+        return default
+    try:
+        argv = json.loads(v)
+        if isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv):
+            return argv
+    except ValueError:
+        pass
+    rep.info("tests-config: invalid %s, using default" % name)
+    return default
+
+
+def _host_line(h, snap, attempt):
+    load = "n/a" if h["load1"] is None else "%.2f" % h["load1"]
+    return "tests-host: skew=%.1fs load1=%s ncpu=%s attempt=%d" % (h["skew_s"], load, snap["ncpu"] or "n/a", attempt)
+
+
+def check_tests(wt, rep, base=None):
+    # Wall time is bounded by (1+RERUNS) x TEST_TIMEOUT + RERUNS x RERUN_WAIT_S (test runs only; a targeted
+    # attempt also runs check.mjs under the same timeout). Each rerun first waits up to RERUN_WAIT_S for load to drop.
+    test_cmd = _cmd_env("RT_GATE0_TEST_CMD", ["npm", "test"], rep)
+    rerun_cmd = _cmd_env("RT_GATE0_RERUN_CMD", ["node", "--test"], rep)
+    check_cmd = _cmd_env("RT_GATE0_CHECK_CMD", ["node", "scripts/check.mjs"], rep)
+    r0, h0 = run_attempt([test_cmd], wt)
+    rep.info(_host_line(h0, r0["after"], 0))
+    if r0["rc"] == 0:
         rep.ok("tests", "npm test exit 0")
+        return
+    F = parse_node_test_failures(r0["output"], wt)
+    files = {f["file"] for f in F if f["file"]}
+    clash = bool(files & pr_changed_files(wt, base))
+    if RERUNS == 0:
+        mode = None
+    elif r0["rc"] is None:
+        mode = "full" if h0["unstable"] else None
+    elif F and all(f["file"] for f in F) and len(F) <= RERUN_MAX_FAILS and not clash:
+        mode = "targeted"
+    elif h0["unstable"] and (not F or any(not f["file"] for f in F) or len(F) > RERUN_MAX_FAILS) and not clash:
+        mode = "full"
     else:
-        tail = (r.stdout + r.stderr).strip().splitlines()[-15:]
-        rep.fail("tests", ["npm test exit %d" % r.returncode] + ["| " + t[:200] for t in tail])
+        mode = None
+    last, last_h, runs, reason, passed = r0, h0, 0, None, False
+    hosts = [h0]
+    if mode:
+        reason = "timeout" if r0["rc"] is None else "paused" if h0["paused"] else "loaded" if h0["loaded"] else "flaky"
+        q = wait_for_quiet_host(LOAD_MAX, RERUN_WAIT_S, RERUN_POLL_S)
+        if q is not None and q > LOAD_MAX:
+            rep.info("tests-host: quiet-host wait timed out, rerunning anyway")
+        if mode == "targeted":
+            check = [check_cmd] if os.path.exists(os.path.join(wt, "scripts", "check.mjs")) else []
+            cmds = [rerun_cmd + sorted(files)] + check
+        else:
+            cmds = [test_cmd]
+        for i in range(1, RERUNS + 1):
+            last, last_h = run_attempt(cmds, wt)
+            rep.info(_host_line(last_h, last["after"], i))
+            hosts.append(last_h)
+            runs = i
+            if last["rc"] == 0:
+                passed = True
+                break
+    if passed:
+        rep.ok("tests")
+        rep.info("tests-rerun: mode=%s reason=%s attempts=%d" % (mode, reason, runs))
+        if F:
+            rep.info(("tests-flaky: " + "; ".join("%s (%s)" % (f["name"], f["file"] or "?") for f in F[:10]))[:400])
+    else:
+        state = "paused" if last_h["paused"] else "loaded" if last_h["loaded"] else "stable"
+        items = ["npm test exit %s" % ("timeout" if r0["rc"] is None else r0["rc"]),
+                 "host: skew=%.1fs load1=%s (%s)" % (last_h["skew_s"], "n/a" if last_h["load1"] is None else "%.2f" % last_h["load1"], state)]
+        if runs:
+            items.append("rerun: %s also failed (reproducible)" % mode)
+        if clash and mode is None and RERUNS and r0["rc"] is not None:
+            items.append("rerun skipped: failing test file(s) modified by this PR")
+        items += ["\u2716 %s \u2014 %s" % (f["name"], f["file"] or "?") for f in parse_node_test_failures(last["output"], wt)[:10]]
+        items += ["| " + t[:200] for t in last["output"].strip().splitlines()[-15:]]
+        rep.fail("tests", items)
+    if all(h["unstable"] for h in hosts):
+        rep.info("tests-host-unstable: all attempts ran on an unstable host")
 
 
 def pr_text(issue):
@@ -357,7 +553,7 @@ def main(argv):
     dlines = list(parse_diff(diff))
     added = [d for d in dlines if d[2] == "+"]
     toks = load_frozen()
-    check_tests(wt, rep)
+    check_tests(wt, rep, base)
     check_privacy(wt, mb, issue, rep, added)
     check_frozen(wt, mb, rep, toks)
     check_direction(wt, issue, rep, dlines, toks)
