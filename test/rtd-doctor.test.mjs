@@ -21,7 +21,6 @@ const PASSING = {
   heartbeat: async () => JSON.stringify({ writtenAt: HEARTBEAT_NOW - 1000 }),
   config: async () => ({ values: {}, sources: {}, rejected: [] }),
   versionPin: async () => ({ ok: true, message: 'no requiredVersionRange set' }),
-  configFiles: async () => [],
 };
 
 // Each failing probe maps to the one check it must fail and the code it must yield.
@@ -114,14 +113,6 @@ test('a harnesses probe that throws fails the harness check', async () => {
   const body = jsonOf(await doctor(['--json'], { harnesses: async () => { throw new Error('bad config'); } }));
   const check = body.checks.find((c) => c.name === 'harnesses');
   assert.deepEqual([check.ok, check.code], [false, 'DOCTOR_HARNESS_MISSING']);
-});
-
-test('a failing config file fails its own check with DOCTOR_CONFIG_INVALID and names the file', async () => {
-  const configFiles = async () => [{ file: 'runtime/harness.config.json', ok: false, message: 'harness config: unknown mode' }];
-  const r = await doctor([], { configFiles });
-  assert.equal(r.status, 1);
-  assert.match(r.stdout, /^FAIL config:runtime\/harness\.config\.json \[DOCTOR_CONFIG_INVALID\] fix: .+$/m);
-  assert.match(r.stdout, /^harness config: unknown mode$/m);
 });
 
 test('disk check honours --min-free-mb', async () => {

@@ -25,30 +25,6 @@ node scripts/doctor.mjs --target /path/to/workspace
 
 The install script can be run repeatedly. `.roundtable/team.md` and `policy.md` belong to the user and are never overwritten under any circumstances; locally modified skill files are replaced only when `--update` is added. To uninstall: delete the skill directories above, `.claude/agents/rt-*.md`, and `.roundtable/`.
 
-### Initialize the config files (`rtd init`)
-
-`rtd init` (run as `node bin/rtd init`, or `rtd init` once the package is linked) writes the existing config files for seven areas: harness mode and model per role (`runtime/harness.config.json`), intake sources (`runtime/intake-sources.config.json`), IM routes (`.roundtable/im-routes.json`), the e2e command and timeout (`runtime/e2e.config.json`), tighten-only autonomy (a host override file you name), and a skills report. The skills report is read-only and installs nothing. Init starts no daemon, runs no harness, and writes no secret values: an IM channel stores only the name of the environment variable that holds its URL or token.
-
-- Interactive: run `node bin/rtd init` in a terminal. It prompts for each area that no flag set; Enter keeps the current value.
-- Flag-driven: `node bin/rtd init --yes --workspace /path/to/workspace` plus the flags below. With `--yes`, or when stdin or stdout is not a terminal, it never prompts.
-
-| Flag | Area |
-| --- | --- |
-| `--role <role>=native` or `--role <role>=dispatch:<harness>:<model>` | Harness mode per role (repeatable; default `native`) |
-| `--intake <name>=<module>` | Intake source (repeatable) |
-| `--im-channel <name>=webhook:<URL_ENV>`, `slack:<URL_ENV>` or `telegram:<TOKEN_ENV>:<CHAT_ENV>` | IM channel; the value is an environment variable name, never the value itself |
-| `--im-route <subtype>=<channel>[,<channel>]` | IM route (repeatable) |
-| `--e2e-command <cmd>`, `--e2e-timeout-ms <n>` | E2e stage |
-| `--autonomy <key>=<value>` with `--autonomy-host <file>` | Autonomy, tighten only; the host override is written only to the file you name |
-
-Notes:
-
-- Autonomy never widens. A value looser than the shipped default (an entry not in the default list, a longer TTL, or an approver other than `owner`) is ignored: it is not written and is reported on stderr. A list is written as its intersection with the defaults.
-- Unset areas are left as they are. Re-running with the same input exits 0 and leaves every matching file byte-identical.
-- Role models are plain settings. Execution-tier model IDs are accepted in the settings table; the escalation path (`createModelRouter`) refuses any model ID containing the execution family name, so keep escalation on a model from another family.
-- Verify with `npm run doctor` (checks the shipped tables) and `rtd doctor --workspace /path/to/workspace --autonomy-host <file>` (checks the workspace files too). A broken file is printed as `INVALID` with the reason, and the command exits 1.
-
-
 ## 2. Configuration (hand it to the agent)
 
 Open the harness in the workspace and have the agent run "Use roundtable-work to configure the team". Following the skill's [setup flow](.agents/skills/roundtable-work/references/setup.md), it will:

@@ -28,11 +28,6 @@ Docker restart policy) for 7x24 operation. A multiplexer may still be useful for
 Optional: `--unit-dir <dir>` overrides the default install directory, and `--dry-run` prints what would be
 written without writing anything.
 
-Before `rtd install`, write the config files with `rtd init`: run it in a terminal to answer prompts, or pass
-`--yes` with flags for a scripted run (both modes are described in [SETUP.md](../SETUP.md), section 1). It
-writes only the existing config files, never secret values, and re-running with the same input changes
-nothing. Then check the result with `npm run doctor` and `rtd doctor --workspace <dir>`.
-
 ## Cloud server (recommended, Linux)
 
 1. Install and sign in to the GitHub CLI and the harness CLIs for the user that will run rtd.

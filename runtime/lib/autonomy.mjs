@@ -25,11 +25,7 @@ async function readHost(path) {
 // Entries the host adds beyond the defaults are ignored and listed.
 export async function loadAutonomy({ defaultsPath = DEFAULTS_PATH, hostPath = HOST_PATH } = {}) {
   const defaults = JSON.parse(await readFile(defaultsPath, 'utf8'));
-  return mergeAutonomy(defaults, await readHost(hostPath));
-}
-
-/** The tighten-only merge itself, shared with `roundtable init` so written overrides follow the same rules. */
-export function mergeAutonomy(defaults, host) {
+  const host = await readHost(hostPath);
   const autonomy = { ...defaults };
   const ignored = [];
   for (const [key, value] of Object.entries(host)) {
