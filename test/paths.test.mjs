@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { configRoot, deriveProjectId, ensureProjectRoots, resolveProjectPaths, stateBase } from '../runtime/lib/project-paths.mjs';
@@ -11,7 +11,7 @@ import { configRoot, deriveProjectId, ensureProjectRoots, resolveProjectPaths, s
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 const setup = async (t) => {
-  const base = await mkdtemp(join(tmpdir(), 'rt-paths-'));
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'rt-paths-')));
   t.after(() => rm(base, { recursive: true, force: true }));
   const home = join(base, 'home');
   const env = {

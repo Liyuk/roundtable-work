@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../bin/rtd';
@@ -179,7 +179,7 @@ test('--repo is passed to the repo-access probe; absent means undefined', async 
 
 // A git repo with a legacy in-repo state dir, so the resolver picks the legacy paths.
 function gitFixture(t) {
-  const repo = mkdtempSync(join(tmpdir(), 'doctor-repo-'));
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'doctor-repo-')));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   execFileSync('git', ['init', '-q'], { cwd: repo });
   mkdirSync(join(repo, '.roundtable', 'state'), { recursive: true });
