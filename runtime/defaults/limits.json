@@ -9,5 +9,6 @@
   "maxIssueOutputTokens": 250000,
   "warnRatio": 0.8,
   "allowAutoFollowups": false,
-  "requiredVersionRange": null
+  "requiredVersionRange": null,
+  "holdoutCommand": null
 }

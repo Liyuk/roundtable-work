@@ -7,6 +7,7 @@
 //   pin    string or null: a layer may set it only when the lower layer has null
 //   cap    number, 0 means unlimited: 0 only when the lower layer is 0; otherwise the lower positive value wins
 //   ratio  number in (0, 1]: a layer may only lower it
+//   overlay string or null: only the external overlay layer may set it (an in-repo or global file cannot)
 // Looser or unknown upper-layer entries are dropped and listed in `rejected` (reason only, never the value).
 // A default key with no rule fails the load. Layer files are untrusted: wrong types fail the load.
 import { readFile } from 'node:fs/promises';
@@ -19,7 +20,7 @@ const RULES = {
   limits: {
     maxConcurrentWorkers: 'min', maxDecideCallsPerIssue: 'min', maxFixRoundsPerIssue: 'min', maxAttemptsPerAssignment: 'min',
     maxWakeupsPerIssue: 'min', maxReviewRoundsPerIssue: 'min', maxSessionMinutes: 'min', maxIssueOutputTokens: 'cap', warnRatio: 'ratio',
-    allowAutoFollowups: 'and', requiredVersionRange: 'pin',
+    allowAutoFollowups: 'and', requiredVersionRange: 'pin', holdoutCommand: 'overlay',
   },
 };
 
@@ -42,6 +43,11 @@ function applyRule(rule, lower, value, layer, key) {
   if (rule === 'ratio') {
     if (typeof value !== 'number') throw typeError(layer, key);
     return value <= 0 || value > 1 || value > lower ? { reason: 'outside (0, 1] or looser than lower layer' } : { next: value };
+  }
+  if (rule === 'overlay') {
+    if (layer !== 'overlay') return { reason: 'only the external overlay may set it' };
+    if (value !== null && typeof value !== 'string') throw typeError(layer, key);
+    return { next: value };
   }
   if (rule === 'and') {
     if (typeof value !== 'boolean') throw typeError(layer, key);
