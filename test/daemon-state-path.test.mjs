@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +17,7 @@ import { resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
 const RTD = fileURLToPath(new URL('../runtime/rtd.mjs', import.meta.url));
 
 async function sandbox(t) {
-  const base = await mkdtemp(join(tmpdir(), 'rt-state-path-'));
+  const base = await mkdtemp(join(realpathSync(tmpdir()), 'rt-state-path-'));
   t.after(() => rm(base, { recursive: true, force: true }));
   const repo = join(base, 'repo');
   await mkdir(repo, { recursive: true });

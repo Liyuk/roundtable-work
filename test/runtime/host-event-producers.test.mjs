@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -103,4 +103,12 @@ test('the default host starts no webhook listener and opens no socket when the c
     const src = readFileSync(new URL('../../runtime/rtd.mjs', import.meta.url), 'utf8');
     assert.match(src, /startConfiguredListener\(\{ root: workspace/, 'rtd.mjs starts the listener only from its loop branch');
   });
+});
+
+test('the host scripts and daemon loop do not start a server or the webhook listener', () => {
+  const hostBin = readdirSync(new URL('../../host/bin/', import.meta.url)).map((f) => `../../host/bin/${f}`);
+  for (const file of ['../../runtime/lib/daemon-loop.mjs', '../../host/rt-sched.py', '../../host/rt-work.sh', ...hostBin]) {
+    const src = readFileSync(new URL(file, import.meta.url), 'utf8');
+    assert.doesNotMatch(src, /\bstart\(|createServer|webhook-listener/, `${file} must not start the webhook listener`);
+  }
 });
