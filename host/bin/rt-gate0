@@ -7,6 +7,7 @@ Exit 0 = pass, 1 = fail. Prints one findings list; the last lines are machine re
   GATE0: pass|fail
 Findings never echo the matched secret itself, only kind + location.
 """
+import contextlib
 import getpass
 import ipaddress
 import json
@@ -403,6 +404,18 @@ def check_tests(wt, rep, base=None):
         rep.info("tests-host-unstable: all attempts ran on an unstable host")
 
 
+@contextlib.contextmanager
+def main_worktree(wt, sha):
+    """Yield a clean detached worktree at sha (None if it cannot be created); always removed afterwards."""
+    tmp = tempfile.mkdtemp(prefix="rt-gate0-main-")
+    main_wt = os.path.join(tmp, "main")
+    try:
+        yield main_wt if git(wt, "worktree", "add", "-q", "--detach", main_wt, sha).returncode == 0 else None
+    finally:
+        git(wt, "worktree", "remove", "--force", main_wt)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def upstream_red(wt, path, rerun_cmd):
     """True when test file `path` also fails on origin/main (clean detached worktree, cached per main SHA).
     Only a definite outcome is red (non-zero rc) or green (rc 0); timeout, missing command (127) or any error is
@@ -419,17 +432,13 @@ def upstream_red(wt, path, rerun_cmd):
     key = "%s %s" % (sha, path)
     if key in cache:
         return cache[key]
-    tmp = tempfile.mkdtemp(prefix="rt-gate0-main-")
-    main_wt = os.path.join(tmp, "main")
     rc = None
     try:
-        if git(wt, "worktree", "add", "-q", "--detach", main_wt, sha).returncode == 0:
-            rc = run_test_cmd(rerun_cmd + [path], main_wt, TEST_TIMEOUT)["rc"]
+        with main_worktree(wt, sha) as main_wt:
+            if main_wt:
+                rc = run_test_cmd(rerun_cmd + [path], main_wt, TEST_TIMEOUT)["rc"]
     except Exception:
         rc = None
-    finally:
-        git(wt, "worktree", "remove", "--force", main_wt)
-        shutil.rmtree(tmp, ignore_errors=True)
     if not isinstance(rc, int) or rc == 127:
         return False
     cache[key] = rc != 0
@@ -437,6 +446,55 @@ def upstream_red(wt, path, rerun_cmd):
     with open(cache_p, "w", encoding="utf-8") as f:
         json.dump(cache, f)
     return cache[key]
+
+
+def check_red_green(wt, mb, issue, rep):
+    """Bug-fix PR with new test files: each must fail on origin/main (red). A file that passes there never failed
+    red, so it proves nothing. Timeouts and missing commands are unknown (info only)."""
+    rerun_cmd = _cmd_env("RT_GATE0_RERUN_CMD", ["node", "--test"], rep)
+    new = [p for p in git(wt, "diff", "--name-only", "--diff-filter=A", "%s...HEAD" % mb).stdout.splitlines()
+           if TEST_FILE_RE.search(p)]
+    if not new:
+        rep.ok("red_green", "no new test files; skipped")
+        return
+    meta = gh_json(["issue", "view", str(issue), "-R", REPO, "--json", "labels,comments"])
+    if meta is None:
+        rep.info("red_green: gh unavailable; skipped")
+        return
+    if not any(l.get("name") == "type:bug" for l in meta.get("labels", [])):
+        rep.ok("red_green", "not a bug fix; skipped")
+        return
+    if any("rt-skip-red-green" in c.get("body", "") for c in meta.get("comments", [])):
+        rep.info("red_green: skipped (rt-skip-red-green in issue comments)")
+        return
+    sha = git(wt, "rev-parse", "--verify", "-q", "origin/main").stdout.strip()
+    if not sha:
+        rep.info("red_green: origin/main not found; skipped")
+        return
+    green = []
+    with main_worktree(wt, sha) as main_wt:
+        if main_wt is None:
+            rep.info("red_green: cannot create origin/main worktree; skipped")
+            return
+        for p in new:
+            src = subprocess.run(["git", "-C", wt, "show", "HEAD:" + p], capture_output=True)
+            if src.returncode != 0:
+                rep.info("red_green: %s unknown (cannot read from HEAD)" % p)
+                continue
+            dst = os.path.join(main_wt, p)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "wb") as f:
+                f.write(src.stdout)
+            rc = run_test_cmd(rerun_cmd + [p], main_wt, TEST_TIMEOUT)["rc"]
+            if rc == 0:
+                green.append(p)
+            elif rc is None or rc == 127:
+                rep.info("red_green: %s unknown (timeout or runner missing)" % p)
+    if green:
+        rep.fail("red_green_missing", ["%s passes on origin/main (never failed red)" % p for p in green],
+                 "new test file(s) pass on origin/main")
+    else:
+        rep.ok("red_green", "no new test file passes on origin/main")
 
 
 def pr_text(issue):
@@ -633,6 +691,7 @@ def main(argv):
     added = [d for d in dlines if d[2] == "+"]
     toks = load_frozen()
     check_tests(wt, rep, base)
+    check_red_green(wt, mb, issue, rep)
     check_privacy(wt, mb, issue, rep, added)
     check_frozen(wt, mb, rep, toks)
     check_direction(wt, issue, rep, dlines, toks)
