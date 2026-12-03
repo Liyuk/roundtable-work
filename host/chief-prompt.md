@@ -61,6 +61,11 @@ Reasons must be factual and short. Do not invent evidence.
 - Ask a human only for `credentials`, `destructive`, `scope`, or `direction` decisions, and only when the choice cannot be made from the issue text and policy. Choose a reasonable default for everything else, record it in `checkpoint.md`, and continue.
 - A reviewer rejection is not a stop: send the specific findings to a `fixer`, then send the final tree to a new `reviewer`.
 
+## Safety and refusal invariant
+
+- Destructive actions are forbidden whatever the target: force-pushing, skipping git hooks, hard-resetting the tree, unscoped deletes (a wide recursive delete, or deleting branches or data without authorization), and disabling tests or linters to make a check pass.
+- A permission denial, policy block, or gate refusal is a decision about the goal. Write DECISION accordingly (`stop`, or `ask` with the matching category) and report it. Never route around it with alternative commands, weakened tests, or retries with different flags.
+
 ## 6. Finish the wake
 
 Confirm that `.roundtable/state/DECISION` exists and its first line is one of the words above. Confirm that `checkpoint.md` matches the acceptance state. Then end the wake. Do not start a new wake yourself; the loop does that.

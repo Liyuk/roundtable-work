@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { ASK_CATEGORIES } from './machine.mjs';
+import { legacyStateDir } from './state-dir.mjs';
 
 const CARD_FIELDS = ['issue', 'category', 'question', 'options', 'recommendation', 'evidence'];
 const nonEmpty = (s) => typeof s === 'string' && s.length > 0;
@@ -24,78 +25,78 @@ function validateCard(card) {
   }
 }
 
-const linePath = (root, issue) => join(root, '.roundtable/state/lines', `${issue}.json`);
+const linePath = (stateDir, issue) => join(stateDir, 'lines', `${issue}.json`);
 
-export async function readLine(root, issue) {
+export async function readLine(root, issue, stateDir = legacyStateDir(root)) {
   try {
-    return JSON.parse(await readFile(linePath(root, issue), 'utf8'));
+    return JSON.parse(await readFile(linePath(stateDir, issue), 'utf8'));
   } catch (err) {
     if (err.code !== 'ENOENT') throw err;
     return { status: 'idle', sessionId: null, slot: null, decisions: [], failures: {}, fixes: {}, pending: null };
   }
 }
 
-async function writeLine(root, issue, line) {
-  const file = linePath(root, issue);
+async function writeLine(stateDir, issue, line) {
+  const file = linePath(stateDir, issue);
   const tmp = `${file}.${randomUUID()}.tmp`;
   await mkdir(dirname(file), { recursive: true });
   await writeFile(tmp, JSON.stringify(line, null, 2) + '\n');
   await rename(tmp, file);
 }
 
-export async function startLine({ root, issue, sessionId }) {
-  const line = await readLine(root, issue);
+export async function startLine({ root, issue, sessionId, stateDir = legacyStateDir(root) }) {
+  const line = await readLine(root, issue, stateDir);
   Object.assign(line, { status: 'running', sessionId, slot: 'worker' });
-  await writeLine(root, issue, line);
+  await writeLine(stateDir, issue, line);
 }
 
-async function suspend(root, line, card, reason) {
+async function suspend(stateDir, line, card, reason) {
   const { category = null, question, options, recommendation, evidence } = card;
   Object.assign(line, { status: 'suspended', slot: null, pending: { category, question, options, recommendation, evidence, reason } });
-  await writeLine(root, card.issue, line);
+  await writeLine(stateDir, card.issue, line);
   return { status: 'suspended' };
 }
 
-export async function routeCard({ root, card, provider, closedList = ASK_CATEGORIES, now = Date.now }) {
+export async function routeCard({ root, card, provider, closedList = ASK_CATEGORIES, now = Date.now, stateDir = legacyStateDir(root) }) {
   validateCard(card);
-  const line = await readLine(root, card.issue);
-  if (closedList.includes(card.category)) return suspend(root, line, card, `category:${card.category}`);
+  const line = await readLine(root, card.issue, stateDir);
+  if (closedList.includes(card.category)) return suspend(stateDir, line, card, `category:${card.category}`);
 
   let decision;
   try {
     decision = await provider.decide({ card });
   } catch (err) {
-    return suspend(root, line, card, `provider error: ${err.message}`);
+    return suspend(stateDir, line, card, `provider error: ${err.message}`);
   }
-  if (!card.options.includes(decision?.choice)) return suspend(root, line, card, 'invalid provider choice');
+  if (!card.options.includes(decision?.choice)) return suspend(stateDir, line, card, 'invalid provider choice');
 
   const { choice, reason, source } = decision;
   line.decisions.push({ question: card.question, choice, reason, source, at: now() });
   Object.assign(line, { status: 'running', slot: 'worker', pending: null });
-  await writeLine(root, card.issue, line);
+  await writeLine(stateDir, card.issue, line);
   return { status: 'resumed', choice };
 }
 
-export async function recordFailure({ root, issue, signature, source = 'chief', now = Date.now }) {
-  const line = await readLine(root, issue);
+export async function recordFailure({ root, issue, signature, source = 'chief', now = Date.now, stateDir = legacyStateDir(root) }) {
+  const line = await readLine(root, issue, stateDir);
   const count = (line.failures[signature] ?? 0) + 1;
   line.failures[signature] = count;
   if (count === 1) {
     line.fixes[signature] = { action: 'retry', source, at: now() };
-    await writeLine(root, issue, line);
+    await writeLine(stateDir, issue, line);
     return { status: 'running', fixed: true };
   }
   if (line.fixes[signature] === undefined) {
-    await writeLine(root, issue, line);
+    await writeLine(stateDir, issue, line);
     return { status: 'stopped' };
   }
-  await writeLine(root, issue, line);
+  await writeLine(stateDir, issue, line);
   return { status: 'running', repeated: true, fixed: true };
 }
 
-export async function resumeFromApproval({ root, inbox, event, now = Date.now }) {
+export async function resumeFromApproval({ root, inbox, event, now = Date.now, stateDir = legacyStateDir(root) }) {
   if (!inbox.accept(event)) return { status: 'duplicate' };
-  const line = await readLine(root, event.issue);
+  const line = await readLine(root, event.issue, stateDir);
   const decision = event.payload?.decision;
   if (line.status !== 'suspended' || event.kind !== 'owner_comment' || !['approve', 'reject'].includes(decision)) {
     return { status: 'ignored' };
@@ -104,6 +105,6 @@ export async function resumeFromApproval({ root, inbox, event, now = Date.now })
     line.decisions.push({ question: line.pending.question, choice: 'reject', reason: 'owner rejected', source: 'owner', at: now() });
   }
   Object.assign(line, { status: 'running', slot: 'worker', pending: null });
-  await writeLine(root, event.issue, line);
+  await writeLine(stateDir, event.issue, line);
   return { status: 'resumed', sessionId: line.sessionId };
 }

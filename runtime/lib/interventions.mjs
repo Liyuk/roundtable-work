@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { legacyStateDir } from './state-dir.mjs';
 
 const CATEGORIES = ['liveness', 'self-repair', 'resource', 'decision', 'merge', 'backlog', 'self-review', 'reporting', 'owner-only'];
 const INTERNALIZED = ['yes', 'partial', 'no'];
@@ -19,9 +20,9 @@ const SENSITIVE = [
 ];
 const REASON_MAX = 300;
 
-/** Open the append-only intervention ledger under `<root>/.roundtable/state/interventions.jsonl`. */
-export function openInterventions(root) {
-  const file = join(root, '.roundtable', 'state', 'interventions.jsonl');
+/** Open the append-only intervention ledger under the state dir (default `<root>/<IN_REPO_DIR>/state`): `interventions.jsonl`. */
+export function openInterventions(root, { stateDir = legacyStateDir(root) } = {}) {
+  const file = join(stateDir, 'interventions.jsonl');
   const read = () => {
     if (!existsSync(file)) return { entries: [], skipped: [] };
     const entries = [];

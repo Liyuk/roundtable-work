@@ -188,7 +188,8 @@ test('rt-gate0 with RT_GATE0_PARITY=0 has no site or portability lines; default 
   const env = { ...process.env, RT_GH_REAL: join(dir, 'no-gh'), RT_GATE0_EXTRA_HOSTS: '', RT_ISSUE_TITLE: '' };
   const off = spawnSync(GATE0, [wt, 'HEAD~1', '721'], { encoding: 'utf8', env: { ...env, RT_GATE0_PARITY: '0' } });
   assert.doesNotMatch(off.stdout, /site-|portability/);
-  const on = spawnSync(GATE0, [wt, 'HEAD~1', '721'], { encoding: 'utf8', env });
+  const { RT_GATE0_PARITY, ...onEnv } = env;
+  const on = spawnSync(GATE0, [wt, 'HEAD~1', '721'], { encoding: 'utf8', env: onEnv });
   assert.match(on.stdout, /\[PASS\] site-build/);
   assert.match(on.stdout, /\[FAIL\] portability/);
   assert.match(on.stdout, /host\/bin\/x\.sh:1 \[date-d\]/);
@@ -199,7 +200,7 @@ test('rt-gate0 with RT_GATE0_PARITY=0 has no site or portability lines; default 
 test('internal error (exit 2) of the parity tool shows as [info], never [FAIL] (hook)', (t) => {
   const dir = sandbox(t);
   const wt = repo(dir, { 'package.json': JSON.stringify({ scripts: { test: 'node -e 0' } }) });
-  const r = spawnSync(GATE0, [wt, 'HEAD', '721'], { encoding: 'utf8', env: { ...process.env, RT_GATE0_SITE_TIMEOUT: 'soon', RT_GH_REAL: join(dir, 'no-gh') } });
+  const r = spawnSync(GATE0, [wt, 'HEAD', '721'], { encoding: 'utf8', env: { ...process.env, RT_GATE0_PARITY: '1', RT_GATE0_SITE_TIMEOUT: 'soon', RT_GH_REAL: join(dir, 'no-gh') } });
   assert.match(r.stdout, /\[info\] parity: error exit 2/);
   assert.doesNotMatch(r.stdout, /\[FAIL\] (site|portability)/);
 });

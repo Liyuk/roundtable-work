@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../bin/rtd';
@@ -21,6 +22,8 @@ const PASSING = {
   heartbeat: async () => JSON.stringify({ writtenAt: HEARTBEAT_NOW - 1000 }),
   config: async () => ({ values: {}, sources: {}, rejected: [] }),
   versionPin: async () => ({ ok: true, message: 'no requiredVersionRange set' }),
+  coreDoctor: async () => ({ status: 0, stdout: '' }),
+  configFiles: async () => [],
 };
 
 // Each failing probe maps to the one check it must fail and the code it must yield.
@@ -34,13 +37,13 @@ const FAILING = {
   heartbeat: ['heartbeat', 'DOCTOR_HEARTBEAT_STALE'],
 };
 
-async function doctor(args, probes = {}, { platform = 'linux' } = {}) {
+async function doctor(args, probes = {}, { platform = 'linux', cwd = '/work/space' } = {}) {
   const out = [];
   const err = [];
   const status = await main(['doctor', ...args], {
     platform,
     env: {},
-    cwd: '/work/space',
+    cwd,
     now: HEARTBEAT_NOW,
     probes: { ...PASSING, ...probes },
     stdout: { write: (s) => out.push(s) },
@@ -93,6 +96,13 @@ test('each failure code has its own distinct one-line fix hint', async () => {
   assert.equal(new Set(hints.values()).size, hints.size);
 });
 
+test('a doctor core that cannot be launched is a failed check with a fix hint, exit 1', async () => {
+  const r = await doctor([], { coreDoctor: async () => undefined });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /^FAIL roundtable-doctor \[DOCTOR_CORE_FAILED\] fix: .+$/m);
+  assert.match(r.stdout, /^runtime\/lib\/cli\.mjs not found$/m);
+});
+
 test('a probe that throws counts as a failed check and its error text is not printed', async () => {
   const r = await doctor([], { ghAuth: async () => { throw new Error('secret-token-xyz'); } });
   assert.equal(r.status, 1);
@@ -113,6 +123,14 @@ test('a harnesses probe that throws fails the harness check', async () => {
   const body = jsonOf(await doctor(['--json'], { harnesses: async () => { throw new Error('bad config'); } }));
   const check = body.checks.find((c) => c.name === 'harnesses');
   assert.deepEqual([check.ok, check.code], [false, 'DOCTOR_HARNESS_MISSING']);
+});
+
+test('a failing config file fails its own check with DOCTOR_CONFIG_INVALID and names the file', async () => {
+  const configFiles = async () => [{ file: 'runtime/harness.config.json', ok: false, message: 'harness config: unknown mode' }];
+  const r = await doctor([], { configFiles });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /^FAIL config:runtime\/harness\.config\.json \[DOCTOR_CONFIG_INVALID\] fix: .+$/m);
+  assert.match(r.stdout, /^harness config: unknown mode$/m);
 });
 
 test('disk check honours --min-free-mb', async () => {
@@ -159,15 +177,36 @@ test('--repo is passed to the repo-access probe; absent means undefined', async 
   assert.deepEqual(seen, [undefined, 'Liyuk/roundtable-work']);
 });
 
-test('--workspace (default cwd) is used for the state dir, disk and heartbeat probes', async () => {
+// A git repo with a legacy in-repo state dir, so the resolver picks the legacy paths.
+function gitFixture(t) {
+  const repo = mkdtempSync(join(realpathSync(tmpdir()), 'doctor-repo-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: repo });
+  mkdirSync(join(repo, '.roundtable', 'state'), { recursive: true });
+  return repo;
+}
+
+test('--workspace is resolved to the legacy state dir, heartbeat file and workspace for the probes', async (t) => {
+  const repo = gitFixture(t);
   const seen = {};
   const spy = (k) => async (arg) => { seen[k] = arg; return k === 'heartbeat' ? JSON.stringify({ writtenAt: HEARTBEAT_NOW }) : true; };
-  await doctor([], { stateWritable: spy('stateWritable'), freeBytes: spy('freeBytes'), heartbeat: spy('heartbeat') });
-  assert.equal(seen.stateWritable, '/work/space/.roundtable/state');
-  assert.equal(seen.freeBytes, '/work/space');
-  assert.equal(seen.heartbeat, '/work/space');
-  await doctor(['--workspace', '/elsewhere'], { heartbeat: spy('heartbeat') });
-  assert.equal(seen.heartbeat, '/elsewhere');
+  await doctor(['--workspace', repo], { stateWritable: spy('stateWritable'), freeBytes: spy('freeBytes'), heartbeat: spy('heartbeat') });
+  assert.equal(seen.stateWritable, join(repo, '.roundtable', 'state'));
+  assert.equal(seen.freeBytes, repo);
+  assert.equal(seen.heartbeat, join(repo, '.roundtable', 'state', 'heartbeat.json'));
+  const elsewhere = gitFixture(t);
+  await doctor(['--workspace', elsewhere], { heartbeat: spy('heartbeat') });
+  assert.equal(seen.heartbeat, join(elsewhere, '.roundtable', 'state', 'heartbeat.json'));
+});
+
+test('default cwd is used for the state dir, disk and heartbeat probes', async (t) => {
+  const repo = gitFixture(t);
+  const seen = {};
+  const spy = (k) => async (arg) => { seen[k] = arg; return k === 'heartbeat' ? JSON.stringify({ writtenAt: HEARTBEAT_NOW }) : true; };
+  await doctor([], { stateWritable: spy('stateWritable'), freeBytes: spy('freeBytes'), heartbeat: spy('heartbeat') }, { cwd: repo });
+  assert.equal(seen.stateWritable, join(repo, '.roundtable', 'state'));
+  assert.equal(seen.freeBytes, repo);
+  assert.equal(seen.heartbeat, join(repo, '.roundtable', 'state', 'heartbeat.json'));
 });
 
 test('text and json output contain no host names, IP addresses, usernames, or home paths', async () => {
@@ -183,7 +222,7 @@ test('text and json output contain no host names, IP addresses, usernames, or ho
 
 // Config provenance: the global file lives in a temp dir, so the real home is never read.
 function configFixture(t, global, project) {
-  const root = mkdtempSync(join(tmpdir(), 'doctor-config-'));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'doctor-config-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const globalPath = join(root, 'limits.json');
   const workspace = join(root, 'ws');
@@ -222,9 +261,9 @@ test('--json gives key to {value, layer} and the rejected list', async (t) => {
 });
 
 test('the default config probe launches the layer module; HOME is a temp dir so no real config is read', async (t) => {
-  const home = mkdtempSync(join(tmpdir(), 'doctor-home-'));
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'doctor-home-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const workspace = mkdtempSync(join(tmpdir(), 'doctor-ws-'));
+  const workspace = mkdtempSync(join(realpathSync(tmpdir()), 'doctor-ws-'));
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
   mkdirSync(join(workspace, '.roundtable'), { recursive: true });
   writeFileSync(join(workspace, '.roundtable', 'limits.json'), JSON.stringify({ maxWakeupsPerIssue: 2 }));

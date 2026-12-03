@@ -3,6 +3,7 @@ import { constants, realpathSync } from 'node:fs';
 import * as realFs from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { IN_REPO_DIR, stateBase } from './project-paths.mjs';
 
 /**
  * Anchored single-flight "epoch lock".
@@ -12,7 +13,7 @@ import { basename, dirname, join, resolve } from 'node:path';
  * cannot reset the fencing token.
  *
  * Anchor root: `$RTW_STATE_DIR` when set (it *is* the anchor root), else `<XDG_STATE_HOME>/roundtable`, else
- * `~/.local/state/roundtable`; a project id (`<workspace>/.roundtable/project.json`) moves that base to
+ * `~/.local/state/roundtable`; a project id (`<workspace>/<IN_REPO_DIR>/project.json`) moves that base to
  * `<base>/projects/<project id>`, so two projects on one machine never share lock records (see `anchorRootOf`).
  * The anchor is created with mode 0700 and every open validates it: a real directory (lstat; a symlink is
  * refused), owned by the current uid, not group/world accessible
@@ -22,11 +23,11 @@ import { basename, dirname, join, resolve } from 'node:path';
  *
  * Layout: `<anchor>/locks/<repo-id>/<lock name>/epoch-<n>`, where `repo-id = sha256(realpath(repoRoot))`.
  * `<lock name>` is the last path component of the caller's `lockPath`; the caller's directory is irrelevant
- * (the in-repo `.roundtable/state/*.lock.d` path is at most a hint, never consulted).
+ * (the in-repo `<IN_REPO_DIR>/state/*.lock.d` path is at most a hint, never consulted).
  *
  * Anchor domain: because the anchor root comes from the environment, one work root would otherwise be shared by
  * two disjoint lock namespaces (both publishing the same `epoch-1` state file). The work root therefore records
- * the *identity* of the domain it is used with in `<work root>/.roundtable/lock-domain`
+ * the *identity* of the domain it is used with in `<work root>/<IN_REPO_DIR>/lock-domain`
  * (`{"version":1,"anchor":sha256(realpath(anchor))}`, 0600, written once as a private temp file `link()`ed into
  * place). A later invocation that resolves a different anchor fails closed (`anchor_mismatch`), even after the
  * first lock was released; a symlinked, non-directory or corrupt marker fails closed (`invalid_lock_domain`). The
@@ -102,16 +103,16 @@ const PROJECT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
  */
 export function anchorRootOf({ env = process.env, home = homedir(), projectId } = {}) {
   if (env?.RTW_STATE_DIR) return resolve(env.RTW_STATE_DIR);
-  const base = env?.XDG_STATE_HOME ? join(resolve(env.XDG_STATE_HOME), 'roundtable') : resolve(home, '.local', 'state', 'roundtable');
+  const base = stateBase(env, home);
   if (projectId === undefined) return base;
   if (typeof projectId !== 'string' || !PROJECT_ID.test(projectId)) throw new Error('Invalid projectId');
   return join(base, 'projects', projectId);
 }
 
-/** The `projectId` of `<repoRoot>/.roundtable/project.json`; `undefined` when the file or the key is absent. */
+/** The `projectId` of `<repoRoot>/<IN_REPO_DIR>/project.json`; `undefined` when the file or the key is absent. */
 export async function readProjectId(repoRoot) {
   let text;
-  try { text = await realFs.readFile(join(repoRoot, '.roundtable', 'project.json'), 'utf8'); } catch (err) {
+  try { text = await realFs.readFile(join(repoRoot, IN_REPO_DIR, 'project.json'), 'utf8'); } catch (err) {
     if (err.code === 'ENOENT') return undefined;
     throw err;
   }
@@ -228,7 +229,7 @@ async function readDomain(fs, file) {
  */
 async function bindDomain(fs, { domainRoot, anchor }) {
   const id = domainIdOf(anchor);
-  const dir = join(domainRoot, '.roundtable');
+  const dir = join(domainRoot, IN_REPO_DIR);
   const file = join(dir, 'lock-domain');
   const invalid = (detail) => ({ ok: false, reason: 'invalid_lock_domain', detail });
   let cur = await readDomain(fs, file);

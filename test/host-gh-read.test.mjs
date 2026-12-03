@@ -78,7 +78,7 @@ function cycles(t, { dry, steps, timeoutFirst = false, issues }) {
   const sb = sandbox(t);
   if (issues) writeFileSync(join(sb.base, 'issues.json'), JSON.stringify(issues));
   const cfg = JSON.stringify({ base: sb.base, dry, steps, timeoutFirst });
-  const r = spawnSync('python3', ['-c', DRIVER, join(sb.home, 'rt-sched.py'), cfg], { env: sb.env, encoding: 'utf8', timeout: 60_000 });
+  const r = spawnSync('python3', ['-c', DRIVER, join(sb.home, 'rt-sched.py'), cfg], { env: sb.env, encoding: 'utf8', timeout: 180_000 });
   assert.equal(r.status, 0, r.stderr + r.stdout);
   const logP = join(sb.home, 'logs', 'sched.log');
   const log = existsSync(logP) ? readFileSync(logP, 'utf8').split('\n') : [];

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { anchorRootOf, hostId, pidAlive } from './lock.mjs';
 import { openInterventions } from './interventions.mjs';
 import { openOutbox } from './outbox.mjs';
+import { legacyStateDir } from './state-dir.mjs';
 
 const DEFAULTS = JSON.parse(readFileSync(fileURLToPath(new URL('../defaults/prune.json', import.meta.url)), 'utf8'));
 const TEMP_NAME = /^rt-(?:lock|hard|recovery|renewal)-/;
@@ -90,9 +91,8 @@ async function dirBytes(path) {
  */
 export function createResourceGovernor({
   root, tmpRoot = tmpdir(), anchorRoot = anchorRootOf(), uid = process.getuid(), now = Date.now,
-  size = dirBytes, statfs = statfsOf, config = DEFAULTS,
+  size = dirBytes, statfs = statfsOf, config = DEFAULTS, stateDir = legacyStateDir(root),
 }) {
-  const stateDir = join(root, '.roundtable', 'state');
   let lastRun = -Infinity;
   return {
     async prune() {
@@ -101,7 +101,7 @@ export function createResourceGovernor({
       lastRun = t;
       const { temp, locks } = await prune({ tmpRoot, anchorRoot, uid, now: t, tempAgeMs: config.tempAgeMinutes * MIN, lockAgeMs: config.lockAgeMinutes * MIN });
       if (temp.length + locks.length === 0) return;
-      openInterventions(root).append({
+      openInterventions(root, { stateDir }).append({
         category: 'resource', ref: 'none', source: 'self', internalized: 'no',
         reason: `pruned ${temp.length} temp and ${locks.length} lock entries`, at: new Date(t).toISOString(),
       }, { key: `prune:${t}` });
@@ -111,7 +111,7 @@ export function createResourceGovernor({
       const { bavail, blocks } = await statfs(root);
       if (bytes <= config.stateMaxBytes && bavail / blocks >= config.minFreeRatio) return true;
       const day = new Date(now()).toISOString().slice(0, 10);
-      openOutbox(root).enqueue({ id: `notice:disk-budget:${day}`, kind: 'notification', issue: null, payload: { subtype: 'disk-budget' } });
+      openOutbox(root, { stateDir }).enqueue({ id: `notice:disk-budget:${day}`, kind: 'notification', issue: null, payload: { subtype: 'disk-budget' } });
       return false;
     },
   };

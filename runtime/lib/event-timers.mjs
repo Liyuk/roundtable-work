@@ -5,11 +5,13 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path';
 import { decide } from './machine.mjs';
 import { openInbox } from './event-inbox.mjs';
+import { legacyStateDir } from './state-dir.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
-export const TIMERS_PATH = '.roundtable/state/timers.json';
+export const TIMERS_PATH = `${IN_REPO_DIR}/state/timers.json`;
 
-export function openTimers(root) {
-  const file = join(root, TIMERS_PATH);
+export function openTimers(root, { stateDir = legacyStateDir(root) } = {}) {
+  const file = join(stateDir, 'timers.json');
   const timers = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
   const save = () => {
     mkdirSync(dirname(file), { recursive: true });
@@ -34,7 +36,7 @@ export function openTimers(root) {
     },
     // Fires every timer due at `now` (epoch ms). Returns the number of inbox events accepted.
     fire(now) {
-      const inbox = openInbox(root);
+      const inbox = openInbox(root, { stateDir });
       let accepted = 0;
       for (const t of [...timers]) {
         while (t.at <= now) {
@@ -52,9 +54,9 @@ export function openTimers(root) {
 
 // Wait release: validates the wait decision and writes a due timer. The line resumes when the timer fires
 // (inbox event) or when the awaited event (e.g. CI completion) reaches the inbox and is routed to the issue.
-export function waitRelease(root, { issue, input }) {
+export function waitRelease(root, { issue, input, stateDir }) {
   const decision = decide(input);
-  openTimers(root).once({
+  openTimers(root, { stateDir }).once({
     id: `wait:${issue}:${decision.event}`,
     at: decision.unblockAt,
     event: { kind: 'heartbeat', issue, payload: { wait: decision.event } },

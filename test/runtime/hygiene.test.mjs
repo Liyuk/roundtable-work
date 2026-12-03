@@ -55,11 +55,16 @@ test('runtime code never shells out or touches the network', async () => {
       assert.doesNotMatch(text, /\bgh\s+(issue|pr|api|repo|release|label)\b/, file);
       continue;
     }
-    if (file === 'runtime/lib/worktree.mjs' || file === 'runtime/lib/accept.mjs' || file === 'runtime/lib/reviewer-session.mjs') {
+    if (file === 'runtime/lib/worktree.mjs' || file === 'runtime/lib/accept.mjs' || file === 'runtime/lib/reviewer-session.mjs' || file === 'runtime/lib/project-paths.mjs') {
+      // project-paths runs git with argument arrays for the external project layout.
       // The worktree lifecycle, the Gate 0 composition layer and the separate-process reviewer are the subprocess integrations; keep them argument-based and local.
       assert.match(text, /node:child_process/);
       assert.match(text, /execFile/);
       assert.doesNotMatch(text, /\bexec\(/);
+    } else if (file === 'runtime/lib/cli.mjs') {
+      // The direct-run guard launches the rtd entry for `run` with an argument array and inherited stdio; no shell.
+      assert.match(text, /spawn\(process\.execPath, argv,/);
+      assert.doesNotMatch(text, /\bexec(File)?\(|shell:/);
     } else assert.doesNotMatch(text, /child_process/, file);
     assert.doesNotMatch(text, /\bgh\s+(issue|pr|api|repo|release|label)\b/, file);
     assert.doesNotMatch(text, /node:(https?|net|dgram|tls)\b|\bfetch\(/, file);

@@ -4,7 +4,8 @@ import { mkdir, readFile as fsReadFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createAdapterLauncher } from '../runtime/lib/agent-adapter.mjs';
-import { dispatchTarget, HARNESS_CONFIG, loadHarnessConfig } from '../runtime/lib/harness.mjs';
+import { dispatchTarget, loadHarnessConfig } from '../runtime/lib/harness.mjs';
+import { IN_REPO_DIR, resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
 import { loadRouting, renderRolePrompt, routingFacts } from '../runtime/lib/routing.mjs';
 import { buildReviewerPrompt } from '../runtime/lib/reviewer-session.mjs';
 import { recordUsageRow } from '../runtime/lib/usage-ledger.mjs';
@@ -15,22 +16,24 @@ const FIX_PREFIX = 'Bug fix without an issue number. Make the smallest change th
 const NO_GATE0 = 'No Gate 0 summary was recorded; do not assume tests passed.';
 
 const flag = (argv, name) => { const i = argv.indexOf(name); return i === -1 ? undefined : argv[i + 1]; };
+// The workspace's project paths select the settings table; a workspace that is not a git repo has none (shipped table).
+const projectPathsOf = (workspace, env) => resolveProjectPaths({ workspace, env }).catch((err) => { if (err.code !== 'NOT_A_REPO') throw err; });
 const gitHead = async (workspace) => (await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: workspace })).stdout.trim();
 
 // Shared path: read config before any spawn, pick the role's harness, launch once as a new session with no resume.
 async function launchRole(argv, deps, role, promptOf) {
-  const { env = process.env, stdout = process.stdout, stderr = process.stderr, spawnFn = spawn, harnessConfig = HARNESS_CONFIG, readFile = fsReadFile, randomId = randomUUID, git = gitHead, now = Date.now() } = deps;
+  const { env = process.env, stdout = process.stdout, stderr = process.stderr, spawnFn = spawn, harnessConfig, readFile = fsReadFile, randomId = randomUUID, git = gitHead, now = Date.now() } = deps;
   const workspace = flag(argv, '--workspace');
   if (!workspace) { stderr.write(`missing --workspace\n${USAGE}`); return 1; }
   try {
-    const config = await loadHarnessConfig(flag(argv, '--config') ?? harnessConfig, readFile);
+    const config = await loadHarnessConfig(flag(argv, '--config') ?? harnessConfig, readFile, await projectPathsOf(workspace, env));
     const name = role(config);
     const routing = flag(argv, '--routing');
     const facts = routing ? routingFacts(await loadRouting(routing), now) : null;
     const target = dispatchTarget(config, name, { model: facts?.roles[name].model }, { env }); // refuses native roles and unlisted launches
     const prompt = await promptOf({ argv, workspace, readFile, git, facts });
     // Usage rows go to the workspace state root; the issue comes from RT_ISSUE, and no row is recorded without one.
-    const root = join(workspace, '.roundtable');
+    const root = join(workspace, IN_REPO_DIR);
     const recordUsage = (row) => mkdir(root, { recursive: true }).then(() => recordUsageRow(root, row));
     const launch = createAdapterLauncher({ adapter: target.adapter, command: target.command, env, spawnFn, recordUsage });
     return await launch({ workspace, sessionId: randomId(), resume: false, prompt, issue: env.RT_ISSUE, role: name, model: target.model });

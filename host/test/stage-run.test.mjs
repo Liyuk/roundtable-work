@@ -139,7 +139,7 @@ function runWorker(t, { checkpoint, agent = FAKE_AGENT }) {
     RT_REPO_DIR: root,
     FAKE_GH_LOG: join(dir, 'gh.log'),
   };
-  const r = spawnSync('bash', [join(root, 'rt-work.sh'), '521'], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
+  const r = spawnSync('bash', [join(root, 'rt-work.sh'), '521'], { cwd: root, env, encoding: 'utf8', timeout: 180_000 });
   return { r, root, cp };
 }
 

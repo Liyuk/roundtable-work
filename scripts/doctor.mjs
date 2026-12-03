@@ -6,9 +6,11 @@ import { exists, harnessDirs, skillSource, skillVersion } from './install.mjs';
 import { classifyProbeResult } from './probe.mjs';
 import { askConsent, checkSkills, loadManifest, MANIFEST } from './skill-deps.mjs';
 import { CANDIDATES_FILE, HARNESS_CONFIG, HARNESSES, loadHarnessConfig, validateCandidates } from '../runtime/lib/harness.mjs';
+import { checkConfigFiles } from '../runtime/lib/init-config.mjs';
 import { loadRouting } from '../runtime/lib/routing.mjs';
+import { IN_REPO_DIR } from '../runtime/lib/project-paths.mjs';
 
-const { values } = parseArgs({ options: { json: { type: 'boolean', default: false }, target: { type: 'string' }, routing: { type: 'string' } } });
+const { values } = parseArgs({ options: { json: { type: 'boolean', default: false }, target: { type: 'string' }, routing: { type: 'string' }, 'runtime-dir': { type: 'string' }, 'autonomy-host': { type: 'string' } } });
 
 const commands = [
   ['node', process.execPath, ['--version']],
@@ -62,17 +64,17 @@ async function inspect(target, routing) {
     agents.push({ name: `rt-${role}`, installed: await exists(join(target, '.claude', 'agents', `rt-${role}.md`)) });
   }
   let installRecord = null;
-  try { installRecord = JSON.parse(await readFile(join(target, '.roundtable', 'install.json'), 'utf8')); } catch {}
+  try { installRecord = JSON.parse(await readFile(join(target, IN_REPO_DIR, 'install.json'), 'utf8')); } catch {}
   return {
     target,
     sourceVersion,
     skills,
     claudeAgents: agents,
     config: {
-      team: await exists(join(target, '.roundtable', 'team.md')),
-      policy: await exists(join(target, '.roundtable', 'policy.md')),
+      team: await exists(join(target, IN_REPO_DIR, 'team.md')),
+      policy: await exists(join(target, IN_REPO_DIR, 'policy.md')),
     },
-    installedVersion: installRecord?.skillVersion ?? null,
+    installedVersion: (await skillVersion(join(target, harnessDirs.claude))) ?? installRecord?.skillVersion ?? null,
     candidates: await candidatesOf(target, routing),
   };
 }
@@ -84,12 +86,18 @@ const report = {
   backgroundWakeup: 'unverified',
   persistentDelegation: 'unverified',
   modelAuthentication: 'not-checked',
+  configFiles: await checkConfigFiles({
+    workspace: values.target && resolve(values.target),
+    runtimeDir: values['runtime-dir'] && resolve(values['runtime-dir']),
+    autonomyHost: values['autonomy-host'] && resolve(values['autonomy-host']),
+  }),
 };
 if (values.target) {
   report.installation = await inspect(resolve(values.target), values.routing ? await loadRouting(resolve(values.routing)) : null);
   report.skillDependencies = await checkSkills({ manifest: await loadManifest(MANIFEST), target: resolve(values.target), consent: askConsent });
 }
 
+if (report.configFiles.some((f) => !f.ok)) process.exitCode = 1;
 if (values.json) console.log(JSON.stringify(report, null, 2));
 else {
   console.log('Roundtable Work — read-only environment check');
@@ -104,7 +112,7 @@ else {
     for (const s of inst.skills) console.log(`  ${s.harness} skill (${s.path}): ${s.installed ? `v${s.version}${s.current ? '' : ' — outdated, rerun install with --update'}` : 'not installed'}`);
     const agents = inst.claudeAgents.filter((a) => a.installed).map((a) => a.name);
     console.log(`  Claude Code subagents: ${agents.length ? agents.join(', ') : 'none'}`);
-    console.log(`  .roundtable/team.md: ${inst.config.team ? 'present' : 'missing'} · policy.md: ${inst.config.policy ? 'present' : 'missing'}`);
+    console.log(`  ${IN_REPO_DIR}/team.md: ${inst.config.team ? 'present' : 'missing'} · policy.md: ${inst.config.policy ? 'present' : 'missing'}`);
     if (inst.candidates) for (const [role, list] of Object.entries(inst.candidates)) console.log(`  candidates ${role}: ${list.join(' → ')}`);
   }
   const deps = report.skillDependencies;
@@ -112,6 +120,7 @@ else {
     for (const s of deps.skills) console.log(`  skill ${s.id} (${s.requirement}): ${s.status}${s.reason ? ` — ${s.reason}` : ''}${s.install ? ` · install: ${s.install}` : ''}`);
     console.log(deps.fallbackUsed ? 'Required skills missing or unverified: fallback will be used; the loop keeps running.' : 'Required skills verified at pin.');
   }
+  for (const f of report.configFiles) console.log(`  config ${f.file}: ${f.ok ? 'valid' : `INVALID — ${f.message}`}`);
   console.log('Background wake-up and persistent delegation: not verified.');
   console.log('Model authentication: not checked. This does not install or start a team.');
 }

@@ -1,6 +1,8 @@
 // Heartbeat schema, writer and parser. Pure: the caller supplies the write function and the file text.
 // Timestamps are epoch milliseconds. Path is relative to the workspace root.
-export const HEARTBEAT_PATH = '.roundtable/state/heartbeat.json';
+import { IN_REPO_DIR } from '../lib/project-paths.mjs';
+
+export const HEARTBEAT_PATH = `${IN_REPO_DIR}/state/heartbeat.json`;
 export const SCHEMA_VERSION = 1;
 export const DAEMON_STATES = Object.freeze(['running', 'stopping', 'stopped']);
 export const FRONT_CHIEF_STATES = Object.freeze(['active', 'idle', 'gone']);

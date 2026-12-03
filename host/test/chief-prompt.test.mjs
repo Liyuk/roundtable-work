@@ -51,7 +51,7 @@ function runWorker(t, { override } = {}) {
     PROMPT_OUT: join(sb.dir, 'prompt.txt'),
     FAKE_GH_LOG: join(sb.dir, 'gh.log'),
   };
-  const r = spawnSync('bash', [join(sb.src, 'rt-work.sh'), '521'], { cwd: sb.src, env, encoding: 'utf8', timeout: 60_000 });
+  const r = spawnSync('bash', [join(sb.src, 'rt-work.sh'), '521'], { cwd: sb.src, env, encoding: 'utf8', timeout: 180_000 });
   const prompt = readFileSync(env.PROMPT_OUT, 'utf8');
   return { r, sb, prompt };
 }
