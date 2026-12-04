@@ -6,6 +6,8 @@
   "maxWakeupsPerIssue": 4,
   "maxReviewRoundsPerIssue": 3,
   "maxSessionMinutes": 25,
+  "maxIssueOutputTokens": 250000,
+  "warnRatio": 0.8,
   "allowAutoFollowups": false,
   "requiredVersionRange": null,
   "holdoutCommand": null
