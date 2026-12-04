@@ -39,7 +39,7 @@ const sinks = () => ({ stdout: { write: () => true }, stderr: { write: () => tru
 async function dispatchTable(dir) {
   const { roles } = JSON.parse(await readFile(ROUTING, 'utf8')).windows[0];
   const file = join(dir, 'harness.config.json');
-  await writeFile(file, JSON.stringify({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles: { developer: { mode: 'dispatch', harness: 'pi', model: roles.developer.model } }, implementerRole: 'developer' }));
+  await writeFile(file, JSON.stringify({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles: { developer: { mode: 'dispatch', harness: 'pi', family: 'haiku', model: roles.developer.model } }, implementerRole: 'developer' }));
   return file;
 }
 

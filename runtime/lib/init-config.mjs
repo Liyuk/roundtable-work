@@ -6,9 +6,11 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadAutonomy, mergeAutonomy } from './autonomy.mjs';
-import { loadHarnessConfig, validateModes } from './harness.mjs';
+import { FAMILY_MODEL } from './claude-code-native.mjs';
+import { loadHarnessConfig, ROLE_FAMILY, validateModes } from './harness.mjs';
 import { loadRoutes } from './outbox-im.mjs';
 import { IN_REPO_DIR } from './project-paths.mjs';
+import { resolveRole } from './routing.mjs';
 
 export const RUNTIME_DIR = fileURLToPath(new URL('..', import.meta.url));
 const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
@@ -39,14 +41,17 @@ export async function writeJson(file, value) {
   return 'written';
 }
 
-// `role=native` or `role=dispatch:harness:model`. The merged table is validated by the settings-table validator.
+// `role=native` or `role=dispatch:harness:model`. A non-codex dispatch row gets the role's family: its `families` label from the
+// table (else the #567 default), as the concrete family. The merged table is validated by the settings-table validator.
 export function harnessTable(table, specs) {
   const roles = {};
   for (const spec of specs) {
     const [role, value] = splitOnce(spec, '=');
     if (!role || !value) throw new Error(`role spec must be role=native or role=dispatch:harness:model: ${spec}`);
     const [mode, harness, ...model] = value.split(':');
-    roles[role] = value === 'native' ? { mode } : { mode, harness, model: model.join(':') };
+    const canonical = resolveRole(role);
+    const family = FAMILY_MODEL[table.families?.[canonical]?.family ?? ROLE_FAMILY[canonical]];
+    roles[role] = value === 'native' ? { mode } : { mode, harness, model: model.join(':'), ...(harness !== 'codex' && { family }) };
   }
   return validateModes({ ...table, roles: { ...table.roles, ...roles } });
 }
