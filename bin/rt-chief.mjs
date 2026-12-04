@@ -2,9 +2,9 @@
 // CLI for the front Chief session. `status` reads the ledger only; `start` launches the chief role's configured harness.
 // RT_AGENT_BIN, when set, is an explicit override: it is run with `chief --front --session <id> --new|--resume` and the prompt on stdin.
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile as fsReadFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile as fsReadFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { startFrontChief, statusOf } from '../runtime/lib/front-chief.mjs';
 import { childEnv, createAdapterLauncher } from '../runtime/lib/agent-adapter.mjs';
@@ -13,7 +13,10 @@ import { createWriteProxy, runHostCommand, startWriteProxy } from '../runtime/li
 import { loadRouting, routingFacts } from '../runtime/lib/routing.mjs';
 import { IN_REPO_DIR, resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
 import { assembleRolePrompt } from '../runtime/lib/role-prompt.mjs';
-import { recordUsageRow } from '../runtime/lib/usage-ledger.mjs';
+import { issueTotals, loadUsageLedger, recordUsageRow } from '../runtime/lib/usage-ledger.mjs';
+import { checkTokenBudget, loadBudget, saveBudget } from '../runtime/lib/budget.mjs';
+import { loadConfigLayers } from '../runtime/lib/config-layers.mjs';
+import { assertSafeId } from '../runtime/lib/paths.mjs';
 
 const USAGE = 'usage: front-chief.mjs status|start --workspace <dir> [--role-prompt <file>] [--routing <file>]\n';
 
@@ -54,6 +57,23 @@ export async function main(argv, deps = {}) {
       // Usage goes to the workspace state root under the issue named by RT_ISSUE; the model comes from --routing when given.
       const root = join(workspace, IN_REPO_DIR);
       const recordUsage = (row) => recordUsageRow(root, row);
+      // Output-token circuit-breaker: warns once at warnRatio of the cap, stops before launch at the cap. Skipped without RT_ISSUE.
+      if (env.RT_ISSUE) {
+        const { values: limits } = await loadConfigLayers({ name: 'limits', workspace, env });
+        const counterPath = join(root, 'state', 'budget', `${assertSafeId(env.RT_ISSUE)}.json`);
+        const counters = await loadBudget(counterPath, env.RT_ISSUE);
+        const used = issueTotals(await loadUsageLedger(root, env.RT_ISSUE), env.RT_ISSUE).outputTokens;
+        const r = checkTokenBudget(counters, { used, cap: limits.maxIssueOutputTokens, warnRatio: limits.warnRatio });
+        if (r.counters !== counters) {
+          await mkdir(dirname(counterPath), { recursive: true });
+          await saveBudget(counterPath, r.counters);
+        }
+        if (r.decision === 'stop') {
+          stderr.write(`budget_exceeded issue=${env.RT_ISSUE} used=${used} cap=${r.cap}\n`);
+          return 4;
+        }
+        if (r.decision === 'warn') stderr.write(`token_budget_warning issue=${env.RT_ISSUE} used=${used} cap=${r.cap}\n`);
+      }
       const launch = deps.launch ?? (env.RT_AGENT_BIN
         ? defaultLaunch(target.command, { ...childEnv(env), RT_GH_PROXY_SOCKET: socketPath })
         : createAdapterLauncher({ adapter: target.adapter, command: target.command, env, spawnFn: spawn, proxySocket: socketPath, recordUsage }));
