@@ -137,7 +137,7 @@ async function wiring(dir, { used, issue = '725', cap = CAP }) {
   if (used > 0) await recordUsageRow(join(ws, IN_REPO_DIR), { issue, role: 'chief', harness: 'pi', model: 'm', wallMs: 1, at: 1, usageKnown: true, inputTokens: 1, outputTokens: used });
   const launches = [];
   const err = [];
-  const env = { PATH: process.env.PATH, RT_GH_REPO: 'acme/widgets', RTW_CONFIG_DIR: join(dir, 'cfg'), RTW_STATE_DIR: join(dir, 'anchor'), ...(issue ? { RT_ISSUE: issue } : {}) };
+  const env = { PATH: process.env.PATH, RT_AGENT_BIN: process.execPath, RT_GH_REPO: 'acme/widgets', RTW_CONFIG_DIR: join(dir, 'cfg'), RTW_STATE_DIR: join(dir, 'anchor'), ...(issue ? { RT_ISSUE: issue } : {}) };
   const harness = await chiefDispatch(dir);
   const run = () => main(['start', '--workspace', ws, '--role-prompt', join(dir, 'role.md')], {
     env,
