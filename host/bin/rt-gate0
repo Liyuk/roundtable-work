@@ -7,6 +7,7 @@ Exit 0 = pass, 1 = fail. Prints one findings list; the last lines are machine re
   GATE0: pass|fail
 Findings never echo the matched secret itself, only kind + location.
 """
+import contextlib
 import getpass
 import ipaddress
 import json
@@ -39,6 +40,8 @@ RERUN_WAIT_S = _env("RT_GATE0_RERUN_WAIT_S", 300.0)
 RERUN_POLL_S = _env("RT_GATE0_RERUN_POLL_S", 15.0)
 FAKE_SKEW_S = _env("RT_GATE0_FAKE_SKEW_S", 0.0)  # test-only
 FAKE_LOAD = _env("RT_GATE0_FAKE_LOAD", None)  # test-only
+DELETE_WARN = _env("RT_GATE0_DELETE_WARN", 400, int)
+DELETE_FAIL = _env("RT_GATE0_DELETE_FAIL", 1000, int)
 
 # ---------------------------------------------------------------- privacy ----
 IPV4_RE = re.compile(r"(?<![\w.])((?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})(?!\w|\.\w)")
@@ -337,6 +340,7 @@ def check_tests(wt, rep, base=None):
     test_cmd = _cmd_env("RT_GATE0_TEST_CMD", ["npm", "test"], rep)
     rerun_cmd = _cmd_env("RT_GATE0_RERUN_CMD", ["node", "--test"], rep)
     check_cmd = _cmd_env("RT_GATE0_CHECK_CMD", ["node", "scripts/check.mjs"], rep)
+    rep.tests = " ".join(test_cmd)
     r0, h0 = run_attempt([test_cmd], wt)
     rep.info(_host_line(h0, r0["after"], 0))
     if r0["rc"] == 0:
@@ -375,11 +379,16 @@ def check_tests(wt, rep, base=None):
             if last["rc"] == 0:
                 passed = True
                 break
+    F2 = parse_node_test_failures(last["output"], wt) if mode == "targeted" and not passed else []
+    red = {f["file"] for f in F2 if f["file"] and upstream_red(wt, f["file"], rerun_cmd)}
+    upstream_only = bool(F2) and all(f["file"] in red for f in F2)
     if passed:
         rep.ok("tests")
         rep.info("tests-rerun: mode=%s reason=%s attempts=%d" % (mode, reason, runs))
         if F:
             rep.info(("tests-flaky: " + "; ".join("%s (%s)" % (f["name"], f["file"] or "?") for f in F[:10]))[:400])
+    elif upstream_only:
+        rep.ok("tests", "upstream_main_red: %s also fail on origin/main; not charged to this branch" % ", ".join(sorted(red)))
     else:
         state = "paused" if last_h["paused"] else "loaded" if last_h["loaded"] else "stable"
         items = ["npm test exit %s" % ("timeout" if r0["rc"] is None else r0["rc"]),
@@ -388,11 +397,104 @@ def check_tests(wt, rep, base=None):
             items.append("rerun: %s also failed (reproducible)" % mode)
         if clash and mode is None and RERUNS and r0["rc"] is not None:
             items.append("rerun skipped: failing test file(s) modified by this PR")
-        items += ["\u2716 %s \u2014 %s" % (f["name"], f["file"] or "?") for f in parse_node_test_failures(last["output"], wt)[:10]]
+        items += ["\u2716 %s \u2014 %s" % (f["name"], f["file"] or "?") for f in parse_node_test_failures(last["output"], wt) if f["file"] not in red][:10]
         items += ["| " + t[:200] for t in last["output"].strip().splitlines()[-15:]]
         rep.fail("tests", items)
     if all(h["unstable"] for h in hosts):
         rep.info("tests-host-unstable: all attempts ran on an unstable host")
+
+
+@contextlib.contextmanager
+def main_worktree(wt, sha):
+    """Yield a clean detached worktree at sha (None if it cannot be created); always removed afterwards."""
+    tmp = tempfile.mkdtemp(prefix="rt-gate0-main-")
+    main_wt = os.path.join(tmp, "main")
+    try:
+        yield main_wt if git(wt, "worktree", "add", "-q", "--detach", main_wt, sha).returncode == 0 else None
+    finally:
+        git(wt, "worktree", "remove", "--force", main_wt)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def upstream_red(wt, path, rerun_cmd):
+    """True when test file `path` also fails on origin/main (clean detached worktree, cached per main SHA).
+    Only a definite outcome is red (non-zero rc) or green (rc 0); timeout, missing command (127) or any error is
+    unknown: False and not cached, so the branch failure stands."""
+    sha = git(wt, "rev-parse", "--verify", "-q", "origin/main").stdout.strip()
+    if not sha:
+        return False
+    cache_p = os.path.join(RT_HOME, "state", "gate0-upstream.json")
+    try:
+        with open(cache_p, encoding="utf-8") as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    key = "%s %s" % (sha, path)
+    if key in cache:
+        return cache[key]
+    rc = None
+    try:
+        with main_worktree(wt, sha) as main_wt:
+            if main_wt:
+                rc = run_test_cmd(rerun_cmd + [path], main_wt, TEST_TIMEOUT)["rc"]
+    except Exception:
+        rc = None
+    if not isinstance(rc, int) or rc == 127:
+        return False
+    cache[key] = rc != 0
+    os.makedirs(os.path.dirname(cache_p), exist_ok=True)
+    with open(cache_p, "w", encoding="utf-8") as f:
+        json.dump(cache, f)
+    return cache[key]
+
+
+def check_red_green(wt, mb, issue, rep):
+    """Bug-fix PR with new test files: each must fail on origin/main (red). A file that passes there never failed
+    red, so it proves nothing. Timeouts and missing commands are unknown (info only)."""
+    rerun_cmd = _cmd_env("RT_GATE0_RERUN_CMD", ["node", "--test"], rep)
+    new = [p for p in git(wt, "diff", "--name-only", "--diff-filter=A", "%s...HEAD" % mb).stdout.splitlines()
+           if TEST_FILE_RE.search(p)]
+    if not new:
+        rep.ok("red_green", "no new test files; skipped")
+        return
+    meta = gh_json(["issue", "view", str(issue), "-R", REPO, "--json", "labels,comments"])
+    if meta is None:
+        rep.info("red_green: gh unavailable; skipped")
+        return
+    if not any(l.get("name") == "type:bug" for l in meta.get("labels", [])):
+        rep.ok("red_green", "not a bug fix; skipped")
+        return
+    if any("rt-skip-red-green" in c.get("body", "") for c in meta.get("comments", [])):
+        rep.info("red_green: skipped (rt-skip-red-green in issue comments)")
+        return
+    sha = git(wt, "rev-parse", "--verify", "-q", "origin/main").stdout.strip()
+    if not sha:
+        rep.info("red_green: origin/main not found; skipped")
+        return
+    green = []
+    with main_worktree(wt, sha) as main_wt:
+        if main_wt is None:
+            rep.info("red_green: cannot create origin/main worktree; skipped")
+            return
+        for p in new:
+            src = subprocess.run(["git", "-C", wt, "show", "HEAD:" + p], capture_output=True)
+            if src.returncode != 0:
+                rep.info("red_green: %s unknown (cannot read from HEAD)" % p)
+                continue
+            dst = os.path.join(main_wt, p)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "wb") as f:
+                f.write(src.stdout)
+            rc = run_test_cmd(rerun_cmd + [p], main_wt, TEST_TIMEOUT)["rc"]
+            if rc == 0:
+                green.append(p)
+            elif rc is None or rc == 127:
+                rep.info("red_green: %s unknown (timeout or runner missing)" % p)
+    if green:
+        rep.fail("red_green_missing", ["%s passes on origin/main (never failed red)" % p for p in green],
+                 "new test file(s) pass on origin/main")
+    else:
+        rep.ok("red_green", "no new test file passes on origin/main")
 
 
 def pr_text(issue):
@@ -523,6 +625,20 @@ def check_test_weakening(wt, mb, rep, diff_added):
         rep.ok("test-weakening", "test files kept; test(/it( count %d -> %d" % (b, h))
 
 
+def check_diff_size(wt, mb, issue, rep, dlines):
+    dels = sum(1 for d in dlines if d[2] == "-")
+    ins = len(dlines) - dels
+    net = dels - ins
+    rep.info("pr_claims: files=%d +%d/-%d tests=%s -> %s" % (len(pr_changed_files(wt, mb)), ins, dels, rep.tests, "fail" if "tests" in rep.failed else "pass"))
+    msg = "net deletions=%d (warn>%d, fail>%d)" % (net, DELETE_WARN, DELETE_FAIL)
+    if net > DELETE_FAIL and "rt-allow-large-delete" not in (pr_text(issue) or ""):
+        rep.fail("diff_size", [msg], "net deletions over fail limit; add rt-allow-large-delete to the PR text to opt in")
+    elif net > DELETE_WARN:
+        rep.info("WARN diff_size: " + msg)
+    else:
+        rep.ok("diff_size", msg)
+
+
 # Destructive commands that must not be added under host/, runtime/, scripts/ unless the line carries the marker.
 # Comment-only lines (stripped text starts with #, //, *, <!--) are ignored. The literal is split so this file
 # does not match its own check.
@@ -575,10 +691,12 @@ def main(argv):
     added = [d for d in dlines if d[2] == "+"]
     toks = load_frozen()
     check_tests(wt, rep, base)
+    check_red_green(wt, mb, issue, rep)
     check_privacy(wt, mb, issue, rep, added)
     check_frozen(wt, mb, rep, toks)
     check_direction(wt, issue, rep, dlines, toks)
     check_test_weakening(wt, mb, rep, added)
+    check_diff_size(wt, mb, issue, rep, dlines)
     check_safety_static(rep, added)
     print("\n".join(rep.lines))
     if rep.failed:
