@@ -38,7 +38,7 @@ async function tableFile(dir, table) {
   return file;
 }
 const base = (roles = {}) => ({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles, implementerRole: 'developer', deny: [] });
-const dispatch = (harness, model) => ({ mode: 'dispatch', harness, model });
+const dispatch = (harness, model) => ({ mode: 'dispatch', harness, model, family: harness === 'codex' ? 'codex' : 'haiku' });
 
 const ROUTED = (model = 'model-dev') => ({ window: 'w1', roles: Object.fromEntries(ROLES.map((role) => [role, { harness: 'pi', model: role === 'developer' ? model : `vendor/${role}`, tier: 'standard' }])) });
 
@@ -66,8 +66,8 @@ test('a declared dispatch row launches that role on the named installed harness 
   const config = await loadHarnessConfig(await tableFile(dir, base({ developer: dispatch('pi', 'model-dev') })));
   const { launch, model } = implementerLaunch({ config, facts: ROUTED('model-dev'), command: fake.bin, spawnFn: spawn, env: { PATH: process.env.PATH } });
   assert.equal(model, 'model-dev');
-  assert.equal(await launch({ workspace: dir, sessionId: 's1', resume: false, prompt: 'P' }), 0);
-  assert.deepEqual(await spawned(fake.log), [JSON.stringify({ argv: ['--session-id', 's1', '-p', 'P'] })]);
+  assert.equal(await launch({ workspace: dir, sessionId: 's1', resume: false, prompt: 'P', model: 'model-dev' }), 0);
+  assert.deepEqual(await spawned(fake.log), [JSON.stringify({ argv: ['--session-id', 's1', '--model', 'model-dev', '-p', 'P'] })]);
 }));
 
 test('undeclared dispatch is rejected: a launch naming another harness or model, or a native role, starts nothing', withDir(async (dir) => {

@@ -16,7 +16,7 @@ test('the shipped runtime tables validate (read-only check of the tracked files)
 
 test('a harness role may name an execution-tier model: the table validator accepts any non-empty model id', () => {
   const table = harnessTable(shipped, ['developer=dispatch:pi:tokenarmy/example-execution-model']);
-  assert.deepEqual(table.roles.developer, { mode: 'dispatch', harness: 'pi', model: 'tokenarmy/example-execution-model' });
+  assert.deepEqual(table.roles.developer, { mode: 'dispatch', harness: 'pi', family: 'haiku', model: 'tokenarmy/example-execution-model' });
 });
 
 test('a role spec that dispatches to the in-process host or names an unknown mode is refused', () => {

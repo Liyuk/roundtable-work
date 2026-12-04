@@ -2,11 +2,11 @@
 import { createAdapterLauncher, selectAdapter } from './agent-adapter.mjs';
 
 /** Returns `resume({ sessionId, text })`; throws when the launched agent does not exit with 0. */
-export function makeAmendResume({ workspace, adapterName, spawnFn }) {
+export function makeAmendResume({ workspace, adapterName, spawnFn, model, sessionStore }) {
   const adapter = selectAdapter(adapterName);
-  const launch = createAdapterLauncher({ adapter, command: adapter.name, spawnFn });
+  const launch = createAdapterLauncher({ adapter, command: adapter.name, spawnFn, sessionStore });
   return async ({ sessionId, text }) => {
-    const code = await launch({ workspace, sessionId, resume: true, prompt: text });
+    const code = await launch({ workspace, sessionId, resume: true, prompt: text, model });
     if (code !== 0) throw new Error(`amend resume exited with code ${code}`);
   };
 }

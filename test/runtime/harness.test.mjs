@@ -30,8 +30,8 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: process.argv.slice
 const readArgv = async (log) => (await readFile(log, 'utf8')).trim().split('\n').map((l) => JSON.parse(l).argv);
 
 test('each harness declares name, capabilities and an invocation builder', () => {
-  assert.deepEqual(selectHarness('pi').capabilities, { subSession: false, writeFiles: true, invocation: 'bash-wrapped' });
-  assert.deepEqual(selectHarness('codex').capabilities, { subSession: false, writeFiles: true, invocation: 'exec' });
+  assert.deepEqual(selectHarness('pi').capabilities, { subSession: false, writeFiles: true, invocation: 'bash-wrapped', modelSelect: true });
+  assert.deepEqual(selectHarness('codex').capabilities, { subSession: false, writeFiles: true, invocation: 'exec', modelSelect: true });
   assert.deepEqual(selectHarness('host-agent').capabilities, { subSession: true, writeFiles: true, invocation: 'in-process' });
   assert.deepEqual(selectHarness('claude-code').capabilities, { subSession: true, writeFiles: true, invocation: 'in-process' });
   for (const name of ['pi', 'codex', 'host-agent', 'claude-code']) {
@@ -46,23 +46,24 @@ test('unknown and prototype harness names fail closed, naming the harness', () =
   assert.throws(() => selectHarness('toString'), /unknown harness: toString/);
 });
 
-test('pi invocation keeps the bash-wrapped pi -p args; a separate process is a different session', () => {
-  assert.deepEqual(selectHarness('pi').buildArgs({ sessionId: 's1', prompt: 'hi' }), ['--session-id', 's1', '-p', 'hi']);
+test('pi invocation keeps the bash-wrapped pi -p args, with the model; a separate process is a different session', () => {
+  assert.deepEqual(selectHarness('pi').buildArgs({ sessionId: 's1', prompt: 'hi', model: 'model-x' }).args, ['--session-id', 's1', '--model', 'model-x', '-p', 'hi']);
 });
 
-test('codex invocation is exec, and exec resume when resuming', () => {
+test('codex invocation is a new exec turn with the model and workspace; resume stays a new turn until verified', () => {
   const codex = selectHarness('codex');
-  assert.deepEqual(codex.buildArgs({ sessionId: 's1', prompt: 'hi' }), ['exec', 'hi']);
-  assert.deepEqual(codex.buildArgs({ sessionId: 's1', resume: true, prompt: 'hi' }), ['exec', 'resume', 's1', 'hi']);
+  const input = { sessionId: 's1', prompt: 'hi', model: 'model-x', workspace: '/w' };
+  assert.deepEqual(codex.buildArgs(input).args, ['exec', '-m', 'model-x', '-C', '/w', '-s', 'workspace-write', '--', 'hi']);
+  assert.deepEqual(codex.buildArgs({ ...input, resume: true }).resume, 'unverified');
 });
 
 test('pi and codex run through the existing launcher with fake binaries', withDir(async (dir) => {
   for (const name of ['pi', 'codex']) {
     const fake = await fakeBinary(dir, name);
     const launch = createAdapterLauncher({ adapter: selectHarness(name), command: fake.bin, spawnFn: spawn });
-    assert.equal(await launch({ workspace: dir, sessionId: 's1', resume: false, prompt: 'P' }), 0);
+    assert.equal(await launch({ workspace: dir, sessionId: 's1', resume: false, prompt: 'P', model: 'model-x' }), 0);
     const [argv] = await readArgv(fake.log);
-    assert.deepEqual(argv, name === 'pi' ? ['--session-id', 's1', '-p', 'P'] : ['exec', 'P']);
+    assert.deepEqual(argv, name === 'pi' ? ['--session-id', 's1', '--model', 'model-x', '-p', 'P'] : ['exec', '-m', 'model-x', '-C', dir, '-s', 'workspace-write', '--', 'P']);
   }
 }));
 
@@ -70,11 +71,11 @@ test('a fixture adapter with the same shape runs through the launcher without ch
   const fixture = {
     name: 'fixture',
     capabilities: { subSession: false, writeFiles: false, invocation: 'bash-wrapped' },
-    buildArgs: ({ sessionId, prompt }) => ['--fixture', sessionId, prompt],
+    buildArgs: ({ sessionId, prompt }) => ({ args: ['--fixture', sessionId, prompt], resume: 'none' }),
   };
   const fake = await fakeBinary(dir, 'fixture');
   const launch = createAdapterLauncher({ adapter: fixture, command: fake.bin, spawnFn: spawn });
-  assert.equal(await launch({ workspace: dir, sessionId: 's9', prompt: 'Q' }), 0);
+  assert.equal(await launch({ workspace: dir, sessionId: 's9', prompt: 'Q', model: 'm' }), 0);
   assert.deepEqual((await readArgv(fake.log))[0], ['--fixture', 's9', 'Q']);
 }));
 

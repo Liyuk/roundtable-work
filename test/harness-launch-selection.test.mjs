@@ -14,7 +14,7 @@ import { IN_REPO_DIR } from '../runtime/lib/project-paths.mjs';
 // A valid table whose reviewer dispatches to the pi harness. The shipped table has no roles, so reviewer is native there.
 const dispatchTable = async (file) => {
   const config = JSON.parse(await readFile(HARNESS_CONFIG, 'utf8'));
-  config.roles = { reviewer: { mode: 'dispatch', harness: 'pi', model: 'model-global' }, chief: { mode: 'dispatch', harness: 'pi', model: 'model-global' } };
+  config.roles = { reviewer: { mode: 'dispatch', harness: 'pi', family: 'haiku', model: 'model-global' }, chief: { mode: 'dispatch', harness: 'pi', family: 'sonnet', model: 'model-global' } };
   await writeFile(file, JSON.stringify(config));
 };
 

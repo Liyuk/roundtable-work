@@ -31,7 +31,7 @@ async function fakeChild(dir, body) {
 // The chief launches only as a dispatch row: this table names pi for chief; RT_AGENT_BIN stands in for its executable.
 async function chiefDispatch(dir) {
   const harnessConfig = join(dir, 'harness.config.json');
-  await writeFile(harnessConfig, JSON.stringify({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles: { chief: { mode: 'dispatch', harness: 'pi', model: 'example/chief-model' } }, implementerRole: 'developer' }));
+  await writeFile(harnessConfig, JSON.stringify({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles: { chief: { mode: 'dispatch', harness: 'pi', family: 'sonnet', model: 'example/chief-model' } }, implementerRole: 'developer' }));
   return harnessConfig;
 }
 

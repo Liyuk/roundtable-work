@@ -125,7 +125,7 @@ test('layer rule: a wrong type fails the load and the error names only the key',
 // Wiring: the chief start checks the issue's output tokens before launching a wake.
 const chiefDispatch = async (dir) => {
   const harnessConfig = join(dir, 'harness.config.json');
-  await writeFile(harnessConfig, JSON.stringify({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles: { chief: { mode: 'dispatch', harness: 'pi', model: 'example/chief-model' } }, implementerRole: 'developer' }));
+  await writeFile(harnessConfig, JSON.stringify({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles: { chief: { mode: 'dispatch', harness: 'pi', model: 'example/chief-model', family: 'opus' } }, implementerRole: 'developer' }));
   return harnessConfig;
 };
 
