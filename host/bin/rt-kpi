@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""rt-kpi: the seven #723 KPIs from daily.jsonl, the #718 usage ledger and an optional reverts file.
+
+Window [t0, t1) = Pacific days from..to, as_of = t1. Naive ISO times are UTC. One ledger row = one turn unless it has an
+int `turns`. FIELD_MAP follows rt-metrics, which writes per-day aggregates only: per-PR keys and blocked_issues are None,
+so PR-level KPIs stay null until the writer emits them. Limitation: a revert of a revert does not re-admit its target.
+"""
+import argparse, json, math, os, re, sys, tempfile
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+PST = ZoneInfo("America/Los_Angeles")
+RATE = 4
+FIELD_MAP = {  # rt-metrics daily.jsonl key per role; None = not written today
+    "merged_prs": None, "pr": None, "issue": None, "merged_at": None, "first_pass": None, "issue_s": None,
+    "effective_lead_ms": None, "effective_hours": "effective_hours", "blocked_issues": None, "title": None,
+    "branch": None, "reverts_pr": None,
+}
+TOKEN_KEYS = ("inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens")
+
+
+def fget(row, name):
+    return row.get(FIELD_MAP[name]) if FIELD_MAP[name] else None
+
+
+def load_jsonl(path):
+    """(rows, skipped_bad_lines); missing file -> ([], 0)."""
+    if not path or not os.path.isfile(path):
+        return [], 0
+    rows, bad = [], 0
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                obj = json.loads(line) if line.strip() else None
+            except ValueError:
+                obj = None
+            if isinstance(obj, dict):
+                rows.append(obj)
+            elif line.strip():
+                bad += 1
+    return rows, bad
+
+
+def numeric(v):
+    """v as a finite int/float (bool excluded), else None."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def num(u, k):
+    return numeric(u.get(k)) or 0
+
+
+def to_ms(v):
+    """ISO-8601 (naive = UTC) or epoch ms -> int epoch ms; anything else -> None."""
+    if isinstance(v, str):
+        try:
+            dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return round(dt.replace(tzinfo=dt.tzinfo or timezone.utc).timestamp() * 1000)
+    n = numeric(v)
+    return None if n is None else round(n)
+
+
+def day_ms(s):
+    """'YYYY-MM-DD' -> epoch ms of 00:00 America/Los_Angeles; None if malformed."""
+    try:
+        return round(datetime.fromisoformat(str(s)).replace(tzinfo=PST).timestamp() * 1000)
+    except ValueError:
+        return None
+
+
+def norm_issue(v):
+    return None if v in (None, "") else str(v)
+
+
+def merged_records(daily_rows):
+    """Flatten the per-PR lists of daily rows, deduped by pr (last wins)."""
+    recs = {}
+    for row in daily_rows:
+        prs = fget(row, "merged_prs")
+        for raw in prs if isinstance(prs, list) else []:
+            n, at = (fget(raw, "pr"), to_ms(fget(raw, "merged_at"))) if isinstance(raw, dict) else (None, None)
+            if not isinstance(n, int) or at is None:
+                continue
+            title, branch, rp = fget(raw, "title"), fget(raw, "branch"), fget(raw, "reverts_pr")
+            title = title if isinstance(title, str) else None
+            branch = branch if isinstance(branch, str) else None
+            rp = rp if isinstance(rp, int) else None
+            fp, lead = fget(raw, "first_pass"), numeric(fget(raw, "effective_lead_ms"))
+            recs[n] = {
+                "pr": n, "issue": norm_issue(fget(raw, "issue")), "merged_at_ms": at,
+                "first_pass": fp if isinstance(fp, bool) else None,
+                "effective_lead_ms": None if lead is None else round(lead), "title": title, "branch": branch,
+                "reverts_pr": rp, "is_revert": fget(raw, "issue_s") == "revert" or (title or "").startswith("Revert")
+                or rp is not None,
+            }
+    return list(recs.values())
+
+
+def reverted_pr_of(rec):
+    """Reverted PR from title r'[Rr]evert.*?#(\\d+)' or branch r'revert-(\\d+)-'; None if neither."""
+    m = re.search(r"[Rr]evert.*?#(\d+)", rec["title"] or "") or re.search(r"revert-(\d+)-", rec["branch"] or "")
+    return int(m.group(1)) if m else None
+
+
+def revert_set(prs, revert_rows, as_of_ms):
+    """R = PRs reverted by a revert merged at or before as_of: a --reverts row, or a revert PR (reverts_pr, else
+    reverted_pr_of)."""
+    out = set()
+    for r in revert_rows:
+        at = to_ms(r.get("merged_at"))
+        if at is not None and at <= as_of_ms and isinstance(r.get("reverted_pr"), int):
+            out.add(r["reverted_pr"])
+    for p in prs:
+        n = p["reverts_pr"] or reverted_pr_of(p)
+        if p["is_revert"] and p["merged_at_ms"] <= as_of_ms and n is not None:
+            out.add(n)
+    return out
+
+
+def row_tokens(u):
+    """input + output + cacheRead + cacheWrite."""
+    return sum(num(u, k) for k in TOKEN_KEYS)
+
+
+def usage_window(rows, window):
+    """Usage rows with at in [t0, t1) (issue/pr normalised), and the count of rows with an unparsable at."""
+    out, bad = [], 0
+    for u in rows:
+        at = to_ms(u.get("at"))
+        if at is None:
+            bad += 1
+        elif window[0] <= at < window[1]:
+            pr = u.get("pr")
+            out.append({**u, "issue": norm_issue(u.get("issue")), "pr": pr if isinstance(pr, int) else None})
+    return out, bad
+
+
+def first_pass_merge_rate(prs, reverted):
+    """|{p in D \\ R : first_pass}| / |D|, D = {p in P : first_pass is not None}; None if |D| = 0."""
+    d = [p for p in prs if p["first_pass"] is not None]
+    return round(sum(p["first_pass"] and p["pr"] not in reverted for p in d) / len(d), RATE) if d else None
+
+
+def effective_throughput(prs, reverted, effective_hours):
+    """|M| / (EH / 24), M = P \\ R (merges per effective day); None if EH is missing or 0."""
+    if not effective_hours:
+        return None
+    return round(sum(p["pr"] not in reverted for p in prs) / (effective_hours / 24), RATE)
+
+
+def lead_time_stats(prs, reverted):
+    """Over sorted L = effective_lead_ms of M: median (mean of the middle two, half-up, if even), p90 = L[ceil(0.9n)-1]."""
+    lead = sorted(p["effective_lead_ms"] for p in prs if p["pr"] not in reverted and p["effective_lead_ms"] is not None)
+    n = len(lead)
+    if not n:
+        return {"median_ms": None, "p90_ms": None, "n": 0}
+    mid = lead[n // 2] if n % 2 else (lead[n // 2 - 1] + lead[n // 2] + 1) // 2
+    return {"median_ms": mid, "p90_ms": lead[(9 * n + 9) // 10 - 1], "n": n}
+
+
+def cache_hit_rate(usage):
+    """rate = sum(cacheRead) / sum(input + cacheRead + cacheWrite); read_share = sum(cacheRead) / sum(cacheRead +
+    cacheWrite); over C = rows with both cache keys. None when a denominator is 0."""
+    c = [u for u in usage if "cacheReadTokens" in u and "cacheWriteTokens" in u]
+    cr = sum(num(u, "cacheReadTokens") for u in c)
+    cw = sum(num(u, "cacheWriteTokens") for u in c)
+    total = sum(num(u, "inputTokens") for u in c) + cr + cw
+    return {"rate": round(cr / total, RATE) if total else None,
+            "read_share": round(cr / (cr + cw), RATE) if cr + cw else None,
+            "rows_covered": len(c), "rows_total": len(usage)}
+
+
+def tokens_per_merged_issue(usage, merged_issues):
+    """Sums over all rows / |MI|: tokens = row_tokens; uncached = input + output + cacheWrite; cost. None if |MI| = 0."""
+    n = len(merged_issues)
+    if not n:
+        return {"tokens": None, "uncached_tokens": None, "cost": None}
+    return {"tokens": round(sum(row_tokens(u) for u in usage) / n),
+            "uncached_tokens": round(sum(num(u, "inputTokens") + num(u, "outputTokens") + num(u, "cacheWriteTokens")
+                                         for u in usage) / n),
+            "cost": round(sum(num(u, "cost") for u in usage) / n, RATE)}
+
+
+def turns_per_merged_issue(usage, merged_issues):
+    """sum(turns) / |MI|, turns = u.turns if an int else 1; None if |MI| = 0."""
+    if not merged_issues:
+        return None
+    return round(sum(u["turns"] if isinstance(u.get("turns"), int) else 1 for u in usage) / len(merged_issues), RATE)
+
+
+def waste_rate(usage, merged_issues, wasted_issues, reverted_prs):
+    """Waste: pr in R; or pr None with issue in W - MI; or issue/role "revert". Useful: not waste, issue in MI.
+    rate = sum(tokens(waste)) / sum(tokens(waste + useful)); None if 0. partial = blocked_issues unmapped."""
+    def is_waste(u):
+        hit = u["pr"] in reverted_prs if u["pr"] is not None else u["issue"] in wasted_issues - merged_issues
+        return hit or u["issue"] == "revert" or u.get("role") == "revert"
+
+    waste = sum(row_tokens(u) for u in usage if is_waste(u))
+    useful = sum(row_tokens(u) for u in usage if not is_waste(u) and u["issue"] in merged_issues)
+    return {"rate": round(waste / (waste + useful), RATE) if waste + useful else None,
+            "partial": FIELD_MAP["blocked_issues"] is None}
+
+
+def compute_kpis(daily_rows, usage_rows, revert_rows, window):
+    """KPIs and input counts for window (t0, t1); as_of = t1."""
+    t0, t1 = window
+    all_prs = merged_records(daily_rows)
+    reverted = revert_set(all_prs, revert_rows, t1)
+    prs = [p for p in all_prs if t0 <= p["merged_at_ms"] < t1 and not p["is_revert"]]
+    effective = [p for p in prs if p["pr"] not in reverted]
+    merged = {p["issue"] for p in effective} - {None}
+    usage, usage_bad_at = usage_window(usage_rows, window)
+    days = [r for r in daily_rows if (ms := day_ms(r.get("date"))) is not None and t0 <= ms < t1]
+    eh = sum(numeric(fget(r, "effective_hours")) or 0 for r in days)
+    blocked = {norm_issue(x) for r in days if isinstance(v := fget(r, "blocked_issues"), list) for x in v} - {None}
+    wasted = {p["issue"] for p in prs if p["pr"] in reverted} - {None} | blocked
+    return {
+        "kpis": {
+            "first_pass_merge_rate": first_pass_merge_rate(prs, reverted),
+            "effective_throughput": effective_throughput(prs, reverted, eh if all_prs else None),
+            "effective_lead_time_ms": lead_time_stats(prs, reverted),
+            "cache_hit_rate": cache_hit_rate(usage),
+            "tokens_per_merged_issue": tokens_per_merged_issue(usage, merged),
+            "turns_per_merged_issue": turns_per_merged_issue(usage, merged),
+            "waste_rate": waste_rate(usage, merged, wasted, reverted),
+        },
+        "inputs": {"merged_raw": len(prs), "merged_effective": len(effective),
+                   "reverted": len(prs) - len(effective), "merged_issues": len(merged),
+                   "usage_rows": len(usage), "usage_bad_at": usage_bad_at},
+    }
+
+
+def render_md(kpi):
+    """Markdown table; null -> —, rates xx.x%, ms h:mm, partial flagged."""
+    k, i, w = kpi["kpis"], kpi["inputs"], kpi["window"]
+    tok, cache, lead, waste = k["tokens_per_merged_issue"], k["cache_hit_rate"], k["effective_lead_time_ms"], k["waste_rate"]
+    pct = lambda v: "—" if v is None else f"{v * 100:.1f}%"
+    dec = lambda v, nd=2: "—" if v is None else f"{v:.{nd}f}"
+    cnt = lambda v: "—" if v is None else f"{v:,}"
+    hm = lambda ms: "—" if ms is None else f"{round(ms / 60000) // 60}:{round(ms / 60000) % 60:02d}"
+    rows = [
+        ("First-pass merge rate", pct(k["first_pass_merge_rate"]), f"{i['merged_effective']} effective merges"),
+        ("Effective throughput (merges/day)", dec(k["effective_throughput"]), f"raw {i['merged_raw']}, reverted {i['reverted']}"),
+        ("Effective lead time median / p90", f"{hm(lead['median_ms'])} / {hm(lead['p90_ms'])}", f"n={lead['n']}"),
+        ("Cache hit rate", pct(cache["rate"]), f"read share {pct(cache['read_share'])}, rows {cache['rows_covered']}/{cache['rows_total']}"),
+        ("Tokens per merged issue", cnt(tok["tokens"]), f"uncached {cnt(tok['uncached_tokens'])}, cost {dec(tok['cost'], 4)}"),
+        ("Turns per merged issue", dec(k["turns_per_merged_issue"]), f"{i['merged_issues']} merged issues"),
+        ("Waste rate", pct(waste["rate"]) + (" (partial)" if waste["partial"] else ""), "tokens on reverted, blocked or revert rows"),
+    ]
+    head = [f"Window: {w['from']} to {w['to']} ({w['tz']})", "", "| KPI | Value | Basis |", "| --- | --- | --- |"]
+    return "\n".join(head + [f"| {a} | {b} | {c} |" for a, b, c in rows]) + "\n"
+
+
+def write_atomic(path, body):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(body)
+    os.replace(tmp, path)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="rt-kpi")
+    ap.add_argument("--state", help="state dir (default: $RT_HOME/state, RT_HOME defaults to ~/rt-loop)")
+    ap.add_argument("--from", dest="frm", type=date.fromisoformat)
+    ap.add_argument("--to", type=date.fromisoformat)
+    ap.add_argument("--daily")
+    ap.add_argument("--usage")
+    ap.add_argument("--reverts")
+    ap.add_argument("--out", help="PATH or - for stdout (default: <state>/metrics/kpi.json; stdout for md)")
+    ap.add_argument("--format", choices=("json", "md"), default="json")
+    a = ap.parse_args(argv)
+    state = Path(a.state) if a.state else Path(os.environ.get("RT_HOME") or Path.home() / "rt-loop") / "state"
+    to = a.to or datetime.now(PST).date() - timedelta(days=1)
+    frm = a.frm or to - timedelta(days=6)
+    if frm > to:
+        ap.error("--from is after --to")
+    window = (day_ms(frm.isoformat()), day_ms((to + timedelta(days=1)).isoformat()))
+    daily, daily_bad = load_jsonl(a.daily or state / "metrics" / "daily.jsonl")
+    usage, usage_bad = load_jsonl(a.usage or state / "usage-ledger.jsonl")
+    kpi = compute_kpis(daily, usage, load_jsonl(a.reverts)[0], window)
+    kpi["inputs"].update(daily_bad_lines=daily_bad, usage_bad_lines=usage_bad)
+    out = {"schema": 1, "window": {"from": frm.isoformat(), "to": to.isoformat(), "tz": "America/Los_Angeles"}, **kpi}
+    body = render_md(out) if a.format == "md" else json.dumps(out, indent=2, ensure_ascii=False) + "\n"
+    dest = a.out or ("-" if a.format == "md" else str(state / "metrics" / "kpi.json"))
+    if dest == "-":
+        sys.stdout.write(body)
+    else:
+        write_atomic(Path(dest), body)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
