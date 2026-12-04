@@ -12,7 +12,7 @@ const KPI = join(bin, 'rt-kpi');
 const REPORT = join(bin, 'rt-metrics-report');
 // Loads rt-kpi as a module and maps the per-PR adapter keys to themselves, so PR-level fixtures get through.
 const SHIM = `import importlib.machinery as m, importlib.util as u, sys
-ld = m.SourceFileLoader("rt_kpi", sys.argv[1]); mod = u.module_from_spec(u.spec_from_loader("rt_kpi", ld)); ld.exec_module(mod)
+sys.dont_write_bytecode = True; ld = m.SourceFileLoader("rt_kpi", sys.argv[1]); mod = u.module_from_spec(u.spec_from_loader("rt_kpi", ld)); ld.exec_module(mod)
 mod.FIELD_MAP.update({k: k for k in ("merged_prs", "pr", "issue", "merged_at", "first_pass", "issue_s", "effective_lead_ms", "title", "branch", "blocked_issues", "reverts_pr")})
 sys.exit(mod.main(sys.argv[2:]))`;
 const WIN = ['--from', '2026-11-12', '--to', '2026-11-12'];
