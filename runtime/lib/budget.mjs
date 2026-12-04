@@ -6,7 +6,7 @@ const DECISION = { wakes: 'stop', delegateAttempts: 'stop', reviewRounds: 'ask',
 const COUNT_KEYS = ['wakes', 'delegateAttempts', 'reviewRounds'];
 
 export function freshCounters(id) {
-  return { id, wakes: 0, delegateAttempts: 0, reviewRounds: 0, wallStartedAt: null, terminal: null, ownerExtraRoundApproved: false, notified: false };
+  return { id, wakes: 0, delegateAttempts: 0, reviewRounds: 0, wallStartedAt: null, terminal: null, ownerExtraRoundApproved: false, notified: false, tokenWarned: false };
 }
 
 // Counting happens only while not terminal; the first event starts the wall clock.
@@ -35,6 +35,15 @@ export function checkBudget(c, limits, { now, maxWallMs = Infinity, hasPullReque
   return { decision, reason: c.terminal, notifyOnce, counters: notifyOnce ? { ...c, notified: true } : c };
 }
 
+// Output-token cap per issue. cap 0 disables it. Warns once when used reaches warnRatio * cap; stops at the cap.
+// Returns { decision, reason, used, cap, counters }; the caller saves `counters` when it changed.
+export function checkTokenBudget(c, { used, cap, warnRatio }) {
+  if (cap === 0) return { decision: 'continue', reason: 'disabled', used, cap, counters: c };
+  if (used >= cap) return { decision: 'stop', reason: 'budget_exceeded', used, cap, counters: c };
+  if (used >= warnRatio * cap && !c.tokenWarned) return { decision: 'warn', reason: 'token_warning', used, cap, counters: { ...c, tokenWarned: true } };
+  return { decision: 'continue', reason: 'within budget', used, cap, counters: c };
+}
+
 export function approveExtraReviewRound(c) {
   return { ...c, ownerExtraRoundApproved: true, terminal: c.terminal === 'reviewRounds' ? null : c.terminal };
 }
@@ -56,7 +65,8 @@ export async function loadBudget(path, id) {
   const ok = c !== null && typeof c === 'object' && COUNT_KEYS.every((k) => isCount(c[k]))
     && (c.wallStartedAt === null || Number.isFinite(c.wallStartedAt))
     && (c.terminal === null || typeof c.terminal === 'string')
-    && typeof c.ownerExtraRoundApproved === 'boolean' && typeof c.notified === 'boolean';
+    && typeof c.ownerExtraRoundApproved === 'boolean' && typeof c.notified === 'boolean'
+    && (c.tokenWarned === undefined || typeof c.tokenWarned === 'boolean');
   if (!ok) throw new Error(`Malformed budget state: ${path}`);
-  return c;
+  return { tokenWarned: false, ...c };
 }

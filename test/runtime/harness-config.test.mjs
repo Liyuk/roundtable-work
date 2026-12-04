@@ -27,8 +27,9 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: process.argv.slice
 // A settings table whose developer is a dispatch row on `harness`; other roles are native (omitted).
 const tableWith = (dir, developer, chief) => {
   const file = join(dir, `harness.config.json`);
-  const roles = { developer: { mode: 'dispatch', harness: developer, model: 'vendor/developer-model' } };
-  if (chief) roles.chief = { mode: 'dispatch', harness: chief, model: 'vendor/chief-model' };
+  const family = (harness, label) => (harness === 'codex' ? {} : { family: label });
+  const roles = { developer: { mode: 'dispatch', harness: developer, ...family(developer, 'haiku'), model: 'vendor/developer-model' } };
+  if (chief) roles.chief = { mode: 'dispatch', harness: chief, ...family(chief, 'sonnet'), model: 'vendor/chief-model', ...(chief === 'codex' && { familyOverride: 'test fixture: chief on codex for launch-argv check' }) };
   const table = { version: 1, defaultMode: 'native', mainSession: 'host-agent', roles, implementerRole: 'developer', deny: [] };
   return writeFile(file, JSON.stringify(table)).then(() => file);
 };
@@ -48,7 +49,7 @@ test('the in-repo config is native for every role, with no dispatch rows, and ro
 test('the config accepts a legacy role key and canonicalizes it to the new name', withDir(async (dir) => {
   const file = join(dir, 'harness.config.json');
   const table = JSON.parse(await readFile(await tableWith(dir, 'pi'), 'utf8'));
-  table.roles = { crosscheck: { mode: 'dispatch', harness: 'pi', model: 'vendor/reviewer-model' } };
+  table.roles = { crosscheck: { mode: 'dispatch', harness: 'pi', family: 'haiku', model: 'vendor/reviewer-model' } };
   await writeFile(file, JSON.stringify(table));
   const loaded = await loadHarnessConfig(file);
   assert.equal(loaded.roles.reviewer.harness, 'pi');
@@ -74,11 +75,11 @@ test('switching the implementer harness from pi to codex changes the launched ar
 
   const pi = implementerLaunch({ config: piConfig, facts, command: fakePi.bin, spawnFn: spawn, env });
   const codex = implementerLaunch({ config: codexConfig, facts, command: fakeCodex.bin, spawnFn: spawn, env });
-  assert.equal(await pi.launch({ workspace: dir, sessionId: 's1', resume: false, prompt: 'P' }), 0);
-  assert.equal(await codex.launch({ workspace: dir, sessionId: 's1', resume: false, prompt: 'P' }), 0);
+  assert.equal(await pi.launch({ workspace: dir, sessionId: 's1', resume: false, prompt: 'P', model: 'vendor/developer-model' }), 0);
+  assert.equal(await codex.launch({ workspace: dir, sessionId: 's1', resume: false, prompt: 'P', model: 'vendor/developer-model' }), 0);
 
-  assert.deepEqual(JSON.parse((await readFile(fakePi.log, 'utf8')).trim()).argv, ['--session-id', 's1', '-p', 'P']);
-  assert.deepEqual(JSON.parse((await readFile(fakeCodex.log, 'utf8')).trim()).argv, ['exec', 'P']);
+  assert.deepEqual(JSON.parse((await readFile(fakePi.log, 'utf8')).trim()).argv, ['--session-id', 's1', '--model', 'vendor/developer-model', '-p', 'P']);
+  assert.deepEqual(JSON.parse((await readFile(fakeCodex.log, 'utf8')).trim()).argv, ['exec', '-m', 'vendor/developer-model', '-C', dir, '-s', 'workspace-write', '--', 'P']);
 }));
 
 test('the implementer model is the developer dispatch row', withDir(async (dir) => {
@@ -123,13 +124,14 @@ test('chief default launch takes its harness from roles.chief: switching pi to c
   const argvOf = async (log) => JSON.parse((await readFile(log, 'utf8')).trim()).argv;
 
   await runChief('pi');
-  const [flag, sessionId, p, prompt] = await argvOf(fakePi.log);
-  assert.deepEqual([flag, p], ['--session-id', '-p']);
+  const [flag, sessionId, modelFlag, model, p, prompt] = await argvOf(fakePi.log);
+  assert.deepEqual([flag, modelFlag, model, p], ['--session-id', '--model', 'vendor/chief-model', '-p']);
   assert.ok(sessionId && prompt);
 
   await runChief('codex');
-  const [sub, codexPrompt, ...extra] = await argvOf(fakeCodex.log);
-  assert.equal(sub, 'exec');
-  assert.ok(codexPrompt);
-  assert.deepEqual(extra, []);
+  const argv = await argvOf(fakeCodex.log);
+  assert.deepEqual(argv.slice(0, 7), ['exec', '-m', 'vendor/chief-model', '-C', join(dir, 'codex'), '-s', 'workspace-write']);
+  assert.equal(argv[7], '--');
+  assert.ok(argv[8]);
+  assert.equal(argv.length, 9);
 }));

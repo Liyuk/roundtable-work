@@ -7,6 +7,7 @@ import { createAdapterLauncher } from '../runtime/lib/agent-adapter.mjs';
 import { dispatchTarget, loadHarnessConfig } from '../runtime/lib/harness.mjs';
 import { IN_REPO_DIR, resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
 import { loadRouting, renderRolePrompt, routingFacts } from '../runtime/lib/routing.mjs';
+import { createSessionStore } from '../runtime/lib/session-store.mjs';
 import { buildReviewerPrompt } from '../runtime/lib/reviewer-session.mjs';
 import { recordUsageRow } from '../runtime/lib/usage-ledger.mjs';
 
@@ -26,7 +27,8 @@ async function launchRole(argv, deps, role, promptOf) {
   const workspace = flag(argv, '--workspace');
   if (!workspace) { stderr.write(`missing --workspace\n${USAGE}`); return 1; }
   try {
-    const config = await loadHarnessConfig(flag(argv, '--config') ?? harnessConfig, readFile, await projectPathsOf(workspace, env));
+    const paths = await projectPathsOf(workspace, env);
+    const config = await loadHarnessConfig(flag(argv, '--config') ?? harnessConfig, readFile, paths);
     const name = role(config);
     const routing = flag(argv, '--routing');
     const facts = routing ? routingFacts(await loadRouting(routing), now) : null;
@@ -35,7 +37,9 @@ async function launchRole(argv, deps, role, promptOf) {
     // Usage rows go to the workspace state root; the issue comes from RT_ISSUE, and no row is recorded without one.
     const root = join(workspace, IN_REPO_DIR);
     const recordUsage = (row) => mkdir(root, { recursive: true }).then(() => recordUsageRow(root, row));
-    const launch = createAdapterLauncher({ adapter: target.adapter, command: target.command, env, spawnFn, recordUsage });
+    // Thread ids go to the project's sessions dir; a workspace that is not a repo keeps them under its state root.
+    const sessionStore = createSessionStore(paths?.sessionsDir ?? join(root, 'sessions'));
+    const launch = createAdapterLauncher({ adapter: target.adapter, command: target.command, env, spawnFn, recordUsage, sessionStore });
     return await launch({ workspace, sessionId: randomId(), resume: false, prompt, issue: env.RT_ISSUE, role: name, model: target.model });
   } catch (err) {
     stderr.write(`${err.message}\n`);

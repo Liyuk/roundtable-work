@@ -191,7 +191,7 @@ test('createAdapterLauncher passes RT_GH_PROXY_SOCKET and no GH_/GITHUB_ keys to
     spawnFn,
     proxySocket: '/tmp/rt-proxy.sock',
   });
-  assert.equal(await launch({ workspace: '.', sessionId: 's', resume: false, prompt: 'p' }), 0);
+  assert.equal(await launch({ workspace: '.', sessionId: 's', resume: false, prompt: 'p', model: 'm' }), 0);
   assert.equal(seen.RT_GH_PROXY_SOCKET, '/tmp/rt-proxy.sock');
   assert.equal(seen.PATH, '/usr/bin');
   assert.equal(Object.keys(seen).some((k) => /^(GH|GITHUB)_/.test(k)), false);

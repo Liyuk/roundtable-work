@@ -205,6 +205,9 @@ def usage_section() -> str:
 
 
 def main() -> int:
+    if "--kpi" in sys.argv[1:]:
+        rest = [a for a in sys.argv[1:] if a != "--kpi"]
+        os.execv(sys.executable, [sys.executable, str(Path(__file__).with_name("rt-kpi")), "--format", "md", *rest])
     if "--usage" in sys.argv[1:]:
         print(usage_section())
         return 0

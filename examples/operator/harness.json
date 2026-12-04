@@ -3,13 +3,13 @@
   "defaultMode": "native",
   "mainSession": "host-agent",
   "roles": {
-    "chief": { "mode": "dispatch", "harness": "pi", "model": "model-chief" },
-    "researcher": { "mode": "dispatch", "harness": "pi", "model": "model-research" },
-    "developer": { "mode": "dispatch", "harness": "pi", "model": "model-dev" },
-    "fixer": { "mode": "dispatch", "harness": "pi", "model": "model-fix" },
-    "reviewer": { "mode": "dispatch", "harness": "pi", "model": "model-review-strong" },
-    "verifier": { "mode": "dispatch", "harness": "pi", "model": "model-verify" },
-    "security": { "mode": "dispatch", "harness": "pi", "model": "model-security" }
+    "chief": { "mode": "dispatch", "harness": "pi", "family": "opus", "model": "model-chief" },
+    "researcher": { "mode": "dispatch", "harness": "pi", "family": "sonnet", "model": "model-research" },
+    "developer": { "mode": "dispatch", "harness": "pi", "family": "haiku", "model": "model-dev" },
+    "fixer": { "mode": "dispatch", "harness": "pi", "family": "haiku", "model": "model-fix" },
+    "reviewer": { "mode": "dispatch", "harness": "pi", "family": "haiku", "model": "model-review-strong" },
+    "verifier": { "mode": "dispatch", "harness": "pi", "family": "haiku", "model": "model-verify" },
+    "security": { "mode": "dispatch", "harness": "pi", "family": "haiku", "model": "model-security" }
   },
   "implementerRole": "developer",
   "deny": []

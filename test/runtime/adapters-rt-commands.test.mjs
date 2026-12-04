@@ -36,9 +36,9 @@ for (const name of ['pi', 'codex']) {
   test(`AC1 ${name}: start then resume through the front Chief with fake provider keeps one session`, withWs(async (dir) => {
     const fake = await fakeProvider(dir, name);
     const launch = createAdapterLauncher({ adapter: ADAPTERS[name], command: fake.bin, spawnFn: spawn });
-    const first = await startFrontChief({ workspace: dir, rolePrompt: ROLE, anchorRoot: ANCHOR, launch });
+    const first = await startFrontChief({ workspace: dir, rolePrompt: ROLE, anchorRoot: ANCHOR, launch, model: 'model-chief' });
     const before = await statusOf(dir);
-    const second = await startFrontChief({ workspace: dir, rolePrompt: ROLE, anchorRoot: ANCHOR, launch });
+    const second = await startFrontChief({ workspace: dir, rolePrompt: ROLE, anchorRoot: ANCHOR, launch, model: 'model-chief' });
     assert.equal(first.started, true);
     assert.equal(second.started, true);
     assert.equal(first.resume, false);
@@ -48,7 +48,9 @@ for (const name of ['pi', 'codex']) {
     const runs = await readLog(fake.log);
     assert.equal(runs.length, 2);
     assert.ok(runs[0].argv.at(-1).startsWith(ROLE), 'prompt is the last argv element');
-    assert.ok(runs[1].argv.includes(first.sessionId), 'resume passes the same session id');
+    // pi receives the runtime session id on resume; codex never does (its thread id is not the runtime id).
+    if (name === 'pi') assert.ok(runs[1].argv.includes(first.sessionId), 'resume passes the same session id');
+    else assert.ok(!runs[1].argv.includes(first.sessionId), 'codex never receives the runtime session id');
   }));
 }
 
@@ -70,7 +72,7 @@ test('AC3: the child environment has no GitHub token keys', withWs(async (dir) =
   const fake = await fakeProvider(dir, 'pi');
   const env = { PATH: process.env.PATH, GH_TOKEN: 'test-token', GITHUB_TOKEN: 'test-token', GH_ENTERPRISE_TOKEN: 'test-token' };
   const launch = createAdapterLauncher({ adapter: ADAPTERS.pi, command: fake.bin, env, spawnFn: spawn });
-  await launch({ workspace: dir, sessionId: 's1', resume: false, prompt: 'p' });
+  await launch({ workspace: dir, sessionId: 's1', resume: false, prompt: 'p', model: 'model-chief' });
   const [run] = await readLog(fake.log);
   assert.ok(run.envKeys.includes('PATH'));
   assert.deepEqual(run.envKeys.filter((k) => /^(GH|GITHUB)_/.test(k)), []);
@@ -91,5 +93,5 @@ test('selectAdapter: known names return the adapter, unknown names throw naming 
 
 test('launcher rejects when the command cannot be spawned', async () => {
   const launch = createAdapterLauncher({ adapter: ADAPTERS.pi, command: '/nonexistent/rt-no-such-binary', spawnFn: spawn });
-  await assert.rejects(launch({ workspace: tmpdir(), sessionId: 's', resume: false, prompt: 'p' }), /ENOENT/);
+  await assert.rejects(launch({ workspace: tmpdir(), sessionId: 's', resume: false, prompt: 'p', model: 'm' }), /ENOENT/);
 });

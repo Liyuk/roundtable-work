@@ -27,7 +27,7 @@ async function chiefDispatch(dir) {
   await mkdir(bins, { recursive: true });
   await writeFile(join(bins, 'pi'), '');
   const harnessConfig = join(dir, 'harness.config.json');
-  await writeFile(harnessConfig, JSON.stringify({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles: { chief: { mode: 'dispatch', harness: 'pi', model: 'example/chief-model' } }, implementerRole: 'developer' }));
+  await writeFile(harnessConfig, JSON.stringify({ version: 1, defaultMode: 'native', mainSession: 'host-agent', roles: { chief: { mode: 'dispatch', harness: 'pi', family: 'sonnet', model: 'example/chief-model' } }, implementerRole: 'developer' }));
   return { harnessConfig, env: { PATH: `${bins}:${process.env.PATH}` } };
 }
 
