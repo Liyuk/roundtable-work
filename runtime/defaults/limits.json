@@ -1,5 +1,6 @@
 {
   "maxConcurrentWorkers": 8,
+  "testConcurrency": 8,
   "maxDecideCallsPerIssue": 2,
   "maxFixRoundsPerIssue": 2,
   "maxAttemptsPerAssignment": 2,

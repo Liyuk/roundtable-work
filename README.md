@@ -42,7 +42,7 @@ The `roundtable` command (the package bin; from a clone, `bin/roundtable`) is th
 | `roundtable migrate --repo <path>` | Moves an older in-repo `.roundtable/state/` to the external layout |
 | `roundtable skill install [--with-agents]` / `roundtable skill uninstall` | Installs or removes the skill in the user skill directories only |
 
-`roundtable init` is not available yet (see #606). The layout, the project id rules, and migration are described in [SETUP](SETUP.md#config-and-state-roots).
+`roundtable init` creates the loop home and a limits file with detected defaults (existing files are kept). The layout, the project id rules, and migration are described in [SETUP](SETUP.md#config-and-state-roots).
 
 Installing only writes files. It does not copy `runtime/`, and it does not start any process. Nothing in the repository is changed, so a public repository stays clean.
 

@@ -18,7 +18,7 @@ import { IN_REPO_DIR, configRoot, resolveProjectPaths } from './project-paths.mj
 
 const RULES = {
   limits: {
-    maxConcurrentWorkers: 'min', maxDecideCallsPerIssue: 'min', maxFixRoundsPerIssue: 'min', maxAttemptsPerAssignment: 'min',
+    maxConcurrentWorkers: 'min', testConcurrency: 'min', maxDecideCallsPerIssue: 'min', maxFixRoundsPerIssue: 'min', maxAttemptsPerAssignment: 'min',
     maxWakeupsPerIssue: 'min', maxReviewRoundsPerIssue: 'min', maxSessionMinutes: 'min', maxIssueOutputTokens: 'cap', warnRatio: 'ratio',
     allowAutoFollowups: 'and', requiredVersionRange: 'pin', holdoutCommand: 'overlay',
   },

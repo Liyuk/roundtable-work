@@ -99,11 +99,8 @@ test('skill install writes only under --skill-root and uninstall removes exactly
   assert.deepEqual(await tree(s.base), before);
 });
 
-test('init is not available yet; an unknown command is a usage error', async (t) => {
+test('an unknown command is a usage error', async (t) => {
   const s = await sandbox(t);
-  const init = roundtable(s.env, ['init', '--repo', s.repo]);
-  assert.equal(init.status, 2);
-  assert.match(init.stderr, /roundtable init is not available yet \(#606\)/);
   const unknown = roundtable(s.env, ['bogus'], s.repo);
   assert.equal(unknown.status, 2);
   assert.match(unknown.stderr, /usage: roundtable/);

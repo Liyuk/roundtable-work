@@ -55,7 +55,7 @@ Commands that never write into the repository: `roundtable paths`, `roundtable d
 | `roundtable skill install [--with-agents] [--skill-root <dir>]` | Writes the thin skill to the user skill directories only |
 | `roundtable skill uninstall [--skill-root <dir>]` | Removes only what `skill install` wrote |
 
-`roundtable init` is not available yet (tracked in #606). Exit codes: `0` ok; `1` command or doctor failed; `2` usage error or `--repo` is not a git work tree; `3` fail-closed refusal (invalid config or harness table, unknown harness, missing capability, version-pin mismatch).
+`roundtable init [--repo <p>]` creates the loop home (state, logs, tickets, memory, sessions, worktrees, `project.json`) and `limits.json` in the project config directory, with `maxConcurrentWorkers` detected from CPUs and free memory. An existing `limits.json` is never overwritten. Exit codes: `0` ok; `1` command or doctor failed; `2` usage error or `--repo` is not a git work tree; `3` fail-closed refusal (invalid config or harness table, unknown harness, missing capability, version-pin mismatch).
 
 ### Uninstall
 
