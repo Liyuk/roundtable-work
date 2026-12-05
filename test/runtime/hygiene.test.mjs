@@ -61,6 +61,10 @@ test('runtime code never shells out or touches the network', async () => {
       assert.match(text, /node:child_process/);
       assert.match(text, /execFile/);
       assert.doesNotMatch(text, /\bexec\(/);
+    } else if (file === 'runtime/lib/host-checks.mjs') {
+      // The host probes run gh, pi and codex with argument arrays and no shell; their output is ignored, and there is no network.
+      assert.match(text, /spawn\(file, args, \{ stdio: 'ignore' \}\)/);
+      assert.doesNotMatch(text, /\bexec(File)?\(|shell:/);
     } else if (file === 'runtime/lib/cli.mjs') {
       // The direct-run guard launches the rtd entry for `run` with an argument array and inherited stdio; no shell.
       assert.match(text, /spawn\(process\.execPath, argv,/);
