@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -128,6 +128,18 @@ test('A1: rt-xcheck runs its pi reviewer through bwrap, read-only apart from the
   assert.ok(!binds(calls[0]).some((p) => p.startsWith(`${join(realpathSync(f.rt), 'state')} `)), 'xcheck gets no RT_HOME write paths');
 });
 
+test('A1: the code dir (RT_CODE_DIR) is a read-only bind in writer and reader modes', (t) => {
+  for (const mode of ['rw', 'ro']) {
+    const f = fakeLoop(t, 'pi');
+    const code = join(f.root, 'host');
+    mkdirSync(code);
+    const env = { ...process.env, RT_HOME: f.rt, RT_CODE_DIR: code, RT_BWRAP: f.bw, FAKE_BWRAP_LOG: f.log };
+    const r = spawnSync(join(BIN, 'rt-sandbox'), [mode, f.wd, 'true'], { env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(bwrapCalls(f)[0].join('\n').includes(`--ro-bind\n${realpathSync(code)}\n${realpathSync(code)}`), `${mode}: code dir is read-only`);
+  }
+});
+
 // A2: no bwrap -> the role refuses to start. The fake pi never runs and nothing runs unsandboxed.
 test('A2: with bwrap absent, rt-agent refuses to start the role (non-zero, clear message, no unsandboxed run)', (t) => {
   for (const role of ['developer', 'reviewer']) {
@@ -162,6 +174,30 @@ test('A3: rm -rf "$RT_HOME" inside the sandbox leaves config.env, bin/ and rt-sc
     assert.equal(readFileSync(join(rt, 'config.env'), 'utf8'), 'RT_MODEL=m/x\n', `${mode}: config.env intact`);
     assert.ok(existsSync(join(rt, 'bin', 'rt-agent')), `${mode}: bin/ intact`);
     assert.ok(existsSync(join(rt, 'rt-sched.py')), `${mode}: rt-sched.py intact`);
+  }
+});
+
+// A3 with the code outside RT_HOME (RT_CODE_DIR): deleting RT_HOME and the code files from inside the sandbox leaves the code.
+test('A3: rm -rf "$RT_HOME" inside the sandbox leaves the code dir (RT_CODE_DIR) intact (read-only and writer roles)', realBwrap, (t) => {
+  for (const mode of ['ro', 'rw']) {
+    const root = scratch(t, 'code-');
+    const rt = join(root, 'rt-loop');
+    const code = join(root, 'host');
+    const wd = join(root, 'wd');
+    mkdirSync(join(rt, 'state'), { recursive: true });
+    mkdirSync(join(code, 'bin'), { recursive: true });
+    mkdirSync(wd);
+    writeFileSync(join(rt, 'config.env'), 'RT_MODEL=m/x\n');
+    copyFileSync(join(BIN, 'rt-sandbox'), join(code, 'bin', 'rt-sandbox'));
+    chmodSync(join(code, 'bin', 'rt-sandbox'), 0o755);
+    writeFileSync(join(code, 'rt-sched.py'), 'print("sched")\n');
+    const env = { ...process.env, RT_HOME: rt, RT_CODE_DIR: code };
+    delete env.RT_BWRAP;
+    const r = spawnSync(join(code, 'bin', 'rt-sandbox'), [mode, wd, 'sh', '-c', 'rm -rf "$RT_HOME"; rm -f "$RT_CODE_DIR/rt-sched.py" "$RT_CODE_DIR/bin/rt-sandbox"; echo reached'], { env, encoding: 'utf8' });
+    assert.match(r.stdout, /reached/, `${mode}: the agent command ran: ${r.stderr}`);
+    assert.ok(existsSync(join(code, 'rt-sched.py')), `${mode}: code file intact`);
+    assert.ok(existsSync(join(code, 'bin', 'rt-sandbox')), `${mode}: code bin intact`);
+    assert.equal(readFileSync(join(rt, 'config.env'), 'utf8'), 'RT_MODEL=m/x\n', `${mode}: config.env intact`);
   }
 });
 

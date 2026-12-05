@@ -126,7 +126,7 @@ test('handle_done with an in-progress main Check run posts no owner ask and leav
   writeFileSync(join(home, 'bin', 'rt-timers.mjs'), "import { appendFileSync } from 'node:fs';\nappendFileSync(process.env.H + '/timer.log', process.argv.slice(2).join(' ') + '\\n');\n");
   const r = spawnSync('bash', [], {
     input: HANDLE_DONE_HARNESS,
-    env: { ...process.env, H: home, RT_WORK: join(hostDir, 'rt-work.sh') },
+    env: { ...process.env, H: home, RT_CODE_DIR: home, RT_WORK: join(hostDir, 'rt-work.sh') },
     encoding: 'utf8',
   });
   assert.equal(r.status, 0, r.stderr);

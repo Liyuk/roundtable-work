@@ -38,10 +38,13 @@ const readText = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : unde
 /** A /proc file's text; undefined when it cannot be read. */
 const readProc = (file) => { try { return readFileSync(file, 'utf8'); } catch { return undefined; } };
 
-/** Host sample: 1-minute load, CPU count, MemAvailable ratio (falls back to os.freemem/totalmem), MemAvailable MiB and memory PSI some avg60. */
-const hostSample = () => {
-  const meminfo = readProc('/proc/meminfo');
-  return { load1: loadavg()[0], cpus: cpus().length, memAvailableRatio: readMemAvailableRatio(meminfo, freemem() / totalmem()), memAvailableMiB: readMemAvailableMiB(meminfo), memPsiAvg60: readPsiSomeAvg60(readProc('/proc/pressure/memory')) };
+/** Host sample: 1-minute load and CPU count; on Linux also MemAvailable ratio and MiB and memory PSI some avg60 from /proc. */
+export const hostSample = ({ platform = process.platform, proc = readProc, free = freemem, total = totalmem } = {}) => {
+  const linux = platform === 'linux';
+  const meminfo = linux ? proc('/proc/meminfo') : undefined;
+  // On macOS os.freemem() counts free pages only, so the ratio reads low (about 0.02) and the guard trips early, capping workers
+  // at the minimum. It never overstates free memory.
+  return { load1: loadavg()[0], cpus: cpus().length, memAvailableRatio: readMemAvailableRatio(meminfo, free() / total()), memAvailableMiB: readMemAvailableMiB(meminfo), memPsiAvg60: linux ? readPsiSomeAvg60(proc('/proc/pressure/memory')) : undefined };
 };
 
 /** Replaces the file atomically: write a temp file in the same directory, then rename it over the target. */

@@ -85,6 +85,8 @@ function sandbox(t) {
   cpSync(join(hostDir, 'config.env.example'), join(rt, 'config.env'));
   writeFileSync(join(rt, 'bin', 'rt-agent'), FAKE_AGENT, { mode: 0o755 });
   chmodSync(join(rt, 'bin', 'rt-decision-parse'), 0o755);
+  cpSync(join(rt, 'bin'), join(src, 'bin'), { recursive: true });
+  cpSync(join(rt, "bin"), join(src, "bin"), { recursive: true });
   const fakebin = join(dir, 'fakebin');
   mkdirSync(fakebin);
   writeFileSync(join(fakebin, 'gh'), FAKE_GH, { mode: 0o755 });
