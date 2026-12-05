@@ -28,7 +28,9 @@ sys.path.insert(0, HERE)   # drift.py lives beside this file (also when loaded b
 import drift   # host script drift vs origin/main (#653)
 import idle_source   # idle task sourcing rules (#555)
 CODE_DIR = os.path.abspath(os.path.expanduser(os.environ.get("RT_CODE_DIR") or HERE))
-RT_HOME = os.path.abspath(os.path.expanduser(os.environ.get("RT_HOME") or "~/rt-loop"))
+if not os.environ.get("RT_HOME"):
+    sys.exit("rt-sched: RT_HOME must be set")
+RT_HOME = os.path.abspath(os.path.expanduser(os.environ["RT_HOME"]))
 GH = os.environ.get("RT_GH_REAL", "/usr/bin/gh")
 GH_READ_TIMEOUT = 60   # s per gh read call (#652)
 GH_JITTER = 2.0        # s, upper bound of the pause before the one retry of a failed read

@@ -4,7 +4,7 @@
 # post-processing (decide / decompose / ask / gates / auto-merge / labels) with the REAL gh. Pi agents only see bin/gh.
 # --gate-only: PR sweep mode: the PR already exists; sync main, run the gates, wait for CI and merge. If the gates fail
 #              or main conflicts, it falls through to the normal Chief wake loop with SUPERVISOR.md.
-# Holds locks/<n>.lock (flock) for its whole life. RT_HOME (state) comes from the environment (default $HOME/rt-loop); code comes from RT_CODE_DIR (default this script's dir).
+# Holds locks/<n>.lock (flock) for its whole life. RT_HOME (state) comes from the environment; code comes from RT_CODE_DIR (default this script's dir).
 set -uo pipefail
 n=""; base_arg=""; GATE_ONLY=0
 for a in "$@"; do
@@ -14,7 +14,7 @@ for a in "$@"; do
   esac
 done
 [[ "$n" =~ ^[0-9]+$ ]] || { echo "usage: rt-work.sh <issue-n> [base-branch] [--gate-only]" >&2; exit 2; }
-RT_HOME="${RT_HOME:-$HOME/rt-loop}"; export RT_HOME
+RT_HOME="${RT_HOME:?RT_HOME must be set}"; export RT_HOME
 RT_CODE_DIR="${RT_CODE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"; export RT_CODE_DIR
 BRIDGE_JS="$RT_CODE_DIR/outbox-bridge.mjs"
 set -a; . "$RT_HOME/config.env"; set +a
