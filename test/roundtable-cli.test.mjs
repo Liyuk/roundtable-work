@@ -113,3 +113,62 @@ test('run launches the rtd entry and exits with its code', async (t) => {
   assert.equal(r.status, 2);
   assert.match(r.stderr, /usage: rtd\.mjs --work-root/);
 });
+
+async function writeHeartbeatAt(s, text) {
+  const paths = JSON.parse(roundtable(s.env, ['paths', '--json', '--repo', s.repo]).stdout);
+  await mkdir(join(paths.heartbeatFile, '..'), { recursive: true });
+  await writeFile(paths.heartbeatFile, text);
+}
+
+test('status prints the heartbeat summary and exits 0 for a valid heartbeat', async (t) => {
+  const s = await sandbox(t);
+  const hb = {
+    schemaVersion: 1,
+    writtenAt: 1800000000000,
+    daemon: { pid: 1, lastCycleAt: 1800000000000, state: 'running' },
+    frontChief: { session: 'x', lastTurnAt: 1800000000000, state: 'idle' },
+    lastMaterialProgress: { kind: 'commit', ref: 'abc', at: 1800000000000 },
+  };
+  await writeHeartbeatAt(s, JSON.stringify(hb));
+  const r = roundtable(s.env, ['status', '--repo', s.repo]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^writtenAt: 2027-01-15T08:00:00\.000Z$/m);
+  assert.match(r.stdout, /^daemon state: running$/m);
+  assert.match(r.stdout, /^frontChief state: idle$/m);
+  assert.match(r.stdout, /^lastMaterialProgress: commit at 2027-01-15T08:00:00\.000Z$/m);
+});
+
+test('status with no heartbeat is a one-line stderr message and exit 1', async (t) => {
+  const s = await sandbox(t);
+  const r = roundtable(s.env, ['status', '--repo', s.repo]);
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /^roundtable status: no heartbeat at \S+\n$/);
+  assert.doesNotMatch(r.stderr, /\n\s+at /);
+});
+
+test('status with an invalid heartbeat names the reason and exit 1', async (t) => {
+  const s = await sandbox(t);
+  await writeHeartbeatAt(s, JSON.stringify({ schemaVersion: 1, writtenAt: 'soon' }));
+  const r = roundtable(s.env, ['status', '--repo', s.repo]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^roundtable status: invalid heartbeat at \S+: invalid-schema \(writtenAt\)\n$/);
+  assert.doesNotMatch(r.stderr, /\n\s+at /);
+});
+
+test('status with a heartbeat time outside the Date range names the field and exit 1', async (t) => {
+  const s = await sandbox(t);
+  const hb = {
+    schemaVersion: 1,
+    writtenAt: 1e20,
+    daemon: { pid: 1, lastCycleAt: 1800000000000, state: 'running' },
+    frontChief: { session: 'x', lastTurnAt: 1800000000000, state: 'idle' },
+    lastMaterialProgress: null,
+  };
+  await writeHeartbeatAt(s, JSON.stringify(hb));
+  const r = roundtable(s.env, ['status', '--repo', s.repo]);
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /^roundtable status: invalid heartbeat at \S+: invalid-time \(writtenAt\)\n$/);
+  assert.doesNotMatch(r.stderr, /\n\s+at /);
+});
