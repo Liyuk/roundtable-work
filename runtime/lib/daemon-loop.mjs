@@ -42,8 +42,9 @@ const readProc = (file) => { try { return readFileSync(file, 'utf8'); } catch { 
 export const hostSample = ({ platform = process.platform, proc = readProc, free = freemem, total = totalmem } = {}) => {
   const linux = platform === 'linux';
   const meminfo = linux ? proc('/proc/meminfo') : undefined;
-  // os.freemem() on macOS counts free pages only, so it is not a memory signal there; no memory vote off Linux.
-  return { load1: loadavg()[0], cpus: cpus().length, memAvailableRatio: linux ? readMemAvailableRatio(meminfo, free() / total()) : undefined, memAvailableMiB: readMemAvailableMiB(meminfo), memPsiAvg60: linux ? readPsiSomeAvg60(proc('/proc/pressure/memory')) : undefined };
+  // On macOS os.freemem() counts free pages only, so the ratio reads low (about 0.02) and the guard trips early, capping workers
+  // at the minimum. It never overstates free memory.
+  return { load1: loadavg()[0], cpus: cpus().length, memAvailableRatio: readMemAvailableRatio(meminfo, free() / total()), memAvailableMiB: readMemAvailableMiB(meminfo), memPsiAvg60: linux ? readPsiSomeAvg60(proc('/proc/pressure/memory')) : undefined };
 };
 
 /** Replaces the file atomically: write a temp file in the same directory, then rename it over the target. */

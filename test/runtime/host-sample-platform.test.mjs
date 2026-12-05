@@ -12,11 +12,11 @@ function procStub(files) {
   return { proc, asked };
 }
 
-test('on darwin the host sample reads no /proc file and gives no memory vote', () => {
+test('on darwin the host sample reads no /proc file and the ratio is os free over total', () => {
   const { proc, asked } = procStub({ '/proc/meminfo': MEMINFO, '/proc/pressure/memory': PSI });
   const s = hostSample({ platform: 'darwin', proc, free: () => 2, total: () => 8 });
   assert.deepEqual(asked, []);
-  assert.equal(s.memAvailableRatio, undefined);
+  assert.equal(s.memAvailableRatio, 0.25);
   assert.equal(s.memAvailableMiB, undefined);
   assert.equal(s.memPsiAvg60, undefined);
 });

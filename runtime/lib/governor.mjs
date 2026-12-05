@@ -37,7 +37,7 @@ export function createGovernor({ min, max, load, memory }) {
     step({ load1, cpus, memAvailableRatio }) {
       const ratio = load1 / cpus;
       const isHot = ratio > load.high || memAvailableRatio < memory.minRatio;
-      const isCool = ratio < load.low && (memAvailableRatio === undefined || memAvailableRatio > memory.okRatio);
+      const isCool = ratio < load.low && memAvailableRatio > memory.okRatio;
       hot = isHot ? hot + 1 : 0;
       cool = isCool ? cool + 1 : 0;
       if (hot >= HOT_CYCLES) { cap = Math.max(min, cap - 1); hot = cool = 0; }

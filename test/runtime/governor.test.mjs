@@ -45,17 +45,6 @@ test('memory below minRatio counts as hot even with idle load', () => {
   assert.equal(gov.step(lowMem), 3);
 });
 
-test('an undefined memAvailableRatio is no memory vote: load alone steps the cap down and back up', () => {
-  const gov = createGovernor(CONFIG);
-  const noMem = { load1: 0.1, cpus: 2, memAvailableRatio: undefined };
-  const hotLoad = { load1: 10, cpus: 2, memAvailableRatio: undefined };
-  gov.step(hotLoad);
-  assert.equal(gov.step(hotLoad), 3);
-  assert.equal(gov.step(noMem), 3);
-  assert.equal(gov.step(noMem), 3);
-  assert.equal(gov.step(noMem), 4);
-});
-
 test('alternating hot and cool cycles do not change the cap', () => {
   const gov = createGovernor(CONFIG);
   const seen = [];
