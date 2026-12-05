@@ -9,4 +9,5 @@
 - Checks not run and why:
 - Incomplete items, risks and unknown external side effects:
 - Items that require a human or Chief decision:
+- Decision trace (append-only pointer): .roundtable/state/decision-trace.tsv
 - Recommended next steps:
