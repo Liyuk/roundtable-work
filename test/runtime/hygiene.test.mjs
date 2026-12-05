@@ -67,7 +67,7 @@ test('runtime code never shells out or touches the network', async () => {
       assert.doesNotMatch(text, /\bexec(File)?\(|shell:/);
     } else if (file === 'runtime/lib/cli.mjs') {
       // The direct-run guard launches the rtd entry for `run` with an argument array and inherited stdio; no shell.
-      assert.match(text, /spawn\(process\.execPath, argv,/);
+      assert.match(text, /spawn\(command, args, \{ cwd, env, stdio: 'inherit' \}\)/);
       assert.doesNotMatch(text, /\bexec(File)?\(|shell:/);
     } else assert.doesNotMatch(text, /child_process/, file);
     assert.doesNotMatch(text, /\bgh\s+(issue|pr|api|repo|release|label)\b/, file);

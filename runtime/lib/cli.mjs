@@ -15,7 +15,8 @@ const USAGE = `usage: roundtable <command> [--repo <path>]
   init [--repo <path>]                 create the loop home and limits file, then check gh, pi, codex and free disk
   paths [--json]                       print the resolved project paths
   doctor [--json]                      print the doctor report (writes nothing)
-  run [--repo <path>] [-- <rtd args>]  run the rtd loop in the foreground
+  run [--repo <path>] [--keep-awake] [-- <rtd args>]  run the rtd loop in the foreground
+                                       --keep-awake (macOS only) runs rtd under caffeinate -i
   migrate [--repo <path>]              move a legacy in-repo layout to the external layout
   skill install [--with-agents] [--skill-root <dir>]
   skill uninstall [--skill-root <dir>]
@@ -25,6 +26,7 @@ const OPTIONS = {
   json: { type: 'boolean' },
   'with-agents': { type: 'boolean' },
   'skill-root': { type: 'string' },
+  'keep-awake': { type: 'boolean' },
 };
 
 /**
@@ -33,7 +35,7 @@ const OPTIONS = {
  * resolves to its exit code. The direct-run guard below provides it; bin/roundtable only launches this file.
  */
 export async function main(argv, deps = {}) {
-  const { env = process.env, home = homedir(), cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr, launch } = deps;
+  const { env = process.env, home = homedir(), cwd = process.cwd(), platform = process.platform, stdout = process.stdout, stderr = process.stderr, launch } = deps;
   const dash = argv.indexOf('--');
   const args = dash < 0 ? argv : argv.slice(0, dash);
   const passthrough = dash < 0 ? [] : argv.slice(dash + 1);
@@ -66,10 +68,15 @@ export async function main(argv, deps = {}) {
       return failed ? 1 : 0;
     },
     async run() {
+      if (v['keep-awake'] && platform !== 'darwin') {
+        stderr.write('roundtable: --keep-awake is supported on macOS only\n');
+        return 2;
+      }
       const resolved = await paths();
       const external = resolved.layout === 'external';
       const workRoot = external ? resolved.anchorRoot : resolved.inRepoDir;
-      return launch([RTD, '--work-root', workRoot, ...(external ? ['--anchor', '--repo-root', resolved.repoRoot] : []), '--github', '--loop', ...passthrough], { cwd: resolved.repoRoot, env });
+      const wrap = v['keep-awake'] ? ['caffeinate', '-i'] : undefined;
+      return launch([RTD, '--work-root', workRoot, ...(external ? ['--anchor', '--repo-root', resolved.repoRoot] : []), '--github', '--loop', ...passthrough], { cwd: resolved.repoRoot, env, wrap });
     },
     async migrate() {
       const { migrated, leftovers } = await migrateProject({ repoRoot: repo, env, home });
@@ -112,8 +119,9 @@ export async function main(argv, deps = {}) {
   }
 }
 
-const launch = (argv, { cwd, env }) => new Promise((resolve) => {
-  spawn(process.execPath, argv, { cwd, env, stdio: 'inherit' }).on('exit', (code) => resolve(code ?? 1));
+const launch = (argv, { cwd, env, wrap }) => new Promise((resolve) => {
+  const [command, args] = wrap ? [wrap[0], [...wrap.slice(1), process.execPath, ...argv]] : [process.execPath, argv];
+  spawn(command, args, { cwd, env, stdio: 'inherit' }).on('exit', (code) => resolve(code ?? 1));
 });
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2), { launch });

@@ -93,6 +93,7 @@ Notes:
 - The LaunchAgent has `RunAtLoad` and `KeepAlive`, so launchd starts rtd at login and restarts it if it exits.
 - launchd does not load the env file. Put non-secret variables under `EnvironmentVariables` in the plist yourself.
 - The machine must not sleep while rtd runs (for example, run `caffeinate -i` or change the Energy settings).
+- For a foreground run, `roundtable run --keep-awake` runs rtd under `caffeinate -i`. It is off by default and macOS only; on other platforms it is a usage error.
 
 ## Docker
 

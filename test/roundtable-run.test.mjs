@@ -23,12 +23,12 @@ async function sandbox(t) {
 }
 
 // Runs `roundtable run` with a stub launcher that records the child argv instead of spawning rtd.
-async function runWithStub(s, passthrough = []) {
+async function runWithStub(s, passthrough = [], { flags = [], platform } = {}) {
   const calls = [];
   const stdout = { write: () => true };
   const stderr = { write: () => true };
   const launch = async (argv, opts) => { calls.push({ argv, opts }); return 7; };
-  const code = await main(['run', '--repo', s.repo, '--', ...passthrough], { env: s.env, home: join(s.base, 'home'), stdout, stderr, launch });
+  const code = await main(['run', '--repo', s.repo, ...flags, '--', ...passthrough], { env: s.env, home: join(s.base, 'home'), platform, stdout, stderr, launch });
   assert.equal(calls.length, 1);
   return { code, ...calls[0] };
 }
@@ -54,4 +54,29 @@ test('run on a legacy-in-repo layout keeps <repo>/.roundtable as the work root',
   const { argv } = await runWithStub(s, ['--handler', 'h.mjs']);
   assert.equal(workRootOf(argv), join(s.repo, '.roundtable'));
   assert.deepEqual(argv.slice(1), ['--work-root', join(s.repo, '.roundtable'), '--github', '--loop', '--handler', 'h.mjs']);
+});
+
+test('run without --keep-awake launches rtd directly', async (t) => {
+  const s = await sandbox(t);
+  const { opts } = await runWithStub(s, [], { platform: 'darwin' });
+  assert.equal(opts.wrap, undefined);
+});
+
+test('--keep-awake on macOS runs the rtd child under caffeinate -i with the same rtd argv', async (t) => {
+  const s = await sandbox(t);
+  const plain = await runWithStub(s);
+  const kept = await runWithStub(s, [], { flags: ['--keep-awake'], platform: 'darwin' });
+  assert.equal(kept.code, 7);
+  assert.deepEqual(kept.argv, plain.argv);
+  assert.deepEqual(kept.opts.wrap, ['caffeinate', '-i']);
+});
+
+test('--keep-awake on a non-macOS platform is a usage error and launches nothing', async (t) => {
+  const s = await sandbox(t);
+  const calls = [];
+  const errors = [];
+  const code = await main(['run', '--repo', s.repo, '--keep-awake'], { env: s.env, home: join(s.base, 'home'), platform: 'linux', stdout: { write: () => true }, stderr: { write: (text) => errors.push(text) }, launch: async (argv) => { calls.push(argv); return 0; } });
+  assert.equal(code, 2);
+  assert.deepEqual(calls, []);
+  assert.match(errors.join(''), /--keep-awake is supported on macOS only/);
 });
