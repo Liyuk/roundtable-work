@@ -1,4 +1,4 @@
-// Chief and policy prompt selection: $RT_HOME override wins; otherwise the shipped copy next to rt-work.sh. No network; fake agent only.
+// Chief and policy prompt selection: the shipped copy in the code dir next to rt-work.sh; RT_HOME is never a code source. No network; fake agent only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -24,6 +24,7 @@ function sandbox(t) {
   }
   cpSync(join(hostDir, 'config.env.example'), join(rt, 'config.env'));
   writeFileSync(join(rt, 'bin', 'rt-agent'), FAKE_AGENT, { mode: 0o755 });
+  cpSync(join(rt, 'bin'), join(src, 'bin'), { recursive: true });
   const fakebin = join(dir, 'fakebin');
   mkdirSync(fakebin);
   writeFileSync(join(fakebin, 'gh'), FAKE_GH, { mode: 0o755 });
@@ -70,11 +71,11 @@ test('AC4: with no chief-prompt.md in RT_HOME, the Chief wake renders the shippe
   assert.match(prompt, /\b521\b/);
 });
 
-test('AC4: with $RT_HOME/chief-prompt.md present, its content is rendered instead of the shipped copy', (t) => {
+test('AC4: a $RT_HOME/chief-prompt.md is ignored; the code dir copy is rendered', (t) => {
   const { r, prompt } = runWorker(t, { override: 'OVERRIDE-MARKER issue __N__\n' });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(prompt, 'OVERRIDE-MARKER issue 521');
-  for (const l of literalLines(join(hostDir, 'chief-prompt.md'))) assert.ok(!prompt.includes(l), `shipped line leaked: ${l}`);
+  assert.doesNotMatch(prompt, /OVERRIDE-MARKER/);
+  for (const l of literalLines(join(hostDir, 'chief-prompt.md'))) assert.ok(prompt.includes(l), `missing shipped line: ${l}`);
 });
 
 test('AC3: with no policy.md in RT_HOME, the worktree policy is the shipped host/policy.md', (t) => {

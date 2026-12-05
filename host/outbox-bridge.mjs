@@ -9,7 +9,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createGitHubOutboxProvider } from '../runtime/lib/outbox-github.mjs';
 import { openOutbox } from '../runtime/lib/outbox.mjs';
@@ -48,7 +48,7 @@ export function ghWriter({ gh, repo, rtHome }) {
       return JSON.parse(ghRun(['pr', 'view', String(pr), '-R', repo, '--json', 'mergeCommit'])).mergeCommit?.oid;
     },
     // Reverts through the existing mechanism (bin/rt-revert reads state/merges.log under RT_HOME).
-    revertMerge: (mergeSha) => run(join(rtHome, 'bin', 'rt-revert'), [mergeSha], undefined, { ...process.env, RT_HOME: rtHome }),
+    revertMerge: (mergeSha) => run(join(dirname(fileURLToPath(import.meta.url)), 'bin', 'rt-revert'), [mergeSha], undefined, { ...process.env, RT_HOME: rtHome }),
     addLabel: (issue, label) => ghRun(['issue', 'edit', String(issue), '-R', repo, '--add-label', label]),
     removeLabel: (issue, label) => ghRun(['issue', 'edit', String(issue), '-R', repo, '--remove-label', label]),
     pullRequest: async (pr) => {
