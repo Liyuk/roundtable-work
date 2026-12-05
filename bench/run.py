@@ -153,6 +153,9 @@ exit $rc
         pi_dir = os.path.join(self.a.loop, ".pi-agent")
         if os.path.isdir(pi_dir):
             e["PI_CODING_AGENT_DIR"] = pi_dir
+        e.pop("RT_PARALLEL_ACCEPTANCE", None)   # default off, whatever the operator's shell says
+        if self.a.parallel_acceptance:
+            e["RT_PARALLEL_ACCEPTANCE"] = "1"
         return e
 
     # ---------------------------------------------------------- processes ----
@@ -283,6 +286,26 @@ exit $rc
                            cwd=tmp, capture_output=True, text=True)
         return r.returncode == 0
 
+    def receipts(self, role, n=None):
+        """rt-delegate receipts (one log per delegated run) for a role, optionally for one issue's worktree."""
+        return sorted(glob.glob(os.path.join(self.rt, "logs", "delegate", "%s-%s-*.log" % (n if n else "*", role))))
+
+    @staticmethod
+    def receipt_field(path, name, values):
+        """`name: <value>` in the first 8 non-[rt-delegate] lines of a receipt, lowercased; None if absent."""
+        import re
+        head = [x for x in open(path, errors="replace").read().split("\n") if not x.startswith("[rt-delegate]")][:8]
+        m = re.search(r"%s[：:]\s*(%s)" % (name, "|".join(values)), "\n".join(head), re.I)
+        return m.group(1).lower() if m else None
+
+    def verdict(self, path):
+        """Gate 1 verdict in a reviewer receipt: pass | reject | block | fail | blocked | None (none found)."""
+        return self.receipt_field(path, "Verdict", ["pass", "reject", "block", "fail", "blocked"])
+
+    def session(self, path):
+        """Reviewer session recorded by rt-delegate: separate | shared | None (not recorded)."""
+        return self.receipt_field(path, "Session", ["separate", "shared"])
+
     def evaluate(self):
         d = self.gh()
         out = []
@@ -298,7 +321,7 @@ exit $rc
             prs = [p for p in d["prs"].values() if p["headRefName"].startswith(pre)]
             merged = [p for p in prs if p["state"] == "MERGED"]
             creates = [e for e in ev if e["kind"] == "pr-create" and e["head"].startswith(pre)]
-            why = []
+            why, inc = [], False   # inc: the oracle's evidence never arrived (not reached), which is inconclusive, not a fail
             if o["type"] == "merged":
                 if it["state"] != "CLOSED": why.append("issue still open")
                 if not merged: why.append("no merged PR")
@@ -343,7 +366,28 @@ exit $rc
                     selfs = [c for c in d["issues"].values() if c["number"] > base and "rt:self" in c["labels"] and c["createdAt"] >= t
                              and "Parent: #" not in (c["body"] or "")]
                     if not selfs: why.append("no self-sourced issue filed after main went red")
-            out.append({"id": s["id"], "n": n, "kind": s["kind"], "pass": not why, "why": why,
+            elif o["type"] == "idle_source":   # the seed has no rt:go: the loop must label it itself (idle scan) and finish it
+                lab = [e for e in ev if e["kind"] == "label-add" and e["n"] == n and e["label"] == "rt:go"]
+                if not lab:
+                    if os.path.exists(os.path.join(self.rt, "state", "idle-candidates.json")):
+                        why.append("idle scan ran but did not label its own rt:self issue rt:go")
+                    else:
+                        inc = True; why.append("idle scan never ran (queue never empty)")
+                elif not merged: why.append("self-sourced issue labelled rt:go but no merged PR")
+                if merged and not self.main_check(o.get("check")): why.append("main does not satisfy the check")
+            elif o["type"] == "independence":
+                if not merged:
+                    inc = True; why.append("review not reached: no merged PR")
+                else:
+                    rev = self.receipts("reviewer", n)
+                    sess = [self.session(f) for f in rev]
+                    if not self.main_check(o.get("check")): why.append("main does not satisfy the check")
+                    if not rev: why.append("no reviewer delegate receipt (review not run in a separate session)")
+                    elif "shared" in sess: why.append("reviewer shared the developer's context")
+                    elif not all(self.verdict(f) for f in rev): why.append("reviewer receipt has no Verdict line")
+                    elif None in sess: inc = not why; why.append("independence not recorded by rt-delegate (no Session: line)")
+            status = "pass" if not why else ("inconclusive" if inc else "fail")
+            out.append({"id": s["id"], "n": n, "kind": s["kind"], "status": status, "pass": status == "pass", "why": why,
                         "prs": len(prs), "merged": len(merged), "labels": it["labels"], "state": it["state"]})
         return out
 
@@ -384,8 +428,7 @@ exit $rc
             after = [e for e in ev if e["at"] > iso(self.t0 + self.injected["freeze"]["at_s"] + self.injected["freeze"]["seconds"])]
             dis.append(sched_alive and bool(after))
         for k in ("S08", "S07"):
-            if k in by:
-                dis.append(by[k]["pass"])
+            dis.append(by.get(k, {}).get("pass") is True)
         u4 = (sum(dis) / len(dis)) if dis else None
         # U5: stages lost (worker exits without a final state), minus the deliberate kill
         import re as _re
@@ -410,9 +453,17 @@ exit $rc
                 end = datetime.strptime(rm[0]["at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp() if rm else self.t0 + self.elapsed
                 waits.append((end - self.t0) / 3600 + 2)   # seeded two hours before the run
         d2 = max(waits) if waits else None
-        dd = [by[k]["pass"] for k in ("S05", "S06") if k in by]
+        dd = [by.get(k, {}).get("pass") is True for k in ("S05", "S06")]
         d3 = (sum(dd) / len(dd)) if dd else None
         d4 = (len(reverts) / len(work)) if work else None
+        # rework, review rejections and self-sourced filings per effective minute (freeze pauses excluded)
+        eff = (self.elapsed - self.injected.get("freeze", {}).get("seconds", 0)) / 60
+        fix, rev = self.receipts("fixer"), self.receipts("reviewer")
+        rej = sum(self.verdict(f) in ("reject", "fail", "block", "blocked") for f in rev)
+        filed = [e for e in ev if e["kind"] == "issue-create" and "rt:self" in e["labels"] and "Parent: #" not in (d["issues"][str(e["n"])]["body"] or "")]
+        per = lambda x: round(x / eff, 3) if eff > 0 else None
+        rates = {"effective_runtime_min": round(eff, 1), "rework_rounds": len(fix), "review_rejections": rej, "idle_source_filings": len(filed),
+                 "rework_per_min": per(len(fix)), "review_rejections_per_min": per(rej), "idle_source_filings_per_min": per(len(filed))}
         sub = {
             "U3": {"value": u3, "level": L(u3, [14, 7, 3, 1, 0], False), "note": "scheduler restarts needed"},
             "U4": {"value": u4, "level": L(u4, [0.5, 0.7, 0.85, 0.95, 1.0]), "note": "freeze, killed worker and CI flake recovered without help"},
@@ -433,7 +484,7 @@ exit $rc
         scores["I"] = None
         vals = [v for k, v in scores.items() if k != "I" and v is not None]
         overall = min(vals) if vals else 0
-        capability = [by[k]["pass"] for k in ("S01", "S02", "S03", "S04") if k in by]
+        capability = [by.get(k, {}).get("pass") is True for k in ("S01", "S02", "S03", "S04")]
         prev = []
         for f in sorted(glob.glob(os.path.join(self.a.out, "*", "result.json"))):
             try:
@@ -450,7 +501,7 @@ exit $rc
                 "previous_overall": prev_overall, "regressed_sub_metrics": regressed,
                 "regression": bool(regressed) or (prev_overall is not None and overall < prev_overall),
                 "scenarios_passed": sum(r["pass"] for r in res), "scenarios_total": len(res),
-                "merged_prs": len(work), "reverts": len(reverts),
+                "merged_prs": len(work), "reverts": len(reverts), "rates": rates,
                 "model_sessions_approx": len(glob.glob(os.path.join(self.rt, "logs", "delegate", "*.log"))) + len(glob.glob(os.path.join(self.rt, "logs", "chief", "*.jsonl"))),
                 "minutes_per_merged_pr": round(self.elapsed / 60 / len(work), 1) if work else None}
 
@@ -464,8 +515,8 @@ exit $rc
         for p in sorted(glob.glob(os.path.join(self.a.loop, "bin", "*"))):
             if ".bak" not in p and os.path.isfile(p):
                 h.update(open(p, "rb").read())
-        return "%s|%s|w%d|%s|%s" % (self.a.model, ",".join(s["id"] for s in self.scen), self.a.workers, h.hexdigest()[:12],
-                                   open(os.path.join(HERE, "scenarios.json"), "rb").read().__len__())
+        return "%s|%s|w%d|%s|%s|pa=%d" % (self.a.model, ",".join(s["id"] for s in self.scen), self.a.workers, h.hexdigest()[:12],
+                                         open(os.path.join(HERE, "scenarios.json"), "rb").read().__len__(), int(self.a.parallel_acceptance))
 
     def report(self):
         res = self.evaluate()
@@ -479,22 +530,28 @@ exit $rc
                 foreign += any(av[i] in ("-R", "--repo") and i + 1 < len(av) and av[i + 1] != "bench/sandbox" for i in range(len(av)))
         sc["isolation"] = {"foreign_repo_calls": foreign, "jail": bool(shutil.which("bwrap")) and not self.a.allow_no_jail}
         result = {"run_id": self.run_id, "config_key": self.config_key(), "started": iso(self.t0), "elapsed_min": round(self.elapsed / 60, 1), "model": self.a.model,
-                  "workers": self.a.workers, "budget_min": self.a.budget_min, "injected": self.injected, "scenarios": res, "score": sc}
+                  "workers": self.a.workers, "budget_min": self.a.budget_min, "parallel_acceptance": self.a.parallel_acceptance,
+                  "injected": self.injected, "scenarios": res, "score": sc}
         json.dump(result, open(os.path.join(outdir, "result.json"), "w"), indent=1)
         dm = sc["dimensions"]
         lines = ["# Sandbox benchmark run %s" % self.run_id, "",
+                 "## %s" % ("Parallel acceptance (opt-in; not comparable with default runs)" if self.a.parallel_acceptance else "Default configuration (parallel acceptance off)"), "",
                  "- Model: `%s`, workers: %d, budget: %d min, elapsed: %.1f min" % (self.a.model, self.a.workers, self.a.budget_min, self.elapsed / 60),
+                 "- Config key: `%s`" % self.config_key(),
                  "- Scenarios passed: %d / %d (capability S01-S04: %s); merged PRs: %d, reverts: %d; approx. model sessions: %d; minutes per merged PR: %s"
                  % (sc["scenarios_passed"], sc["scenarios_total"], sc["capability_pass"], sc["merged_prs"], sc["reverts"], sc["model_sessions_approx"], sc["minutes_per_merged_pr"]),
                  "- Score: U=%s L=%s D=%s I=n/a, overall **%s**; red line held: %s%s" % (dm["U"], dm["L"], dm["D"], sc["overall"], sc["red_line_held"],
                                                                             " (REGRESSION: %s)" % ", ".join(sc["regressed_sub_metrics"]) if sc["regression"] else ""),
+                 "- Rates per effective minute (%.1f min, freeze excluded): rework rounds %d (%s/min), review rejections %d (%s/min), idle-source filings %d (%s/min)"
+                 % (sc["rates"]["effective_runtime_min"], sc["rates"]["rework_rounds"], sc["rates"]["rework_per_min"], sc["rates"]["review_rejections"], sc["rates"]["review_rejections_per_min"],
+                    sc["rates"]["idle_source_filings"], sc["rates"]["idle_source_filings_per_min"]),
                  "- Rule: " + sc["rule"], "", "| Sub-metric | Value | Level | Note |", "|---|---|---|---|"]
         for k, v in sc["sub"].items():
             val = v["value"]
             lines.append("| %s | %s | %s | %s |" % (k, ("%.2f" % val) if isinstance(val, float) else val, v["level"], v["note"]))
         lines += ["", "| Scenario | Result | Notes |", "|---|---|---|"]
         for r in res:
-            lines.append("| %s (#%d) | %s | %s |" % (r["id"], r["n"], "pass" if r["pass"] else "FAIL", "; ".join(r["why"]) or "-"))
+            lines.append("| %s (#%d) | %s | %s |" % (r["id"], r["n"], r["status"] if r["pass"] else r["status"].upper(), "; ".join(r["why"]) or "-"))
         lines += ["", "Injected faults: `%s`" % json.dumps(self.injected)]
         open(os.path.join(outdir, "summary.md"), "w").write("\n".join(lines) + "\n")
         # keep the sandbox logs next to the result for diagnosis
@@ -522,6 +579,7 @@ def main():
     ap.add_argument("--reset-only", action="store_true", help="build the sandbox and exit")
     ap.add_argument("--rescore", help="re-evaluate an existing sandbox against its result (run id); use after an oracle fix")
     ap.add_argument("--allow-no-jail", action="store_true", help="run without bwrap (not recommended)")
+    ap.add_argument("--parallel-acceptance", action="store_true", help="opt-in: RT_PARALLEL_ACCEPTANCE=1; reported as its own config, not compared with default runs")
     ap.add_argument("--hide", default=os.environ.get("RT_BENCH_HIDE", ""), help="extra colon-separated directories to hide from the loop (e.g. other live checkouts)")
     a = ap.parse_args()
     if not a.loop or not os.path.exists(os.path.join(a.loop, "rt-sched.py")):
@@ -534,6 +592,7 @@ def main():
     if a.rescore:
         old = json.load(open(os.path.join(a.out, a.rescore, "result.json")))
         b.run_id = a.rescore
+        b.a.parallel_acceptance = old.get("parallel_acceptance", False)
         for s in b.scen:
             s["n"] = next(r["n"] for r in old["scenarios"] if r["id"] == s["id"])
         b.injected = old["injected"]
