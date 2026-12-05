@@ -1,31 +1,35 @@
 import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { doctorReport } from './doctor.mjs';
+import { initLoopHome } from './init.mjs';
 import { migrateProject } from './migrate.mjs';
 import { resolveProjectPaths } from './project-paths.mjs';
+import { parseHeartbeat } from '../supervisor/heartbeat.mjs';
 import { installSkill, uninstallSkill } from './skill-install.mjs';
 
 // The rtd entry the `rtd` service unit runs (bin/rtd: `node runtime/rtd.mjs --work-root <root> --github --loop ...`).
 const RTD = fileURLToPath(new URL('../rtd.mjs', import.meta.url));
 const USAGE = `usage: roundtable <command> [--repo <path>]
+  init [--repo <path>]                 create the loop home and limits file, then check gh, pi, codex and free disk
   paths [--json]                       print the resolved project paths
+  status [--repo <path>]               print the heartbeat summary of the running loop
   doctor [--json]                      print the doctor report (writes nothing)
-  run [--repo <path>] [-- <rtd args>]  run the rtd loop in the foreground
+  run [--repo <path>] [--keep-awake] [-- <rtd args>]  run the rtd loop in the foreground
+                                       --keep-awake (macOS only) runs rtd under caffeinate -i
   migrate [--repo <path>]              move a legacy in-repo layout to the external layout
   skill install [--with-agents] [--skill-root <dir>]
   skill uninstall [--skill-root <dir>]
 `;
-const UNAVAILABLE = {
-  init: 'roundtable init is not available yet (#606)',
-};
 const OPTIONS = {
   repo: { type: 'string' },
   json: { type: 'boolean' },
   'with-agents': { type: 'boolean' },
   'skill-root': { type: 'string' },
+  'keep-awake': { type: 'boolean' },
 };
 
 /**
@@ -34,7 +38,7 @@ const OPTIONS = {
  * resolves to its exit code. The direct-run guard below provides it; bin/roundtable only launches this file.
  */
 export async function main(argv, deps = {}) {
-  const { env = process.env, home = homedir(), cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr, launch } = deps;
+  const { env = process.env, home = homedir(), cwd = process.cwd(), platform = process.platform, stdout = process.stdout, stderr = process.stderr, launch } = deps;
   const dash = argv.indexOf('--');
   const args = dash < 0 ? argv : argv.slice(0, dash);
   const passthrough = dash < 0 ? [] : argv.slice(dash + 1);
@@ -46,14 +50,16 @@ export async function main(argv, deps = {}) {
     return 2;
   }
   const { values: v, positionals: [cmd, sub] } = parsed;
-  if (Object.hasOwn(UNAVAILABLE, cmd)) {
-    stderr.write(`${UNAVAILABLE[cmd]}\n`);
-    return 2;
-  }
   const repo = resolve(cwd, v.repo ?? '.');
   const paths = () => resolveProjectPaths({ workspace: repo, env, home });
 
   const commands = {
+    async init() {
+      const { written, checks } = await initLoopHome(await paths());
+      for (const file of written) stdout.write(`wrote ${file.replaceAll(home, '~')}\n`);
+      for (const c of checks) stdout.write(c.ok ? `PASS ${c.name}: ${c.reason}\n` : `FAIL ${c.name}: ${c.reason}\n  fix: ${c.fix}\n`);
+      return checks.every((c) => c.ok) ? 0 : 1;
+    },
     async paths() {
       const resolved = await paths();
       stdout.write(v.json ? `${JSON.stringify(resolved)}\n` : Object.entries(resolved).map(([key, value]) => `${key}=${value}\n`).join(''));
@@ -64,11 +70,46 @@ export async function main(argv, deps = {}) {
       stdout.write(v.json ? `${JSON.stringify({ lines, failed })}\n` : lines.map((line) => `${line}\n`).join(''));
       return failed ? 1 : 0;
     },
+    async status() {
+      const { heartbeatFile } = await paths();
+      let text;
+      try { text = await readFile(heartbeatFile, 'utf8'); }
+      catch (err) { if (err.code !== 'ENOENT') throw err; }
+      const hb = parseHeartbeat(text);
+      const where = heartbeatFile.replaceAll(home, '~');
+      if (!hb.ok) {
+        stderr.write(`roundtable status: ${hb.reason === 'missing' ? `no heartbeat at ${where}` : `invalid heartbeat at ${where}: ${hb.reason}${hb.field ? ` (${hb.field})` : ''}`}\n`);
+        return 1;
+      }
+      const { value: h } = hb;
+      const times = [['writtenAt', h.writtenAt], ['daemon.lastCycleAt', h.daemon.lastCycleAt],
+        ['frontChief.lastTurnAt', h.frontChief.lastTurnAt], ['lastMaterialProgress.at', h.lastMaterialProgress?.at]];
+      const outOfRange = times.find(([, ms]) => ms !== undefined && Number.isNaN(new Date(ms).getTime()));
+      if (outOfRange) {
+        stderr.write(`roundtable status: invalid heartbeat at ${where}: invalid-time (${outOfRange[0]})\n`);
+        return 1;
+      }
+      const progress = h.lastMaterialProgress ? `${h.lastMaterialProgress.kind} at ${new Date(h.lastMaterialProgress.at).toISOString()}` : 'none';
+      stdout.write([
+        `writtenAt: ${new Date(h.writtenAt).toISOString()}`,
+        `daemon state: ${h.daemon.state}`,
+        `daemon lastCycleAt: ${new Date(h.daemon.lastCycleAt).toISOString()}`,
+        `frontChief state: ${h.frontChief.state}`,
+        `frontChief lastTurnAt: ${new Date(h.frontChief.lastTurnAt).toISOString()}`,
+        `lastMaterialProgress: ${progress}`,
+      ].map((line) => `${line}\n`).join(''));
+      return 0;
+    },
     async run() {
+      if (v['keep-awake'] && platform !== 'darwin') {
+        stderr.write('roundtable: --keep-awake is supported on macOS only\n');
+        return 2;
+      }
       const resolved = await paths();
       const external = resolved.layout === 'external';
       const workRoot = external ? resolved.anchorRoot : resolved.inRepoDir;
-      return launch([RTD, '--work-root', workRoot, ...(external ? ['--anchor', '--repo-root', resolved.repoRoot] : []), '--github', '--loop', ...passthrough], { cwd: resolved.repoRoot, env });
+      const wrap = v['keep-awake'] ? ['caffeinate', '-i'] : undefined;
+      return launch([RTD, '--work-root', workRoot, ...(external ? ['--anchor', '--repo-root', resolved.repoRoot] : []), '--github', '--loop', ...passthrough], { cwd: resolved.repoRoot, env, wrap });
     },
     async migrate() {
       const { migrated, leftovers } = await migrateProject({ repoRoot: repo, env, home });
@@ -111,8 +152,9 @@ export async function main(argv, deps = {}) {
   }
 }
 
-const launch = (argv, { cwd, env }) => new Promise((resolve) => {
-  spawn(process.execPath, argv, { cwd, env, stdio: 'inherit' }).on('exit', (code) => resolve(code ?? 1));
+const launch = (argv, { cwd, env, wrap }) => new Promise((resolve) => {
+  const [command, args] = wrap ? [wrap[0], [...wrap.slice(1), process.execPath, ...argv]] : [process.execPath, argv];
+  spawn(command, args, { cwd, env, stdio: 'inherit' }).on('exit', (code) => resolve(code ?? 1));
 });
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2), { launch });

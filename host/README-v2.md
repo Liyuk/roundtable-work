@@ -40,6 +40,12 @@ Standing roles: `chief`, `researcher`, `developer`, `fixer`, `reviewer`, `verifi
 3. After the old `rt-loop` is stopped (`touch ~/rt-loop/STOP`, and wait for its workers to finish), run `./rt-sched.py` in tmux. Terminal states from the old `status.tsv` (done/stop/…) are carried over; new owner comments reopen them.
 4. `./status.sh` shows status. To stop: `touch STOP` (the scheduler stops claiming and exits only after workers finish; **it does not kill workers**). SIGTERM/Ctrl-C only exits the scheduler; workers continue (after a restart they are reclaimed from `locks/`).
 
+## Host script drift and links (#653, #768)
+`host/drift.py` compares the deployed `rt-sched.py`, `rt-work.sh` and `bin/*` under `$RT_HOME` with `origin/main`; the heartbeat reports them as `drift=`.
+`host/link-home.sh <RT_HOME>` links those files (and the modules they import) to this repo's `host/` files instead of copying them, so a fresh home has no drift. It is idempotent.
+If a target is a real file, it refuses and changes nothing; move that copy aside by hand, then re-run.
+Links follow the repo checkout, so a checkout that differs from `origin/main` shows as drift.
+
 ## Gate 2 (high-risk second pass)
 Gate 2 is the second pass of the reviewer role (`bin/rt-xcheck`, reviewer model from `rt-window --model reviewer`). It runs only when `bin/rt-risk <wt> origin/<base> <issue-title>` prints a reason; a low-risk diff gets one review pass (Gate 1) only. Triggers, checked in this order:
 - Paths: `scripts/`, `.github/`, `runtime/`, `.agents/skills/`, `profiles/`, and any `templates/` path.

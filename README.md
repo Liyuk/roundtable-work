@@ -37,12 +37,13 @@ The `roundtable` command (the package bin; from a clone, `bin/roundtable`) is th
 | Command | Purpose |
 | --- | --- |
 | `roundtable paths [--json]` | Prints the resolved project paths; the machine contract for adapters |
+| `roundtable status [--repo <path>]` | Prints the heartbeat summary; exits 1 when there is no valid heartbeat |
 | `roundtable doctor` | Prints the doctor report; creates no files |
 | `roundtable run` | Runs the Roundtable loop in the foreground, with external state only |
 | `roundtable migrate --repo <path>` | Moves an older in-repo `.roundtable/state/` to the external layout |
 | `roundtable skill install [--with-agents]` / `roundtable skill uninstall` | Installs or removes the skill in the user skill directories only |
 
-`roundtable init` is not available yet (see #606). The layout, the project id rules, and migration are described in [SETUP](SETUP.md#config-and-state-roots).
+`roundtable init` creates the loop home and a limits file with detected defaults (existing files are kept). The layout, the project id rules, and migration are described in [SETUP](SETUP.md#config-and-state-roots).
 
 Installing only writes files. It does not copy `runtime/`, and it does not start any process. Nothing in the repository is changed, so a public repository stays clean.
 

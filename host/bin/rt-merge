@@ -118,7 +118,7 @@ def main(argv):
         refuse("gates", "PR has no <!-- rt:gates --> comment with 'Result: pass' for head %s" % sha[:7])
     # ---- safety files need a recorded Opus approval
     names = [f.get("path", "") for f in (pr.get("files") or [])]
-    sf = subprocess.run([os.path.join(RT_HOME, "bin", "rt-safety")] + names, capture_output=True, text=True)
+    sf = subprocess.run([os.path.join(HERE, "rt-safety")] + names, capture_output=True, text=True)
     if sf.returncode == 1 and not revert:
         if not (g.get("safety_approved") is True and g.get("safety_head") == sha
                 and any("<!-- rt:opus-merge -->" in (c.get("body") or "") for c in comments)):

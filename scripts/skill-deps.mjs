@@ -47,14 +47,14 @@ export function licenseOf(text) {
   return LICENSE_TEXTS.find(([, re]) => re.test(text ?? ''))?.[0] ?? null;
 }
 
-async function locate(target, id) {
+export async function locate(target, id) {
   for (const dir of SKILL_DIRS) {
     if (await exists(join(target, dir, id, 'SKILL.md'))) return join(target, dir, id);
   }
   return null;
 }
 
-async function checkSkill(entry, target) {
+export async function checkSkill(entry, target) {
   const dir = await locate(target, entry.id);
   if (!dir) return { status: 'missing' };
   if (entry.pin === null) return { status: 'refused', reason: 'no pin in manifest' };

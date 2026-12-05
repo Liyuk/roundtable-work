@@ -4,7 +4,7 @@
 #   Writable under RT_HOME (paths resolved with pwd -P; only paths under RT_HOME are re-bound):
 #     ro (reviewer, xcheck, decider, threat, exploit): the workdir (when under RT_HOME) and RT_HOME/.pi-agent
 #     rw (chief, developer, fixer, researcher, opus-fix): also RT_HOME/{wt,state,logs,locks,sessions,.roundtable}
-#   Always read-only: RT_HOME scripts, config.env, .pi-agent/models.json and settings.json. RT_HOME/.notify.env reads as empty
+#   Always read-only: the code dir (RT_CODE_DIR, default the repo host/), RT_HOME scripts, config.env, .pi-agent/models.json and settings.json. RT_HOME/.notify.env reads as empty
 #   and RT_NOTIFY_WEBHOOK_* are unset. Worktrees live outside RT_HOME (sibling rt-wt/), so they stay writable.
 #   Nesting: inside a sandbox RT_SANDBOXED=1; a nested rw call runs as is, a nested ro call narrows again.
 # No bwrap -> exit 3; the command never runs unsandboxed. RT_BWRAP overrides the binary (tests).
@@ -14,18 +14,22 @@ mode="${1:?mode ro|rw}"; wd="${2:?workdir}"; shift 2; [ "${1:-}" = -- ] && shift
 [ $# -gt 0 ] || { echo "rt-sandbox: no command" >&2; exit 2; }
 case "$mode" in ro|rw) ;; *) echo "rt-sandbox: bad mode $mode" >&2; exit 2;; esac
 RT_HOME="${RT_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+RT_CODE_DIR="${RT_CODE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"; export RT_CODE_DIR
 [ "${RT_AGENT_SANDBOX:-1}" = 0 ] && exec "$@"
 bw="${RT_BWRAP:-bwrap}"
 wd=$(cd "$wd" && pwd -P) || { echo "rt-sandbox: workdir not found" >&2; exit 2; }
 home=$(cd "$RT_HOME" && pwd -P) || { echo "rt-sandbox: RT_HOME not found" >&2; exit 2; }
+code=$(cd "$RT_CODE_DIR" && pwd -P) || { echo "rt-sandbox: RT_CODE_DIR not found" >&2; exit 2; }
 inside(){ case "$1/" in "${2%/}/"*) return 0;; esac; return 1; }   # $1 is $2 or under it
-# A writable workdir must not expose protected files: it may not be RT_HOME or an ancestor of it, nor RT_HOME/bin or RT_HOME/lib (or inside them).
-if inside "$home" "$wd" || inside "$wd" "$home/bin" || inside "$wd" "$home/lib"; then
-  echo "rt-sandbox: workdir $wd would expose RT_HOME scripts or config for writing; refusing" >&2; exit 2
-fi
+# A writable workdir must not expose protected files: it may not be RT_HOME or the code dir or an ancestor of either, nor their bin or lib (or inside them).
+for p in "$home" "$code"; do
+  if inside "$p" "$wd" || inside "$wd" "$p/bin" || inside "$wd" "$p/lib"; then
+    echo "rt-sandbox: workdir $wd would expose RT_HOME scripts or config for writing; refusing" >&2; exit 2
+  fi
+done
 [ -n "${RT_SANDBOXED:-}" ] && [ "$mode" = rw ] && exec "$@"   # already inside a sandbox: rw keeps the parent mounts
 command -v "$bw" >/dev/null 2>&1 || { echo "rt-sandbox: bwrap not found; refusing to run unsandboxed (install bubblewrap)" >&2; exit 3; }
-a=(--dev-bind / / --ro-bind "$home" "$home" --die-with-parent)
+a=(--dev-bind / / --ro-bind "$home" "$home" --ro-bind "$code" "$code" --die-with-parent)
 rw=("$wd" "$home/.pi-agent")
 if [ "$mode" = rw ]; then
   for d in wt state logs locks sessions; do mkdir -p "$home/$d"; done
