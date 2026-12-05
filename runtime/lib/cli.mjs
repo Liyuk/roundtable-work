@@ -12,7 +12,7 @@ import { installSkill, uninstallSkill } from './skill-install.mjs';
 // The rtd entry the `rtd` service unit runs (bin/rtd: `node runtime/rtd.mjs --work-root <root> --github --loop ...`).
 const RTD = fileURLToPath(new URL('../rtd.mjs', import.meta.url));
 const USAGE = `usage: roundtable <command> [--repo <path>]
-  init [--repo <path>]                 create the loop home and the detected limits file (keeps an existing one)
+  init [--repo <path>]                 create the loop home and limits file, then check gh, pi, codex and free disk
   paths [--json]                       print the resolved project paths
   doctor [--json]                      print the doctor report (writes nothing)
   run [--repo <path>] [-- <rtd args>]  run the rtd loop in the foreground
@@ -50,9 +50,10 @@ export async function main(argv, deps = {}) {
 
   const commands = {
     async init() {
-      const written = await initLoopHome(await paths());
+      const { written, checks } = await initLoopHome(await paths());
       for (const file of written) stdout.write(`wrote ${file.replaceAll(home, '~')}\n`);
-      return 0;
+      for (const c of checks) stdout.write(c.ok ? `PASS ${c.name}: ${c.reason}\n` : `FAIL ${c.name}: ${c.reason}\n  fix: ${c.fix}\n`);
+      return checks.every((c) => c.ok) ? 0 : 1;
     },
     async paths() {
       const resolved = await paths();

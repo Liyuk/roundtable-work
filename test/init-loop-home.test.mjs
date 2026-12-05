@@ -18,8 +18,12 @@ async function sandbox(t) {
   const repo = join(base, 'repo');
   await mkdir(repo);
   execFileSync('git', ['init', '-q'], { cwd: repo });
+  // Stub gh, pi and codex so the host checks never touch the real host; every stub exits 0.
+  const bin = join(base, 'bin');
+  await mkdir(bin);
+  for (const name of ['gh', 'pi', 'codex']) await writeFile(join(bin, name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const env = {
-    PATH: process.env.PATH,
+    PATH: `${bin}:${process.env.PATH}`,
     HOME: join(base, 'home'),
     RTW_CONFIG_DIR: join(base, 'cfg'),
     RTW_STATE_DIR: join(base, 'state'),
