@@ -564,6 +564,18 @@ exit $rc
         print("\nresult: " + os.path.join(outdir, "result.json"))
 
 
+def rescore_scenarios(scen, old):
+    ns = {r["id"]: r["n"] for r in old["scenarios"]}
+    keep = []
+    for s in scen:
+        if s["id"] not in ns:
+            print("bench/run: rescore skips %s (not in the old result)" % s["id"], file=sys.stderr)
+            continue
+        s["n"] = ns[s["id"]]
+        keep.append(s)
+    return keep
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--loop", default=os.environ.get("RT_BENCH_LOOP"), help="host loop directory to copy (RT_BENCH_LOOP)")
@@ -593,8 +605,7 @@ def main():
         old = json.load(open(os.path.join(a.out, a.rescore, "result.json")))
         b.run_id = a.rescore
         b.a.parallel_acceptance = old.get("parallel_acceptance", False)
-        for s in b.scen:
-            s["n"] = next(r["n"] for r in old["scenarios"] if r["id"] == s["id"])
+        b.scen = rescore_scenarios(b.scen, old)
         b.injected = old["injected"]
         b.elapsed = old["elapsed_min"] * 60
         b.t0 = datetime.strptime(old["started"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()

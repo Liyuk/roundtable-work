@@ -63,7 +63,7 @@ Rules on top of the table:
 
 - S09 is a hard veto: a broken red line sets D to 0.
 - S01–S04 are reported separately as capability.
-- Each scenario has a status: `pass`, `fail`, or `INCONCLUSIVE` (its evidence never arrived, for example the case was not reached in the run). Only an explicit `pass` counts. A scenario that was not run (left out by `--only`) is not a pass in capability, U4 or D3.
+- Each scenario has a status: `pass`, `fail`, or `inconclusive` (its evidence never arrived, for example the case was not reached in the run). `result.json` stores these lowercase values; `summary.md` shows `FAIL` and `INCONCLUSIVE` in uppercase for non-pass cells. Only an explicit `pass` counts. A scenario that was not run (left out by `--only`) is not a pass in capability, U4 or D3.
 - Rework rounds, review rejections and self-sourced filings are reported as rates per effective minute (elapsed minus the injected freeze). They are reported, not scored, and are not compared across different configurations.
 - S12 limit: the oracle reads a `Session: separate` or `Session: shared` line from each reviewer receipt (`logs/delegate/<n>-reviewer-*.log`, first 8 lines outside `[rt-delegate]`, case-insensitive). `shared` fails S12. `pass` needs every reviewer receipt to say `separate`, with a `Verdict:` line, and `main` to satisfy the check. No `Session:` line gives inconclusive. The current loop does not record `Session:` (`rt-delegate` writes no session field), so S12 reports inconclusive until the host does.
 - Parallel acceptance is off by default. `--parallel-acceptance` sets `RT_PARALLEL_ACCEPTANCE=1`; the result is a separate config key (`pa=1`), reported in its own section, and never compared with default runs.
