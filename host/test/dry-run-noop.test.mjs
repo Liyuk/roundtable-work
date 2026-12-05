@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,7 +34,8 @@ function snapshot(root) {
       const p = join(d, e.name);
       const rel = relative(root, p);
       if (rel === 'fx' || rel === join('rt', 'logs')) continue;
-      if (e.isDirectory()) { out[rel + '/'] = ''; walk(p); }
+      if (e.isSymbolicLink()) out[rel] = '-> ' + readlinkSync(p);
+      else if (e.isDirectory()) { out[rel + '/'] = ''; walk(p); }
       else out[rel] = readFileSync(p, 'utf8');
     }
   };
@@ -49,6 +50,8 @@ function runSched(t, { dry }) {
   const home = join(box, 'rt'), fx = join(box, 'fx'), tmp = join(box, 'tmp'), statedir = join(box, 'statedir');
   for (const d of [home, fx, tmp]) mkdirSync(d);
   writeFileSync(join(fx, 'gh'), FAKE_GH, { mode: 0o755 });
+  symlinkSync(join(dirname(sched), 'bin'), join(home, 'bin'));
+  symlinkSync(join(dirname(sched), 'outbox-bridge.mjs'), join(home, 'outbox-bridge.mjs'));
   writeFileSync(join(home, 'rt-work.sh'), FAKE_WORK, { mode: 0o755 });
   // Resource thresholds disabled so the claim path is reachable on any host.
   writeFileSync(join(home, 'config.env'), 'RT_REPO=example/repo\nRT_OWNER=owner\nRT_WORKERS=1\n' +
@@ -65,7 +68,7 @@ function runSched(t, { dry }) {
   const args = [sched, '--once'];
   if (dry) args.push('--dry-run');
   const r = spawnSync('python3', args, {
-    env: { ...process.env, RT_HOME: home, RT_GH_REAL: join(fx, 'gh'), FAKE_GH_LOG: join(fx, 'gh.log'), PYTHONDONTWRITEBYTECODE: '1',
+    env: { ...process.env, RT_HOME: home, RT_CODE_DIR: home, RT_GH_REAL: join(fx, 'gh'), FAKE_GH_LOG: join(fx, 'gh.log'), PYTHONDONTWRITEBYTECODE: '1',
       TMPDIR: tmp, RTW_STATE_DIR: statedir, XDG_STATE_HOME: join(box, 'xdg') },
     encoding: 'utf8',
   });

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -7,6 +8,7 @@ import { doctorReport } from './doctor.mjs';
 import { initLoopHome } from './init.mjs';
 import { migrateProject } from './migrate.mjs';
 import { resolveProjectPaths } from './project-paths.mjs';
+import { parseHeartbeat } from '../supervisor/heartbeat.mjs';
 import { installSkill, uninstallSkill } from './skill-install.mjs';
 
 // The rtd entry the `rtd` service unit runs (bin/rtd: `node runtime/rtd.mjs --work-root <root> --github --loop ...`).
@@ -14,6 +16,7 @@ const RTD = fileURLToPath(new URL('../rtd.mjs', import.meta.url));
 const USAGE = `usage: roundtable <command> [--repo <path>]
   init [--repo <path>]                 create the loop home and limits file, then check gh, pi, codex and free disk
   paths [--json]                       print the resolved project paths
+  status [--repo <path>]               print the heartbeat summary of the running loop
   doctor [--json]                      print the doctor report (writes nothing)
   run [--repo <path>] [--keep-awake] [-- <rtd args>]  run the rtd loop in the foreground
                                        --keep-awake (macOS only) runs rtd under caffeinate -i
@@ -66,6 +69,36 @@ export async function main(argv, deps = {}) {
       const { lines, failed } = await doctorReport({ repo, env, home });
       stdout.write(v.json ? `${JSON.stringify({ lines, failed })}\n` : lines.map((line) => `${line}\n`).join(''));
       return failed ? 1 : 0;
+    },
+    async status() {
+      const { heartbeatFile } = await paths();
+      let text;
+      try { text = await readFile(heartbeatFile, 'utf8'); }
+      catch (err) { if (err.code !== 'ENOENT') throw err; }
+      const hb = parseHeartbeat(text);
+      const where = heartbeatFile.replaceAll(home, '~');
+      if (!hb.ok) {
+        stderr.write(`roundtable status: ${hb.reason === 'missing' ? `no heartbeat at ${where}` : `invalid heartbeat at ${where}: ${hb.reason}${hb.field ? ` (${hb.field})` : ''}`}\n`);
+        return 1;
+      }
+      const { value: h } = hb;
+      const times = [['writtenAt', h.writtenAt], ['daemon.lastCycleAt', h.daemon.lastCycleAt],
+        ['frontChief.lastTurnAt', h.frontChief.lastTurnAt], ['lastMaterialProgress.at', h.lastMaterialProgress?.at]];
+      const outOfRange = times.find(([, ms]) => ms !== undefined && Number.isNaN(new Date(ms).getTime()));
+      if (outOfRange) {
+        stderr.write(`roundtable status: invalid heartbeat at ${where}: invalid-time (${outOfRange[0]})\n`);
+        return 1;
+      }
+      const progress = h.lastMaterialProgress ? `${h.lastMaterialProgress.kind} at ${new Date(h.lastMaterialProgress.at).toISOString()}` : 'none';
+      stdout.write([
+        `writtenAt: ${new Date(h.writtenAt).toISOString()}`,
+        `daemon state: ${h.daemon.state}`,
+        `daemon lastCycleAt: ${new Date(h.daemon.lastCycleAt).toISOString()}`,
+        `frontChief state: ${h.frontChief.state}`,
+        `frontChief lastTurnAt: ${new Date(h.frontChief.lastTurnAt).toISOString()}`,
+        `lastMaterialProgress: ${progress}`,
+      ].map((line) => `${line}\n`).join(''));
+      return 0;
     },
     async run() {
       if (v['keep-awake'] && platform !== 'darwin') {

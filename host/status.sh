@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Compact health check for rt-loop v2 (scheduler + parallel workers)
-H="${RT_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+C="${RT_CODE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+H="${RT_HOME:-$C}"
 . "$H/config.env" 2>/dev/null
 REPO="${RT_REPO:-Liyuk/roundtable-work}"
 short(){ sed "s|$HOME|~|g"; }
@@ -38,7 +39,7 @@ if [ "$(grep -m1 '^RT_HARNESS=' "$H/config.env" | cut -d= -f2 | awk '{print $1}'
   [ -n "$S" ] && { echo "--- latest chief answer (codex, $(basename "$S"))"; tail -n 5 "$S" | short; }
 else
 S=$(ls -t "$H"/sessions/*/*.jsonl 2>/dev/null | head -1)
-[ -n "$S" ] && [ -f "$H/trace.py" ] && { echo "--- latest chief trace (#$(basename "$(dirname "$S")"), times UTC)"; python3 "$H/trace.py" "$S" 3 | short; }
+[ -n "$S" ] && [ -f "$C/trace.py" ] && { echo "--- latest chief trace (#$(basename "$(dirname "$S")"), times UTC)"; python3 "$C/trace.py" "$S" 3 | short; }
 fi
 
 echo "--- open issues by rt:* label"

@@ -64,7 +64,7 @@ function heartbeat(f) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('RT_')));
   const r = spawnSync('python3', [join(host, 'rt-sched.py'), '--once'], {
     encoding: 'utf8', timeout: 120_000,
-    env: { ...env, RT_HOME: f.home, RT_REPO_DIR: f.repo, RT_GH_REAL: join(fx, 'gh') },
+    env: { ...env, RT_HOME: f.home, RT_CODE_DIR: f.home, RT_REPO_DIR: f.repo, RT_GH_REAL: join(fx, 'gh') },
   });
   assert.equal(r.status, 0, r.stderr + r.stdout);
   return readFileSync(join(f.home, 'state', 'heartbeat'), 'utf8');

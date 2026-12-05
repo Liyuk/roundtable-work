@@ -28,6 +28,14 @@ An item that fails any rule is not labelled. It stays a `chief` candidate with t
 
 Recurring failures (item 2) always stay `chief` candidates. They are never auto-labelled, and the step does not file new issues.
 
+## Recurring failures: one issue, PR-only fix
+
+`runtime/lib/recurring-failure.mjs` turns a signature with 3 or more occurrences in 7 days into one self-sourced issue. It carries the evidence, a `Fingerprint:` line, a `Bench: I3 0/7 -> >=20% (level 0 -> 1) within 7 d` line (`docs/autonomy-benchmark.md`) and the `rt:self` and `source:self` labels, so the idle scan sees it as a loop-created issue. A later occurrence comments on that same open issue and never opens a second one. New issues obey the daily cap (3) and the open cap (5) from `goals.selfReview`; an open issue with either label counts once. The title and body pass `scanHygiene` first, and a hit refuses the filing (`reason: 'hygiene'`).
+
+The module has no caller yet: nothing writes `state/failure-records.jsonl`, so it is library-only until a failure-records producer exists. It does not run in the scheduler.
+
+The outlet is a pull request with a structural fix (a test, type or lint check). A fix path that edits a policy, prompt or skill file in place is refused by `inPlacePaths`: matching is case-insensitive, any basename containing `policy`, `prompt` or `skill` is refused, as is any `prompt(s)` or `skill(s)` directory, so `runtime/lib/prompts.mjs` is refused too (intended, conservative). A recurrence comment passes `scanHygiene` before it is posted. Nothing changes a prompt, policy or skill without its own reviewed PR.
+
 ## Output
 
 `state/idle-candidates.json`, written on each idle cycle:

@@ -37,6 +37,7 @@ The `roundtable` command (the package bin; from a clone, `bin/roundtable`) is th
 | Command | Purpose |
 | --- | --- |
 | `roundtable paths [--json]` | Prints the resolved project paths; the machine contract for adapters |
+| `roundtable status [--repo <path>]` | Prints the heartbeat summary; exits 1 when there is no valid heartbeat |
 | `roundtable doctor` | Prints the doctor report; creates no files |
 | `roundtable run` | Runs the Roundtable loop in the foreground, with external state only |
 | `roundtable migrate --repo <path>` | Moves an older in-repo `.roundtable/state/` to the external layout |

@@ -7,6 +7,7 @@
 set -uo pipefail
 sha="${1:?merge sha}"; sha7="${sha:0:7}"
 RT_HOME="${RT_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"; export RT_HOME
+RT_CODE_DIR="${RT_CODE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"; export RT_CODE_DIR
 set -a; . "$RT_HOME/config.env"; set +a
 GH="${RT_GH_REAL:-/usr/bin/gh}"; export RT_GH_REAL="$GH"
 REPO_DIR="${RT_REPO_DIR:-$(dirname "$RT_HOME")/roundtable-work}"
@@ -24,7 +25,7 @@ if [ -n "${RT_DRY_RUN:-}" ]; then
   log "DRY would: create $BR from origin/main, git revert --no-edit $sha7, push, open PR 'Revert ...', wait for checks, rt-merge, comment on #$issue, create type:bug rt:self issue"; exit 0
 fi
 safe(){ # file -> prints file if it passes the privacy scan, else a generic text file
-  if "$RT_HOME/bin/rt-gate0" --scan-text "$1" >/dev/null 2>&1; then echo "$1"; else
+  if "$RT_CODE_DIR/bin/rt-gate0" --scan-text "$1" >/dev/null 2>&1; then echo "$1"; else
     g=$(mktemp); echo "Details withheld by the privacy scan; see the worker log on the host." >"$g"; echo "$g"; fi; }
 post(){ # issue|pr num marker text
   f=$(mktemp); printf '%s\n%s\n' "$3" "$4" >"$f"; s=$(safe "$f")
@@ -63,7 +64,7 @@ printf '{"kind":"revert","pr":%s,"head":"%s","gate0":"%s","gate1":"skipped-rever
 if [ "$t" != pass ]; then log "npm test failed on the revert; leaving PR #$rpr for the owner"; post issue "$issue" '<!-- rt:revert -->' "Main CI is red after the auto-merge of PR #$pr. Revert PR #$rpr was opened but its tests fail; the owner needs to look at it."; newbug "Revert PR #$rpr was opened but its local tests fail."; touch "$RT_HOME/state/reverted/$sha7"; exit 1; fi
 timeout "$CI_TMO" "$GH" pr checks "$rpr" -R "$RT_REPO" --watch --required --interval 30 >/dev/null 2>&1; crc=$?
 if [ "$crc" -ne 0 ]; then log "revert PR #$rpr checks not green (rc=$crc); leaving it for the owner"; post issue "$issue" '<!-- rt:revert -->' "Main CI is red after the auto-merge of PR #$pr. Revert PR #$rpr was opened but its checks are not green; the owner needs to look at it."; newbug "Revert PR #$rpr: required checks are not green."; touch "$RT_HOME/state/reverted/$sha7"; exit 1; fi
-if RT_MERGE_STEP=1 "$RT_HOME/bin/rt-merge" "$rpr"; then
+if RT_MERGE_STEP=1 "$RT_CODE_DIR/bin/rt-merge" "$rpr"; then
   log "revert PR #$rpr merged"
   post issue "$issue" '<!-- rt:revert -->' "Main CI went red after the auto-merge of PR #$pr, so the loop reverted it in PR #$rpr. A new issue tracks re-landing the change."
   newbug "The change was reverted by PR #$rpr."
