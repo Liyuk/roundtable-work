@@ -6,18 +6,20 @@
 //   createSlackProvider({ root, name, urlEnv, env, send })    Slack incoming webhook JSON {text}
 //   createTelegramProvider({ root, name, tokenEnv, chatEnv, env, send })  POST sendMessage {chat_id, text}
 //   createImRouter({ routes, providers })  outbox provider: delivers a notification to each channel routed for its subtype
-//   loadImRouter({ root, send, env })  reads <root>/.roundtable/im-routes.json (missing = empty) and builds the router for it
+//   loadImRouter({ root, send, env })  reads <root>/<IN_REPO_DIR>/im-routes.json (missing = empty) and builds the router for it
 //   withIm(provider, router)  adds IM delivery after an outbox provider, for notification items only
 // Endpoints and secrets are read from env by variable name at delivery time. Each provider records its receipts in
-// <root>/.roundtable/state/im-sent.jsonl, keyed by item id and channel; a repeated item returns the stored receipt.
+// <root>/<IN_REPO_DIR>/state/im-sent.jsonl, keyed by item id and channel; a repeated item returns the stored receipt.
 // Network: this module makes no network call itself. `send(url, init)` is injected (REQUIRED) and must resolve to
 // { ok, status }, a subset of an HTTP response. The real transport lives outside runtime/, in
 // scripts/im-transport.mjs. A non-2xx response throws an Error with the status only.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { legacyStateDir } from './state-dir.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
-export const SENT_PATH = '.roundtable/state/im-sent.jsonl';
-export const IM_ROUTES_PATH = '.roundtable/im-routes.json';
+export const SENT_PATH = `${IN_REPO_DIR}/state/im-sent.jsonl`;
+export const IM_ROUTES_PATH = `${IN_REPO_DIR}/im-routes.json`;
 const TELEGRAM_API = 'https://api.telegram.org';
 
 const TEMPLATES = {
@@ -48,8 +50,8 @@ async function post(send, url, body) {
 }
 
 // Wraps a channel send so that a repeated item id on the same channel returns its stored receipt without a send.
-function recorded(root, name, send) {
-  const file = join(root, SENT_PATH);
+function recorded(stateDir, name, send) {
+  const file = join(stateDir, 'im-sent.jsonl');
   return async (item) => {
     const past = existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
     const hit = past.find((record) => record.id === item.id && record.channel === name);
@@ -66,22 +68,22 @@ const requireSend = (send) => {
   return send;
 };
 
-export function createWebhookProvider({ root, name, urlEnv, env = process.env, send }) {
+export function createWebhookProvider({ root, name, urlEnv, env = process.env, send, stateDir = legacyStateDir(root) }) {
   requireSend(send);
   return {
-    deliver: recorded(root, name, (item) => post(send, env[urlEnv], { id: item.id, subtype: item.payload.subtype, issue: item.issue, text: text(item) })),
+    deliver: recorded(stateDir, name, (item) => post(send, env[urlEnv], { id: item.id, subtype: item.payload.subtype, issue: item.issue, text: text(item) })),
   };
 }
 
-export function createSlackProvider({ root, name, urlEnv, env = process.env, send }) {
+export function createSlackProvider({ root, name, urlEnv, env = process.env, send, stateDir = legacyStateDir(root) }) {
   requireSend(send);
-  return { deliver: recorded(root, name, (item) => post(send, env[urlEnv], { text: text(item) })) };
+  return { deliver: recorded(stateDir, name, (item) => post(send, env[urlEnv], { text: text(item) })) };
 }
 
-export function createTelegramProvider({ root, name, tokenEnv, chatEnv, env = process.env, send }) {
+export function createTelegramProvider({ root, name, tokenEnv, chatEnv, env = process.env, send, stateDir = legacyStateDir(root) }) {
   requireSend(send);
   return {
-    deliver: recorded(root, name, (item) => post(send, `${TELEGRAM_API}/bot${env[tokenEnv]}/sendMessage`, { chat_id: env[chatEnv], text: text(item) })),
+    deliver: recorded(stateDir, name, (item) => post(send, `${TELEGRAM_API}/bot${env[tokenEnv]}/sendMessage`, { chat_id: env[chatEnv], text: text(item) })),
   };
 }
 
@@ -98,12 +100,12 @@ export function createImRouter({ routes, providers }) {
 const MAKERS = { webhook: createWebhookProvider, slack: createSlackProvider, telegram: createTelegramProvider };
 
 // Read at each call, so every dispatch sees the operator's current table. Env variable names in the table are resolved at delivery.
-export function loadImRouter({ root, send, env = process.env }) {
+export function loadImRouter({ root, send, env = process.env, stateDir = legacyStateDir(root) }) {
   const file = join(root, IM_ROUTES_PATH);
   const { channels = {}, routes = {} } = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
   const providers = Object.fromEntries(Object.entries(channels).map(([name, spec]) => {
     if (!Object.hasOwn(MAKERS, spec.type)) throw new TypeError(`unknown channel type: ${spec.type}`);
-    return [name, MAKERS[spec.type]({ ...spec, root, name, env, send })];
+    return [name, MAKERS[spec.type]({ ...spec, root, name, env, send, stateDir })];
   }));
   return createImRouter({ routes: loadRoutes({ channels, routes }), providers });
 }

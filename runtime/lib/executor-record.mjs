@@ -3,9 +3,10 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { unavailableReason } from './fallback.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
 // Candidate unavailability outlives a pass: each daemon pass is a new process, so the records are kept in the state directory.
-export const CANDIDATE_RECORDS_PATH = '.roundtable/state/candidate-records.json';
+export const CANDIDATE_RECORDS_PATH = `${IN_REPO_DIR}/state/candidate-records.json`;
 export function loadCandidateRecords(root) {
   const file = join(root, CANDIDATE_RECORDS_PATH);
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];

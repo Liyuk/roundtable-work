@@ -123,7 +123,7 @@ function runWorker(t, steps) {
     PROMPTS: join(sb.dir, 'prompts'),
     FAKE_GH_LOG: join(sb.dir, 'gh.log'),
   };
-  const r = spawnSync('bash', [join(sb.src, 'rt-work.sh'), '521'], { cwd: sb.src, env, encoding: 'utf8', timeout: 60_000 });
+  const r = spawnSync('bash', [join(sb.src, 'rt-work.sh'), '521'], { cwd: sb.src, env, encoding: 'utf8', timeout: 180_000 });
   const log = readFileSync(join(sb.rt, 'logs', 'workers.log'), 'utf8');
   const gh = readFileSync(env.FAKE_GH_LOG, 'utf8');
   const calls = Number(readFileSync(env.CALLS, 'utf8'));

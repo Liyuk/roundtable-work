@@ -8,33 +8,47 @@ Roundtable Work (`roundtable-work`) is a portable, self-contained engineering lo
 
 ## Install for a Harness
 
-Node.js 24 is required. After getting this repository, install the skill into your workspace:
+Node.js 24 is required. Install Roundtable Work once, globally, from a clone of this repository:
 
 ```bash
 git clone https://github.com/Liyuk/roundtable-work.git
 cd roundtable-work
-node scripts/install.mjs --target /path/to/workspace --dry-run
-node scripts/install.mjs --target /path/to/workspace
-node scripts/doctor.mjs --target /path/to/workspace
+node scripts/install.mjs --target /path/to/repo --dry-run
+node scripts/install.mjs --target /path/to/repo
+roundtable doctor --repo /path/to/repo
 ```
 
-What gets installed:
+`node scripts/install.mjs --target <repo>` writes nothing into the repo. It:
 
-| Location | Purpose |
+- installs the skill into your user skill directories (`.claude/skills/roundtable-work/` and `.agents/skills/roundtable-work/` under your home directory, or under `--skill-root <dir>`), so any harness started in any repository can discover it;
+- creates the per-project config and state roots outside the repository (`~/.config/rtd/` and `~/.local/state/roundtable/`, or their `RTW_*` and `XDG_*` overrides). Per-project config, state, logs, tickets, memory, and worktrees live there.
+
+Two options change what is written:
+
+| Option | Effect |
 | --- | --- |
-| `.claude/skills/roundtable-work/` | The skill that Claude Code discovers (prompts, templates, references) |
-| `.claude/agents/rt-*.md` | Claude Code subagents: `rt-developer`, `rt-fixer`, `rt-reviewer`, `rt-researcher` |
-| `.agents/skills/roundtable-work/` | Codex and other harnesses that read the Agent Skills directory |
-| `.roundtable/team.md`, `policy.md` | This deployment's roles, authorizations, budget, and stop conditions (they belong to you and are not overwritten on reinstall) |
-| `.roundtable/tickets/`, `state/`, `memory/` | Tickets, continuation records, and memory for when the harness has no task system |
+| `--in-repo` | Also writes `<repo>/.roundtable/project.json` (a pin of the project id). Adds `.roundtable/limits.json` only when you pass tightening limits. Nothing else is written into the repository |
+| `--workspace-skill` | Copies the skill, `rt-*.md` subagents, and `.roundtable/{team,policy}.md` into the repository, as older versions did. The flag is deprecated and prints `DEPRECATED: --workspace-skill writes into the repository` |
 
-To install for only one harness, use `--harness claude` or `--harness codex`; to upgrade, add `--update`. `.roundtable/` may contain project-private information, and whether to commit it is up to you.
+`--skill-root <dir>` sets the base for the user skill directories and is used in tests. `--dry-run` only prints the plan.
 
-Installing only writes files. It does not copy `runtime/`, and it does not start any process.
+The `roundtable` command (the package bin; from a clone, `bin/roundtable`) is the entry any harness can call with `--repo <absolute path>` (default: the current directory):
+
+| Command | Purpose |
+| --- | --- |
+| `roundtable paths [--json]` | Prints the resolved project paths; the machine contract for adapters |
+| `roundtable doctor` | Prints the doctor report; creates no files |
+| `roundtable run` | Runs the Roundtable loop in the foreground, with external state only |
+| `roundtable migrate --repo <path>` | Moves an older in-repo `.roundtable/state/` to the external layout |
+| `roundtable skill install [--with-agents]` / `roundtable skill uninstall` | Installs or removes the skill in the user skill directories only |
+
+`roundtable init` is not available yet (see #606). The layout, the project id rules, and migration are described in [SETUP](SETUP.md#config-and-state-roots).
+
+Installing only writes files. It does not copy `runtime/`, and it does not start any process. Nothing in the repository is changed, so a public repository stays clean.
 
 ### Ephemeral load (no install in the target)
 
-To run against a repository that has not installed Roundtable Work, load it into a temp dir for one command:
+This section is unchanged by the external layout. To run against a repository that has not installed Roundtable Work, load it into a temp dir for one command:
 
 ```bash
 node scripts/ephemeral.mjs --target /path/to/repo -- sh -c 'ls "$RT_HOME/.roundtable"'
@@ -56,7 +70,7 @@ To try it inside this repository: `.claude/skills/roundtable-work` is already a 
 
 There is no single shipped configuration file, and no model is set as a default. Configuration lives in three places:
 
-- **Deployment policy** (`.roundtable/policy.md`, `team.md`): authorizations, budget, roles, and stop conditions. The install script creates them from templates; you own them. The templates set defaults such as 2 attempts per assignment and 2 review rejection rounds, after which only blocking findings stop the work and the rest are listed in the PR body.
+- **Deployment policy** (`.roundtable/policy.md`, `team.md`): authorizations, budget, roles, and stop conditions. They live in the per-project overlay directory outside the repository (`projects/<id>/team.md`, `policy.md` under the config root); an in-repo `.roundtable/` copy is a read-only fallback. You own them; installing never overwrites them. The templates set defaults such as 2 attempts per assignment and 2 review rejection rounds, after which only blocking findings stop the work and the rest are listed in the PR body.
 - **Routing table** (a JSON file passed as `rtd --routing FILE`): maps each role (`chief`, `researcher`, `developer`, `fixer`, `reviewer`, `verifier`, `security`) to a harness, a model, and a tier, for one time window. The example in [17 Model Routing](docs/17-model-routing.md) uses placeholder names; deployments must put in model IDs they have verified.
 - **Environment keys** for the runtime's model router (`RT_ALLOWED_MODELS`, `RT_MODEL`, `RT_REVIEWER_MODEL`, `RT_CROSSCHECK_MODEL`, `RT_DECIDER_MODEL`, and others), listed in [SETUP](SETUP.md#model-and-reviewer-environment-keys). `RT_ALLOWED_MODELS` is required; there is no built-in default.
 
@@ -107,6 +121,7 @@ node runtime/rtd.mjs --work-root <work-root> --github --repo <owner/repo> --repo
 - It needs a **trusted handler module** (operator code that performs each phase through a harness) and a **providers module** (gate, GitHub, and git providers). Neither is confined to the work root. A GitHub run needs the `gh` login on the host and `--routing`.
 - It needs an **external wake**: something outside `rtd` (a scheduler, a timer, or an operator) must run it again. Nothing in this repository schedules it.
 - **Install does not start a daemon.** The systemd units in `deploy/systemd/` are templates. They are not installed or enabled by any script, and `rtd.service` has no `[Install]` section. The owner replaces every `<placeholder>`, then enables the unit.
+- **Daemon state path.** For an external layout the daemon's work root is the anchor `<state base>/projects/<projectId>/`, with state in `state/` and service logs in `logs/`. A legacy in-repo layout uses `<repo>/.roundtable/state/` and `<repo>/.roundtable/logs/`. See [SETUP.md](SETUP.md#daemon-state-path-and-service-logs).
 - The supervisor (`runtime/supervise.mjs`) is observe-only. It reads a heartbeat file, and nothing in this repository writes that file. The front Chief launcher (`bin/rt-chief.mjs`) starts a session only when `RT_AGENT_BIN` is set.
 - Shadow mode is the default for GitHub runs. Add `--live` only for intended writes.
 

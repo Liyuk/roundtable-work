@@ -1,12 +1,14 @@
-// Action journal: an append-only record of every deferred action (`.roundtable/state/actions.jsonl`), its state
+// Action journal: an append-only record of every deferred action (`<IN_REPO_DIR>/state/actions.jsonl`), its state
 // changes, and the revert recipe that undoes it. Each record is fsynced before the side effect it describes.
 import { copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync, closeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
+import { legacyStateDir } from './state-dir.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
-export const ACTIONS_PATH = '.roundtable/state/actions.jsonl';
-export const SNAPSHOTS_DIR = '.roundtable/state/action-snapshots';
+export const ACTIONS_PATH = `${IN_REPO_DIR}/state/actions.jsonl`;
+export const SNAPSHOTS_DIR = `${IN_REPO_DIR}/state/action-snapshots`;
 const DAY = 24 * 60 * 60 * 1000;
 
 const sha256 = async (file) => createHash('sha256').update(await readFile(file)).digest('hex');
@@ -23,8 +25,8 @@ export function buildRevert(action, before) {
   return steps.length > 0 ? steps : false;
 }
 
-export function openActionJournal(root, { git, github, now = Date.now } = {}) {
-  const file = join(root, ACTIONS_PATH);
+export function openActionJournal(root, { git, github, now = Date.now, stateDir = legacyStateDir(root) } = {}) {
+  const file = join(stateDir, 'actions.jsonl');
   const actions = new Map(); // id -> action record
   const states = new Map(); // id -> current state
   const executed = new Map(); // id -> facts recorded with executed_pending_confirmation
@@ -57,7 +59,7 @@ export function openActionJournal(root, { git, github, now = Date.now } = {}) {
     if (!abs.startsWith(resolve(root) + sep)) throw new TypeError(`path escapes the workspace: ${rel}`);
     return abs;
   };
-  const snapshotFile = (id, rel) => join(root, SNAPSHOTS_DIR, id, basename(rel));
+  const snapshotFile = (id, rel) => join(stateDir, 'action-snapshots', id, basename(rel));
 
   async function perform({ action, tier, apply, notify }) {
     const id = `act:${action.kind}:${action.issue}:${action.key}`;

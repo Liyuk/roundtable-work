@@ -4,9 +4,10 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from 'node:path';
 import { initialState, observeCycle } from './loop-stall.mjs';
 import { openOutbox } from './outbox.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
 export function runLoopStallCycle({ root, snapshot, config }) {
-  const stateDir = join(root, '.roundtable/state');
+  const stateDir = join(root, `${IN_REPO_DIR}/state`);
   const stateFile = join(stateDir, 'loop-stall.json');
   mkdirSync(stateDir, { recursive: true });
   const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : initialState();

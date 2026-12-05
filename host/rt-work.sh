@@ -960,7 +960,7 @@ gate_pipeline(){
   grep -qE '^FAILED_CHECKS:.*(tests|privacy|internal|setup)' "$g0f" && hard=1   # never overridable
   findings=""
   [ "$g0" -ne 0 ] && findings="Gate 0 findings:
-$(grep -vE '^\[PASS\]|^\[info\]' "$g0f" | head -60)"
+$(grep -vE '^\[PASS\]|^\[info\]' "$g0f" | if [ -x "$RT_HOME/bin/rt-compact-log" ]; then "$RT_HOME/bin/rt-compact-log" --max-chars 6000 --max-frames 3 --root "$WT"; else head -60; fi)"
   if [ "$xc" = fail ]; then
     findings="$findings
 Gate 2 (cross-check) blocking findings ($( [ "$LENIENT" = 1 ] && echo 'lenient mode: in-scope CRITICAL with a concrete trigger only' || echo 'in-scope and high/critical only'); these block the merge):

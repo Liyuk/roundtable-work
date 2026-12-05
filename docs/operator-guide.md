@@ -194,6 +194,33 @@ Set `RT_NOTIFY_WEBHOOK_URL` in the daemon's environment to POST each notificatio
 - Delivery is at-least-once: a network error or non-2xx answer is retried up to three times with exponential backoff. Every attempt carries the same item `id`, so the receiver must dedupe on it.
 - The key and the URL are never logged, and a failure message names only the HTTP status or `network error`.
 
+## Inbound webhook listener (off by default)
+
+`rtd --loop` starts a loopback HTTP listener for signed webhook deliveries only when the operator enables it. The shipped default is `runtime/defaults/webhook-listener.json` with `"enabled": false`: when the file is absent or the key is false, no listener starts and no socket is opened.
+
+To enable it, create `<workspace>/.roundtable/webhook-listener.json` (the workspace is the parent of `.roundtable/`). Its keys replace the default keys:
+
+```json
+{
+  "enabled": true,
+  "host": "127.0.0.1",
+  "port": 8787,
+  "sources": {
+    "github": { "secretEnv": "RT_WEBHOOK_GITHUB_SECRET", "eventTypes": ["issues"] }
+  }
+}
+```
+
+- `enabled` (default `false`): turns the listener on.
+- `host` (default `127.0.0.1`): the bind address. Set a non-loopback address only on purpose.
+- `port` (default `8787`): the TCP port.
+- `sources`: each key is the source name in the URL `POST /webhook/<name>`. `secretEnv` names the environment variable that holds that source's HMAC secret; the file holds only the name. Set the variable in the daemon's environment. If an enabled source's variable is unset, `rtd --loop` fails at start and names the variable.
+- `eventTypes` lists the `X-GitHub-Event` values accepted for that source; other types are ignored.
+
+Behavior: a request with a bad `X-Hub-Signature-256` gets 401 and is not stored; a source not in `sources` gets 202 `ignored`; a delivery id already in the inbox gets 202 `duplicate` and is dropped. Accepted deliveries are appended to the event inbox as `webhook` events keyed by the delivery id, and they wake the loop. The body is limited to 1 MiB.
+
+The listener stops when `rtd --loop` returns. Run `node --test test/runtime/webhook-listener.test.mjs` to check the behavior without a network.
+
 ## Owner-only steps
 
 These steps are for the owner. The loop and operators must not run them. This repository contains no script that performs them, and the code does not verify them. Record the result of each step outside the repository.

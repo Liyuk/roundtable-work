@@ -185,7 +185,7 @@ const LINKS = ['Events', 'Wakes', 'Done', 'Sends']; // arrow labels between lane
 // Authored one-or-two-sentence descriptions, restating docs/architecture.md. Keyed by module id.
 const DESCRIPTIONS = {
   'intake-requirements': 'The front Chief turns a conversation into an issue with a goal and acceptance, through the intake backlog.',
-  'intake-feedback': 'Turns GitHub issues into inbox events through a source adapter and a config file. X and Discord plugins are not built.',
+  'intake-feedback': 'Turns GitHub issues into inbox events through a source adapter and a config file. X and Discord plugins are stubs with no live integration.',
   'intake-webhook': 'A loopback listener that checks signed webhooks and writes them to the inbox. It is library code, and nothing starts it by default.',
   'intake-decision-chain': 'Decides how a line continues after each turn and follows up on its own decisions.',
   'intake-intervention': 'Human commands such as /rt and owner comments enter as events. Merging stays refused as a command.',

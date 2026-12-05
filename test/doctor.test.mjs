@@ -10,7 +10,7 @@ import { HARNESSES } from '../runtime/lib/harness.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/doctor.mjs', import.meta.url));
 const installer = fileURLToPath(new URL('../scripts/install.mjs', import.meta.url));
-const run = (script, args) => JSON.parse(execFileSync(process.execPath, [script, ...args, '--json'], { encoding: 'utf8' }));
+const run = (script, args, env) => JSON.parse(execFileSync(process.execPath, [script, ...args, '--json'], { encoding: 'utf8', env }));
 
 test('classifyProbeResult distinguishes host outcomes and preserves successful status with error', () => {
   assert.deepEqual(classifyProbeResult({ status: 0, stdout: 'v1\n' }), { status: 'ok', available: true, reason: null });
@@ -34,11 +34,15 @@ test('doctor reports observed executables without asserting runtime capability',
 });
 
 test('doctor --target reports what the installer put in a workspace', (t) => {
+  const iso = mkdtempSync(join(tmpdir(), 'rtw-doctor-iso-'));
+  t.after(() => rmSync(iso, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: join(iso, 'home'), XDG_CONFIG_HOME: join(iso, 'config'), XDG_STATE_HOME: join(iso, 'state'), RTW_CONFIG_DIR: join(iso, 'rtd-config'), RTW_STATE_DIR: join(iso, 'rtd-state') };
   const target = mkdtempSync(join(tmpdir(), 'rtw-doctor-'));
   t.after(() => rmSync(target, { recursive: true, force: true }));
-  assert.ok(run(cli, ['--target', target]).installation.skills.every((s) => !s.installed));
-  run(installer, ['--target', target]);
-  const inst = run(cli, ['--target', target]).installation;
+  execFileSync('git', ['init', '-q', target]);
+  assert.ok(run(cli, ['--target', target], env).installation.skills.every((s) => !s.installed));
+  run(installer, ['--target', target, '--workspace-skill'], env);
+  const inst = run(cli, ['--target', target], env).installation;
   assert.ok(inst.skills.every((s) => s.installed && s.current));
   assert.ok(inst.claudeAgents.every((a) => a.installed));
   assert.deepEqual(inst.config, { team: true, policy: true });

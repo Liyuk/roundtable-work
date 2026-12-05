@@ -75,6 +75,8 @@ Every trigger becomes one event in the inbox (`.roundtable/state/event-inbox.jso
 
 **Host wiring (each `rt-sched.py` cycle, in order):** `fire_timers` runs `node bin/rt-timers.mjs <RT_HOME>`, which fires every due timer into the inbox (skipped on `STOP` or during the cycle-gap hold); `resume_waits` queues each `waiting` issue that has an unacked inbox event routed to it; then the claim step starts queued issues like any other candidate. A `waiting` issue with nothing routed is skipped ("waiting for its timer or awaited event").
 
+**Drain and recurring cards:** `resume_waits` drains every pending `owner_comment`, `ci`, `intake`, `heartbeat` and `webhook` event through `bin/rt-inbox.mjs` (`matchEvents`); unmatched events are listed in `.roundtable/state/inbox-unmatched.tsv` for the Chief. A card whose issue body has a line `cadence: <N>m|h|d` (e.g. `cadence: 2h`) gets a recurring timer `cadence:<n>` (first firing one cadence after registration; default: one-shot); each cadence fires an inbox event for the issue; a cadence tick is consumed (acked) in any issue state and never releases a wait, so a recurring heartbeat cannot cut a wait short or release a later one. Duplicate firings dropped by the inbox are logged as `timers dropped N`.
+
 **Trigger kinds** (`KINDS` in `runtime/lib/event-inbox.mjs`):
 - `heartbeat`: wait-release timers (`wait:<n>:resume`, written by `rt-work.sh`) and the daemon's patrol timer.
 - `timer`: a generic `once` or `recurring` timer whose event has kind `timer`. None is registered by default.
@@ -84,6 +86,16 @@ Every trigger becomes one event in the inbox (`.roundtable/state/event-inbox.jso
 **Wait release (`waitRelease`, `runtime/lib/event-timers.mjs`):** the timer id is `wait:<issue>:resume`, its `at` is `unblock_at`, and it fires an event with `kind: heartbeat` and `issue: <n>`. When it fires, its `source_event_id` is `timer:wait:<n>:resume:<at>`, and the inbox drops a replay of that same firing. The issue resumes through the claim step, and a resumed worker continues from its Chief session. The awaited event (for example a CI result for the issue) resumes it the same way, before the timer is due. Each routed event wakes the issue once.
 
 **Tests:** `test/host-wait-release.test.mjs` (fixtures; no network, no real clock) covers the timer, the replayed firing, the CI resume, the scheduler skip and resume, and a worker `wait` in a sandbox that exits with its lock free.
+
+## Chief event memory (#573)
+The Chief keeps open events as working memory, each with a next follow-up time. Code: `runtime/lib/chief-event-memory.mjs`; CLI: `bin/rt-chief-event.mjs`. Rows live in the role-memory store (`RT_ROLE_MEMORY_DIR`, else `<RT_HOME>/state`, `layer: 'event'`, `role: 'chief'`); no second store.
+- **Open** (`open <root> <id> <nextAt> <summary> [detail]`): stores a one-line summary (whitespace collapsed, cut to 120 characters), the optional full `detail`, and `nextAt`. It also registers a one-shot event timer `event:<id>` at `nextAt` (`timers.once`).
+- **Due follow-up**: when `rt-timers.mjs` fires the timer (the `fire_timers` step each cycle), the inbox gets a `heartbeat` event with payload `{ event: <id>, followUp: true }`, which `rt-inbox.mjs` lists in `inbox-unmatched.tsv` for the Chief. An event that is not yet due is not fired. After the Chief follows up, it re-arms the event with `follow <root> <id> <nextAt>` (returns `false` for a closed event).
+- **Close** (`close <root> <id> [summary]`): cancels the `event:<id>` timer and compacts the row to `status: closed` with its one-line summary; the `detail` is dropped. A closed event is never followed up again: no timer, and `follow` refuses it.
+- **Preload** (`preload` in `runtime/lib/role-memory.mjs`, appended to the chief prompt when `RT_ROLE_MEMORY=1`): each cycle carries `EV open <id> next <nextAt>: <summary>` and `EV closed <id>: <summary>` lines after the layer-3 rules and before the layer-2 index. The full historical record is never preloaded; it is not put into the prompt.
+- **Restart**: the store and timers are read from disk, so the same open events, closed summaries and follow-up times are back after a host restart.
+
+**Tests:** `host/test/chief-event-memory.test.mjs` (fake clock, temp dirs, no network) covers the due and not-yet-due follow-up, the re-arm, close-and-never-again, the preload (summary present, closed detail absent), restart, and the CLI path through `rt-timers.mjs`.
 
 ## Scheduling rules summary
 Candidates: owner-authored, not `[Owner]`/epic, no excluded label, no open PR on `rt/<n>-*` (unless resuming from ask), not terminal, dependencies satisfied (dependency issue CLOSED, or exactly one `rt:ready-to-merge` dependency PR → stack on its branch as base; more than one → wait). Issues in the same series (first `[..]` prefix) and issues with dependencies are mutually exclusive. Ordering: bug → priority → `rt:self` → creation time. `--dry-run` only prints `DRY would claim` / `DRY skip #n: reason`.

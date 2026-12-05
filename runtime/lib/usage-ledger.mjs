@@ -19,6 +19,30 @@ const totalsOf = (rows) => rows.reduce((sum, r) => ({
   cost: sum.cost + r.cost,
 }), { calls: 0, inputTokens: 0, outputTokens: 0, wallMs: 0, cost: 0 });
 
+// Session-level fields default on read, so legacy rows (no new fields) roll up as 'unknown'/0 and stored rows stay verbatim.
+const withDefaults = (r) => ({ harness: 'unknown', mode: 'unknown', cacheReadTokens: 0, cacheWriteTokens: 0, ...r });
+
+const sumRows = (rows) => rows.reduce((sum, r) => ({
+  calls: sum.calls + 1,
+  inputTokens: sum.inputTokens + r.inputTokens,
+  outputTokens: sum.outputTokens + r.outputTokens,
+  cacheReadTokens: sum.cacheReadTokens + r.cacheReadTokens,
+  cacheWriteTokens: sum.cacheWriteTokens + r.cacheWriteTokens,
+  wallMs: sum.wallMs + r.wallMs,
+  cost: sum.cost + r.cost,
+}), { calls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, wallMs: 0, cost: 0 });
+
+/**
+ * Totals `{ calls, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, wallMs, cost }` grouped by one of
+ * 'issue' | 'harness' | 'model' | 'role'. Returns `{ [groupKey]: totals }`; keys are strings (object-key semantics).
+ * Example: rollup(ledger, 'harness') -> { pi: {...}, codex: {...} }. Legacy rows group under harness 'unknown'.
+ */
+export function rollup(ledger, by) {
+  const groups = {};
+  for (const r of ledger.rows.map(withDefaults)) (groups[r[by]] ??= []).push(r);
+  return Object.fromEntries(Object.entries(groups).map(([key, rows]) => [key, sumRows(rows)]));
+}
+
 export const issueTotals = (ledger, issue) => totalsOf(ledger.rows.filter((r) => r.issue === issue));
 
 export const roleTotals = (ledger, issue, role) => totalsOf(ledger.rows.filter((r) => r.issue === issue && r.role === role));
