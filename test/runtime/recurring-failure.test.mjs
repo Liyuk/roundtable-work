@@ -74,7 +74,7 @@ test('a fourth occurrence updates the same issue and opens no second one', async
 });
 
 test('in-place policy, prompt and skill paths are refused in every case and extension variant', () => {
-  const refused = ['host/POLICY.md', 'host/Policy.md', 'PROMPTS/chief.md', '.agents/Skills/x/SKILL.md', 'host/SKILL.md', 'skill.md', 'policy', 'host/chief-prompt.txt', 'host/system-prompt.txt', 'host/policy.md', 'host/chief-prompt.md', '.agents/skills/roundtable-work/SKILL.md', 'runtime/prompts/chief.md', 'runtime/lib/prompts.mjs'];
+  const refused = ['host/POLICY.md', 'host/Policy.md', 'PROMPTS/chief.md', '.agents/Skills/x/SKILL.md', 'host/SKILL.md', 'skill.md', 'policy', 'host/chief-prompt.txt', 'host/system-prompt.txt', 'host/policy.md', 'host/chief-prompt.md', '.agents/skills/roundtable-work/SKILL.md', 'runtime/prompts/chief.md', 'runtime/lib/prompts.mjs', 'host/policy/chief.md', 'policy/chief.md', 'host/policies/x.md', 'runtime/policy/x.mjs'];
   assert.deepEqual(inPlacePaths(refused), refused);
 });
 

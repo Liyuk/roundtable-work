@@ -6,7 +6,7 @@ import { scanHygiene } from './hygiene.mjs';
 const DAY_S = 86_400;
 const COUNT = 3;
 const DAYS = 7;
-const IN_PLACE = /(^|\/)(prompts?|skills?)\/|(policy|prompt|skill)[^/]*$/;
+const IN_PLACE = /(^|\/)(polic(y|ies)|prompts?|skills?)\/|(policy|prompt|skill)[^/]*$/;
 const fingerprint = (signature) => createHash('sha256').update(`F1:${signature}`).digest('hex').slice(0, 12);
 const marker = (fp) => `<!-- rt:fingerprint ${fp} -->`;
 const names = (labels = []) => labels.map((label) => (typeof label === 'string' ? label : label.name));
