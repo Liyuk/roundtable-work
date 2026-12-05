@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { applyCommitTrailers } from '../runtime/lib/commit-trailers.mjs';
 
 const TRAILERS = { issue: 730, harness: 'pi', model: 'tokenarmy/claude-haiku-5-5' };
+const MAC_HOME = ['', 'Users', 'placeholder', 'models', 'm1'].join('/');
+const LINUX_HOME = ['', 'home', 'placeholder', 'm1'].join('/');
+const TILDE_HOME = ['~', 'models', 'm1'].join('/');
 
 test('appends the three trailers exactly, after one blank line', () => {
   assert.equal(applyCommitTrailers('feat: add trailers', TRAILERS),
@@ -29,13 +32,15 @@ test('an existing trailer with a different value is replaced, not duplicated', (
 
 test('rejects values with a home-directory path, a hostname, or an address', () => {
   const rejected = [
-    { harness: 'pi', model: '/Users/placeholder/models/m1' },
-    { harness: 'pi', model: '/home/placeholder/m1' },
+    { harness: 'pi', model: MAC_HOME },
+    { harness: 'pi', model: LINUX_HOME },
     { harness: 'pi', model: 'runner.local' },
     { harness: 'pi', model: 'runner.example.com' },
     { harness: 'pi', model: '192.0.2.1' },
     { harness: 'pi', model: 'v192.0.2.1' },
-    { harness: 'pi', model: '~/models/m1' },
+    { harness: 'pi', model: TILDE_HOME },
+    { harness: 'pi', model: '2001:db8::1' },
+    { harness: 'pi', model: 'fe80::1' },
     { harness: 'C:\\Users\\placeholder', model: 'm1' },
   ];
   for (const values of rejected) {

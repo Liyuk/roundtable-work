@@ -1,11 +1,12 @@
 // Roundtable commit attribution trailers. Pure: no I/O.
 const KEY = /^Roundtable-(?:Issue|Harness|Model):/;
 const SAFE_VALUE = /^[A-Za-z0-9][A-Za-z0-9._/:-]*$/;
-// Hostnames, IPv4 addresses, and absolute home-directory paths must never reach a commit message.
+// Hostnames, IPv4/IPv6 addresses, and absolute home-directory paths must never reach a commit message.
 const IPV4 = /\bv?(?:\d{1,3}\.){3}\d{1,3}\b/;
+const IPV6 = /[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,}/i;
 const DOMAIN = /\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b/i;
 const HOME_PATH = /(?:^|[\s=:(])(?:\/Users\/|\/home\/|\/root\b|~\/|[A-Za-z]:\\Users\\)/i;
-const PRIVATE = [IPV4, DOMAIN, HOME_PATH];
+const PRIVATE = [IPV4, IPV6, DOMAIN, HOME_PATH];
 
 function checkValue(name, value) {
   if (typeof value !== 'string' || !SAFE_VALUE.test(value)) throw new TypeError(`${name} must be a plain identifier`);
