@@ -74,6 +74,9 @@ $(cat "$card")" | timeout --kill-after=30 "$TMO" "$AGENT" "$role" "$wd" "$log" \
     "${roles_sys[@]}" 2>>"$log.agent"
 rc=$?
 echo "[rt-delegate] exit=$rc" >>"$log"
+phase=build; [ "$role" = reviewer ] && phase=review
+node "$(dirname "$loader")/decision-trace.mjs" "$wd" "$phase" "run $role executor" "ticket card dispatched" "logs/delegate/$(basename "$log")" "exit=$rc"
+echo "[rt-delegate] decision-trace: .roundtable/state/decision-trace.tsv" >>"$log"
 if [ "$role" = reviewer ]; then
   # Record the verdict against the reviewed content (tree id) so Gate 1 can prove "reviewed on the current head".
   # Format: ts <TAB> tree <TAB> head <TAB> pass|fail|blocked|unavailable <TAB> model
