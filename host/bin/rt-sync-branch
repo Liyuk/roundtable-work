@@ -8,12 +8,13 @@
 set -uo pipefail
 n="${1:?issue number}"
 RT_HOME="${RT_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+RT_CODE_DIR="${RT_CODE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"; export RT_CODE_DIR
 BRANCH="rt/$n-pi"; WT="$RT_HOME/wt/$n"
 say(){ echo "SYNC: $*"; exit 0; }
 if [ -z "${RT_SYNC_HELD:-}" ] && [ -e "$RT_HOME/locks/$n.lock" ]; then
   exec 8>"$RT_HOME/locks/$n.lock"; flock -n 8 || say busy
 fi
-WT=$("$RT_HOME/bin/rt-wt" "$n" main 2>/dev/null) || say error "worktree unavailable"
+WT=$("$RT_CODE_DIR/bin/rt-wt" "$n" main 2>/dev/null) || say error "worktree unavailable"
 git -C "$WT" fetch -q origin 2>/dev/null || say error "fetch failed"
 if [ -n "$(git -C "$WT" status --porcelain)" ]; then say dirty; fi
 # fast-forward to the remote branch when only the remote moved

@@ -27,13 +27,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # drift.py lives beside this file (also when loaded by path, e.g. the tests)
 import drift   # host script drift vs origin/main (#653)
 import idle_source   # idle task sourcing rules (#555)
-RT_HOME = os.path.abspath(os.path.expanduser(os.environ.get("RT_HOME") or HERE))
+CODE_DIR = os.path.abspath(os.path.expanduser(os.environ.get("RT_CODE_DIR") or HERE))
+RT_HOME = os.path.abspath(os.path.expanduser(os.environ.get("RT_HOME") or "~/rt-loop"))
 GH = os.environ.get("RT_GH_REAL", "/usr/bin/gh")
 GH_READ_TIMEOUT = 60   # s per gh read call (#652)
 GH_JITTER = 2.0        # s, upper bound of the pause before the one retry of a failed read
-BRIDGE = os.path.join(HERE, "outbox-bridge.mjs")
-TIMER_CLI = os.path.join(HERE, "bin", "rt-timers.mjs")
-INBOX_CLI = os.path.join(HERE, "bin", "rt-inbox.mjs")
+BRIDGE = os.path.join(CODE_DIR, "outbox-bridge.mjs")
+TIMER_CLI = os.path.join(CODE_DIR, "bin", "rt-timers.mjs")
+INBOX_CLI = os.path.join(CODE_DIR, "bin", "rt-inbox.mjs")
 CADENCE_LINE = re.compile(r"^cadence:\s*(\d+)\s*([mhd])\s*$", re.I | re.M)   # card syntax, e.g. `cadence: 2h`
 CADENCE_UNIT_MS = {"m": 60000, "h": 3600000, "d": 86400000}
 
@@ -544,7 +545,7 @@ class Sched:
         env.update(self.cfg)
         env["RT_HOME"] = RT_HOME
         env["RT_SLOT"] = str(slot)
-        cmd = [os.path.join(RT_HOME, "rt-work.sh"), str(n)] + ([base] if base and base != "main" else []) + list(extra)
+        cmd = [os.path.join(CODE_DIR, "rt-work.sh"), str(n)] + ([base] if base and base != "main" else []) + list(extra)
         out = open(logf, "ab")
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                 start_new_session=True, close_fds=True, env=env, cwd=RT_HOME)
@@ -605,7 +606,7 @@ class Sched:
         """
         self.reload_cfg()
         try:
-            out = subprocess.check_output([os.path.join(RT_HOME, "bin", "rt-window"), "--harness"],
+            out = subprocess.check_output([os.path.join(CODE_DIR, "bin", "rt-window"), "--harness"],
                                           text=True, timeout=8)
             h = out.strip()
             if h in ("pi", "codex"):
@@ -629,7 +630,7 @@ class Sched:
         """
         wanted = self.resolved_harness()
         try:
-            out = subprocess.check_output([os.path.join(RT_HOME, "bin", "rt-limit"), "active", "--harness", wanted],
+            out = subprocess.check_output([os.path.join(CODE_DIR, "bin", "rt-limit"), "active", "--harness", wanted],
                                           text=True, timeout=8)
             text = (out or "").strip()
             return text or "later"
@@ -736,7 +737,7 @@ class Sched:
         self.fire_timers()
         if not self.dry:
             try:
-                subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bin', 'rt-tmpclean')], timeout=120)
+                subprocess.run([os.path.join(CODE_DIR, "bin", "rt-tmpclean")], timeout=120)
             except Exception:
                 pass
         act = self.reap()
@@ -1070,7 +1071,7 @@ class Sched:
 
         if not self.dry:
             repo = os.environ.get("RT_REPO_DIR") or os.path.join(os.path.dirname(RT_HOME), "roundtable-work")
-            self.drift = drift.check(RT_HOME, repo, self.state, self.logs, time.time(), os.environ.get("RT_DRIFT_ALERT_CMD"))
+            self.drift = drift.check(CODE_DIR, repo, self.state, self.logs, time.time(), os.environ.get("RT_DRIFT_ALERT_CMD"))
         hb = act if self.dry else self.active_workers()
         self.idle_cycles = self.idle_cycles + 1 if not hb and not self.claimable else 0
         self.heartbeat(hb)
@@ -1230,7 +1231,7 @@ class Sched:
             env = dict(os.environ)
             env.update(self.cfg)
             env["RT_HOME"] = RT_HOME
-            self.aux[sha[:7]] = subprocess.Popen([os.path.join(RT_HOME, "bin", "rt-revert"), sha], stdin=subprocess.DEVNULL, stdout=out,
+            self.aux[sha[:7]] = subprocess.Popen([os.path.join(CODE_DIR, "bin", "rt-revert"), sha], stdin=subprocess.DEVNULL, stdout=out,
                                                   stderr=subprocess.STDOUT, start_new_session=True, close_fds=True, env=env, cwd=RT_HOME)
             out.close()
             self.log("spawned bin/rt-revert for %s (PR #%s)" % (sha[:7], row[1]))

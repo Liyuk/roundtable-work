@@ -7,6 +7,7 @@
 # Legacy first line still accepted by the parser: 审查结论：通过 | 打回 | 阻塞
 set -uo pipefail
 RT_HOME="${RT_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+RT_CODE_DIR="${RT_CODE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"; export RT_CODE_DIR
 
 # Parse reviewer output on stdin. Prints the internal reviews.log value:
 #   pass | fail | blocked | unavailable
@@ -31,10 +32,10 @@ if [ "${1:-}" = --parse-verdict ]; then
 fi
 
 role="${1:?role}"; card="${2:?card file}"; wd="${3:-$PWD}"
-role=$(node "$RT_HOME/bin/rt-policy.mjs" role "$role" 2>/dev/null) || { echo "rt-delegate: bad role $1" >&2; exit 2; }
+role=$(node "$RT_CODE_DIR/bin/rt-policy.mjs" role "$role" 2>/dev/null) || { echo "rt-delegate: bad role $1" >&2; exit 2; }
 [ -f "$card" ] || { echo "rt-delegate: card not found: $card" >&2; exit 2; }
 set -a; . "$RT_HOME/config.env"; set +a   # single source of truth for harness + models
-AGENT="$RT_HOME/bin/rt-agent"
+AGENT="$RT_CODE_DIR/bin/rt-agent"
 HARNESS=$("$AGENT" --harness); MODEL=$("$AGENT" --model "$role")
 TMO="${RT_DELEGATE_TIMEOUT:-1500}"
 skill="$wd/.agents/skills/roundtable-work"
@@ -65,7 +66,7 @@ working=$(printf '%s\n' "$practices" | awk -F'\t' '$3!="skipped"{print "- "$1": 
 [ -n "$working" ] && focus="$focus
 Working method: before you start, read each practice file below and follow it. If a practice conflicts with the assignment card or the acceptance criteria, the assignment card wins.
 $working"
-tree_before=""; [ "$role" = reviewer ] && tree_before=$("$RT_HOME/bin/rt-tree" "$wd" 2>/dev/null)
+tree_before=""; [ "$role" = reviewer ] && tree_before=$("$RT_CODE_DIR/bin/rt-tree" "$wd" 2>/dev/null)
 roles_sys=(--system "$skill/prompts/shared.md"); [ -f "$skill/prompts/roles/$role.md" ] && roles_sys+=(--system "$skill/prompts/roles/$role.md")
 printf '%s' "You are the $role of Roundtable Work (executor mode, independent session), not the Chief. Do not dispatch further work, and do not git commit / push / open a PR. Workspace: $wd. Complete the work from the assignment card below, and in your final reply output only the delivery card (for a reviewer, the first line must be Verdict: pass or Verdict: reject or Verdict: block).$focus
 
@@ -80,7 +81,7 @@ if [ "$role" = reviewer ]; then
   if [ "$rc" -eq 0 ] && [ -s "$log" ]; then
     vv=$(rt_parse_verdict <"$log")
   fi
-  tree_after=$("$RT_HOME/bin/rt-tree" "$wd" 2>/dev/null)
+  tree_after=$("$RT_CODE_DIR/bin/rt-tree" "$wd" 2>/dev/null)
   if [ "$tree_before" != "$tree_after" ]; then   # the reviewer changed the content it reviewed: the verdict does not count
     echo "[rt-delegate] reviewer changed the worktree during review; verdict discarded (fail closed)" >>"$log"
     vv=unavailable

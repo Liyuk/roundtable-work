@@ -26,20 +26,21 @@
 # prompts/policy never name models. --check exits 2 if any role has no model (start-box.sh runs it).
 set -uo pipefail
 RT_HOME="${RT_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+RT_CODE_DIR="${RT_CODE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"; export RT_CODE_DIR
 [ -f "$RT_HOME/config.env" ] && { set -a; . "$RT_HOME/config.env"; set +a; }
 # RT_HARNESS=auto (default): pi during DeepSeek off-peak, otherwise codex. Resolved here at
 # each role start so an in-flight call is never interrupted; the next role start re-evaluates.
 # Explicit RT_HARNESS=pi or RT_HARNESS=codex still forces that harness.
 H="${RT_HARNESS:-auto}"
 case "$H" in
-  auto) H=$("$RT_HOME/bin/rt-window" --harness) || H=codex;;
+  auto) H=$("$RT_CODE_DIR/bin/rt-window" --harness) || H=codex;;
   pi|codex) ;;
   *) echo "rt-agent: unknown RT_HARNESS=$H" >&2; exit 2;;
 esac
-canon(){ node "$RT_HOME/bin/rt-policy.mjs" role "$1" 2>/dev/null; }   # legacy alias or role -> standing role (runtime/lib/routing.mjs)
+canon(){ node "$RT_CODE_DIR/bin/rt-policy.mjs" role "$1" 2>/dev/null; }   # legacy alias or role -> standing role (runtime/lib/routing.mjs)
 LEGACY=""   # "<legacy name> <standing role>" lines from runtime/lib/routing.mjs, loaded on first use
 legacy_names(){ # role -> its legacy aliases, table order (opus-fix is the escalation tier, never an alias for model keys)
-  [ -n "$LEGACY" ] || LEGACY=$(node "$RT_HOME/bin/rt-policy.mjs" aliases 2>/dev/null)
+  [ -n "$LEGACY" ] || LEGACY=$(node "$RT_CODE_DIR/bin/rt-policy.mjs" aliases 2>/dev/null)
   awk -v r="$1" '$2 == r && $1 != "opus-fix" { print $1 }' <<<"$LEGACY"
 }
 tier(){ # name -> opus-fix (escalation-tier fixer) or the canonical role
@@ -63,7 +64,7 @@ model_for(){ # canonical role, or opus-fix (escalation fix round; policy.md: "de
   esac
 }
 ROLES="chief researcher developer fixer reviewer verifier security"
-xcheck_model(){ "$RT_HOME/bin/rt-window" --model xcheck 2>/dev/null || echo "${RT_XCHECK_MODEL:-}"; }
+xcheck_model(){ "$RT_CODE_DIR/bin/rt-window" --model xcheck 2>/dev/null || echo "${RT_XCHECK_MODEL:-}"; }
 nofunds_active(){ local nf="$RT_HOME/state/deepseek-nofunds"; [ -f "$nf" ] && [ $(( $(date +%s) - $(stat -c %Y "$nf") )) -lt "${RT_NOFUNDS_TTL:-21600}" ]; }
 routing_facts(){ # current role or opus-fix (optional)
   local r m fb="${RT_NOFUNDS_MODEL:-tokenarmy/claude-haiku-5-5}"
@@ -110,11 +111,11 @@ model=$(model_for "$mtier")
 [ -n "$model" ] || { echo "rt-agent: no model configured for role $role (harness $H)" >&2; : >"$out"; exit 2; }
 prompt=$(cat)
 if [ "${RT_ROLE_MEMORY:-0}" = 1 ]; then   # #605: same memory section rtd appends; a failure keeps the prompt (launch proceeds)
-  prompt2=$(printf '%s' "$prompt" | "$RT_HOME/bin/rt-role-memory.mjs" "$role") && prompt=$prompt2 || echo "[rt-agent] role memory preload failed; launching without it" >&2
+  prompt2=$(printf '%s' "$prompt" | "$RT_CODE_DIR/bin/rt-role-memory.mjs" "$role") && prompt=$prompt2 || echo "[rt-agent] role memory preload failed; launching without it" >&2
 fi
 cd "$wd" || { : >"$out"; exit 2; }
 case "$role" in chief|developer|fixer|researcher|opus-fix) sbm=rw;; *) sbm=ro;; esac
-jail(){ "$RT_HOME/bin/rt-sandbox" "$sbm" "$wd" "$@"; }
+jail(){ "$RT_CODE_DIR/bin/rt-sandbox" "$sbm" "$wd" "$@"; }
 # Inject the routing facts for this start (new starts only; a call already running keeps its prompt).
 rf="$out.routing.md"; routing_facts "$mtier" >"$rf" 2>/dev/null && [ -s "$rf" ] && sys+=("$rf")
 
@@ -142,7 +143,7 @@ if [ "$H" = pi ]; then
   fi
   if [ "$rc" -ne 0 ]; then   # a usage limit / 429 is a wait, never a verdict: flag it and exit 75 (EX_TEMPFAIL)
     tail -n 40 "$out" >"$out.tail" 2>/dev/null
-    "$RT_HOME/bin/rt-limit" record pi "$role" "$out.tail" >/dev/null 2>&1 && { echo "[rt-agent] model usage limit (pi)" >&2; exit 75; }
+    "$RT_CODE_DIR/bin/rt-limit" record pi "$role" "$out.tail" >/dev/null 2>&1 && { echo "[rt-agent] model usage limit (pi)" >&2; exit 75; }
   fi
   exit $rc
 fi
@@ -191,7 +192,7 @@ else
   : >"$out"
 fi
 if [ "$rc" -ne 0 ] || [ ! -s "$out" ]; then   # a usage limit / 429 is a wait, never a verdict: flag it and exit 75
-  if "$RT_HOME/bin/rt-limit" record codex "$role" "$err" "${j:-/dev/null}" >/dev/null 2>&1; then
+  if "$RT_CODE_DIR/bin/rt-limit" record codex "$role" "$err" "${j:-/dev/null}" >/dev/null 2>&1; then
     echo "[rt-agent] model usage limit (codex)" >>"$err"; : >"$out"; exit 75
   fi
 fi

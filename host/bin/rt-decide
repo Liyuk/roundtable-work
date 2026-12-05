@@ -8,8 +8,9 @@ set -uo pipefail
 n="${1:?issue number}"; qf="${2:?question file}"
 [ -f "$qf" ] || { echo "DECIDE: ask-owner"; echo "decider could not read the question file"; exit 2; }
 RT_HOME="${RT_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+RT_CODE_DIR="${RT_CODE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"; export RT_CODE_DIR
 set -a; . "$RT_HOME/config.env"; set +a
-export PATH="$RT_HOME/bin:$PATH"          # guarded gh for the model
+export PATH="$RT_CODE_DIR/bin:$PATH"          # guarded gh for the model
 GH="${RT_GH_REAL:-/usr/bin/gh}"
 TMO="${RT_DECIDE_TIMEOUT:-900}"
 wt="$(dirname "$RT_HOME")/rt-wt/$n"; [ -d "$wt" ] || { wt="$(dirname "$RT_HOME")/rt-wt/decide-$n"; mkdir -p "$wt"; }
@@ -44,7 +45,7 @@ start=""
 i=1
 while [ "$i" -le "$attempts" ]; do
   : >"$log"
-  ( printf "%s" "$prompt" | "$RT_HOME/bin/rt-stage-run" decider "$TMO" "$log.agent" "$RT_HOME/bin/rt-agent" verifier "$wt" "$log" 2>>"$log.agent" )
+  ( printf "%s" "$prompt" | "$RT_CODE_DIR/bin/rt-stage-run" decider "$TMO" "$log.agent" "$RT_CODE_DIR/bin/rt-agent" verifier "$wt" "$log" 2>>"$log.agent" )
   rc=$?
   start=$(grep -n -m1 -E '^DECIDE: *(resolve|ask-owner|stop) *$' "$log" | cut -d: -f1)
   if [ -n "$start" ]; then
