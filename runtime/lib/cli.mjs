@@ -4,6 +4,7 @@ import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { doctorReport } from './doctor.mjs';
+import { initLoopHome } from './init.mjs';
 import { migrateProject } from './migrate.mjs';
 import { resolveProjectPaths } from './project-paths.mjs';
 import { installSkill, uninstallSkill } from './skill-install.mjs';
@@ -11,6 +12,7 @@ import { installSkill, uninstallSkill } from './skill-install.mjs';
 // The rtd entry the `rtd` service unit runs (bin/rtd: `node runtime/rtd.mjs --work-root <root> --github --loop ...`).
 const RTD = fileURLToPath(new URL('../rtd.mjs', import.meta.url));
 const USAGE = `usage: roundtable <command> [--repo <path>]
+  init [--repo <path>]                 create the loop home and the detected limits file (keeps an existing one)
   paths [--json]                       print the resolved project paths
   doctor [--json]                      print the doctor report (writes nothing)
   run [--repo <path>] [-- <rtd args>]  run the rtd loop in the foreground
@@ -18,9 +20,6 @@ const USAGE = `usage: roundtable <command> [--repo <path>]
   skill install [--with-agents] [--skill-root <dir>]
   skill uninstall [--skill-root <dir>]
 `;
-const UNAVAILABLE = {
-  init: 'roundtable init is not available yet (#606)',
-};
 const OPTIONS = {
   repo: { type: 'string' },
   json: { type: 'boolean' },
@@ -46,14 +45,15 @@ export async function main(argv, deps = {}) {
     return 2;
   }
   const { values: v, positionals: [cmd, sub] } = parsed;
-  if (Object.hasOwn(UNAVAILABLE, cmd)) {
-    stderr.write(`${UNAVAILABLE[cmd]}\n`);
-    return 2;
-  }
   const repo = resolve(cwd, v.repo ?? '.');
   const paths = () => resolveProjectPaths({ workspace: repo, env, home });
 
   const commands = {
+    async init() {
+      const written = await initLoopHome(await paths());
+      for (const file of written) stdout.write(`wrote ${file.replaceAll(home, '~')}\n`);
+      return 0;
+    },
     async paths() {
       const resolved = await paths();
       stdout.write(v.json ? `${JSON.stringify(resolved)}\n` : Object.entries(resolved).map(([key, value]) => `${key}=${value}\n`).join(''));
