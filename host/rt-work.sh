@@ -44,6 +44,11 @@ mkdir -p "$RT_HOME/logs/chief" "$RT_HOME/logs/gates" "$RT_HOME/logs/decide" "$RT
          "$RT_HOME/locks" "$STATE/base" "$STATE/children" "$STATE/supervisor" "$STATE/decide" "$STATE/issues"
 
 log(){ echo "$(date '+%F %T %Z') #$n $*" | tee -a "$RT_HOME/logs/workers.log"; }
+sync_main(){ # after a fetch: fast-forward local main to origin/main; never forces; if it cannot, leave main alone and WARN
+  if [ "$(git -C "$REPO_DIR" branch --show-current)" = main ]; then
+    [ -z "$(git -C "$REPO_DIR" status --porcelain --untracked-files=no)" ] && git -C "$REPO_DIR" merge -q --ff-only origin/main 2>/dev/null
+  else git -C "$REPO_DIR" fetch -q origin main:main 2>/dev/null; fi || log "WARN local main not fast-forwarded to origin/main (diverged or uncommitted changes); left as is"
+}
 
 cget(){ "$RT_CODE_DIR/bin/rt-state" "$n" get "$1" "${2:-0}"; }
 cinc(){ "$RT_CODE_DIR/bin/rt-state" "$n" inc "$1"; }
@@ -250,7 +255,7 @@ ISSUE_LABELS=$("$GH" issue view "$n" -R "$RT_REPO" --json labels --jq '.labels[]
 has_label(){ printf '%s\n' "$ISSUE_LABELS" | grep -qx "$1"; }
 
 log "worker start pid=$$ slot=${RT_SLOT:-0} base=$BASE harness=$HARNESS_EFF model=$CHIEF_MODEL window=$("$RT_CODE_DIR/bin/rt-window")$([ "$GATE_ONLY" = 1 ] && echo ' mode=gate-only')"
-git -C "$REPO_DIR" fetch -q origin 2>/dev/null || { sleep 2; git -C "$REPO_DIR" fetch -q origin 2>/dev/null; } || log "WARN git fetch failed"   # retry once: parallel workers share the repo
+{ git -C "$REPO_DIR" fetch -q origin 2>/dev/null || { sleep 2; git -C "$REPO_DIR" fetch -q origin 2>/dev/null; }; } && sync_main || log "WARN git fetch failed"   # retry once: parallel workers share the repo
 "$RT_CODE_DIR/bin/rt-wt" "$n" "$BASE" >/dev/null || { log "worktree setup failed"; setstatus "$n" error 0 "worktree setup failed"; exit 1; }
 mkdir -p "$SD" "$WT/.roundtable/tickets" "$WT/.roundtable/scratch"
 render "$RT_CODE_DIR/policy.md" >"$WT/.roundtable/policy.md"   # refresh policy each run
@@ -588,7 +593,7 @@ opus_commit_and_push(){ # after an Opus fix: commit remaining tracked changes (n
     fi
   )
   if [ "$(git -C "$WT" rev-parse HEAD)" != "$(git -C "$WT" rev-parse "refs/remotes/origin/$BRANCH" 2>/dev/null)" ]; then
-    git -C "$REPO_DIR" fetch -q origin 2>/dev/null || true
+    git -C "$REPO_DIR" fetch -q origin 2>/dev/null && sync_main || true
     git -C "$WT" push origin "$BRANCH" || { log "WARN Opus fix: git push of $BRANCH failed (no force was used)"; return 1; }
   fi
   return 0
@@ -827,7 +832,7 @@ ci_wait(){ # -> CI=green|red|none|timeout ; CI_OUT
 
 stack_update(){ # after merging this branch: bring stacked PR branches up to date by merging origin/main (no force push)
   local pn hb bb m st out
-  git -C "$REPO_DIR" fetch -q origin 2>/dev/null
+  git -C "$REPO_DIR" fetch -q origin 2>/dev/null && sync_main
   while IFS=$'\t' read -r pn hb bb; do
     [[ "$hb" =~ ^rt/([0-9]+)-pi$ ]] || continue
     m="${BASH_REMATCH[1]}"; [ "$m" != "$n" ] || continue
@@ -923,7 +928,7 @@ gate_pipeline(){
     "SYNC: conflict"*) if [ "$(cget sync_n)" -ge "${RT_SYNC_MAX:-3}" ] || stopped; then block_issue internal "merging origin/main conflicts and the conflict-resolution budget (${RT_SYNC_MAX:-3}) is used up"; return 1; fi
                        cinc sync_n >/dev/null; extra=1; return 0;;
   esac
-  git -C "$REPO_DIR" fetch -q origin 2>/dev/null
+  git -C "$REPO_DIR" fetch -q origin 2>/dev/null && sync_main
   head=$(git -C "$WT" rev-parse HEAD); head7=${head:0:7}
   if [ "$(git -C "$WT" rev-parse "refs/remotes/origin/$BRANCH" 2>/dev/null)" != "$head" ]; then
     need_fix "The local HEAD ($head7) is not what the PR branch contains on the remote. Push the final commit normally (no force push) to $BRANCH, then write DECISION done again." no-downgrade; return $?
