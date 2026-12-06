@@ -387,7 +387,7 @@ The Chief wants to ask the owner:
 $q"
     case "$DECIDE_RESULT" in
       resolve) write_supervisor "Answer from the decider (the owner was not asked):" "$DECIDE_TEXT"; extra=1; return 0;;
-      stop) block_issue owner "decider: $(printf '%s' "$DECIDE_TEXT" | head -c 400)"; return 1;;
+      stop) block_issue owner "decider: $DECIDE_TEXT"; return 1;;
       *) [ -n "$DECIDE_TEXT" ] && q="$DECIDE_TEXT";;
     esac
   fi
@@ -403,7 +403,7 @@ Decide whether one more Chief wake with your instruction can make progress."
     if [ "$DECIDE_RESULT" = resolve ]; then
       write_supervisor "Instruction from the decider after a stop ($why):" "$DECIDE_TEXT"; extra=1; return 0
     fi
-    why="$why; decider: $DECIDE_RESULT $(printf '%s' "$DECIDE_TEXT" | tr '\n' ' ' | head -c 300)"
+    why="$why; decider: $DECIDE_RESULT $(printf '%s' "$DECIDE_TEXT" | tr '\n' ' ')"
   fi
   block_issue internal "$why"; return 1
 }
@@ -714,7 +714,7 @@ ${issue_txt:-"(issue text unavailable)"}"
       GATE2_DOWNGRADED=1
       return 0;;
     exploitable)
-      block_issue owner "Opus judged at least one remaining Gate 2 blocking finding exploitable (PR #${PRN:-?}): $(awk -F'\t' '\$1=="JUDGE" && \$2=="exploitable"{printf "%s: %s; ", \$3, \$4}' "$outf" | head -c 400)"; return 1;;
+      block_issue owner "Opus judged at least one remaining Gate 2 blocking finding exploitable (PR #${PRN:-?}): $(awk -F'\t' '\$1=="JUDGE" && \$2=="exploitable"{printf "%s: %s; ", \$3, \$4}' "$outf")"; return 1;;
     *)
       block_issue internal "Opus exploitability judgment was unparseable or inconclusive (PR #${PRN:-?}); failing closed. See the worker log on the host."; return 1;;
   esac
@@ -741,7 +741,7 @@ need_fix(){ # findings [no-downgrade] -> 0 = another Chief wake, 1 = finished (b
     fi
     return 1
   fi
-  block_issue internal "gates still failing after $FIX_MAX Sonnet fix round(s) and $OPUS_FIX_MAX Opus fix round: $(printf '%s' "$findings" | tr '\n' ' ' | head -c 500)"; return 1
+  block_issue internal "gates still failing after $FIX_MAX Sonnet fix round(s) and $OPUS_FIX_MAX Opus fix round: $(printf '%s' "$findings" | tr '\n' ' ')"; return 1
 }
 hold(){ # transient|owner  tag  message  : PR stays rt:ready-to-merge but is not merged now
   local kind=$1 tag=$2 msg=$3 head7 prn_=${PRN:-}
@@ -905,6 +905,15 @@ refresh_base(){ # a stacked base whose PR is no longer open has been merged: the
   fi
 }
 
+branch_pushed(){ local r; r=$(git -C "$WT" rev-parse -q --verify "refs/remotes/origin/$BRANCH" 2>/dev/null) && [ "$r" = "$(git -C "$WT" rev-parse HEAD)" ]; }
+open_pr(){ # 1 = gh failed; OPEN_PR_ERR holds the exit code and the first lines of gh's output
+  local out rc
+  out=$("$GH" pr create -R "$RT_REPO" --base main --head "$BRANCH" --title "$ISSUE_TITLE" --body "Closes #$n" 2>&1); rc=$?
+  printf '%s\n' "$out" >>"$RT_HOME/logs/workers.log"
+  [ "$rc" -eq 0 ] || OPEN_PR_ERR="gh pr create exited $rc: $(head -n 5 <<<"$out")"
+  return "$rc"
+}
+
 # gate_pipeline: returns 0 = another Chief wake is needed (fix round / conflict), 1 = worker is finished
 gate_pipeline(){
   GATE_PIPE_DEPTH=$((${GATE_PIPE_DEPTH:-0}+1))   # reset at each Chief wake: counts recursion inside one wake
@@ -916,6 +925,10 @@ gate_pipeline(){
   pr=$("$GH" pr list -R "$RT_REPO" --head "$BRANCH" --state open --json number,isDraft,headRefOid -L 1 --jq '.[0] // empty | "\(.number)\t\(.isDraft)\t\(.headRefOid)"' 2>/dev/null)
   if [ -z "$pr" ]; then
     if [ "$GATE_ONLY" = 1 ]; then log "no open PR for $BRANCH (merged/closed meanwhile); nothing to do"; release; return 1; fi
+    if branch_pushed; then
+      open_pr || { need_fix "Opening the PR for $BRANCH failed: $OPEN_PR_ERR. Fix the cause, then write DECISION done again; the worker retries the PR open." no-downgrade; return $?; }
+      gate_pipeline; return $?
+    fi
     need_fix "DECISION was done but no open PR from $BRANCH exists. Push the branch and open the PR (base main; body: Closes #$n)." no-downgrade; return $?
   fi
   IFS=$'\t' read -r PRN isdraft hsha <<<"$pr"
@@ -996,7 +1009,7 @@ $findings"
 Decider instructions:
 $(tail -n +2 <<<"$DECIDE_TEXT")"; return $?
         fi;;
-      *) block_issue internal "gates disagree and the decider could not settle it (PR #$PRN): $(printf '%s' "$findings" | tr '\n' ' ' | head -c 400)"; return 1;;
+      *) block_issue internal "gates disagree and the decider could not settle it (PR #$PRN): $(printf '%s' "$findings" | tr '\n' ' ')"; return 1;;
     esac
   fi
   if [ "$G1" = unavailable ]; then
