@@ -26,9 +26,11 @@ The supervisor has its own observe-only mode, described in [supervisor.md](super
 
 The reference modules in [examples/operator](../examples/operator) let the loop run in shadow mode from the repository alone. They are a starting point, not a live setup: `handler.mjs` reports every phase as failed (`no implementer configured`) and `providers.mjs` stubs every method so that it throws if called. `routing.json` uses placeholder model names. Replace all three before a live run.
 
+In the command below, `<repo>` is the project directory, the checkout that holds `examples/operator`.
+
 ```sh
 node runtime/rtd.mjs --work-root <workspace>/.roundtable --github --repo <owner/repo> --repo-root <repo> \
-  --handler examples/operator/handler.mjs --providers examples/operator/providers.mjs --routing examples/operator/routing.json --loop --poll-ms 50
+  --handler <repo>/examples/operator/handler.mjs --providers <repo>/examples/operator/providers.mjs --routing <repo>/examples/operator/routing.json --loop --poll-ms 50
 ```
 
 - `--work-root` must be a directory named `.roundtable` for `--loop`.
