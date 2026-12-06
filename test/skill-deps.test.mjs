@@ -13,7 +13,7 @@ const PIN = 'a'.repeat(40);
 const MIT = 'MIT License\n\nCopyright (c) 2026 Fixture\n';
 const GPL = 'GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n';
 const REQUIRED = ['tdd', 'diagnosing-bugs', 'prove-it-works', 'blast-radius', 'architect', 'sequence-verifiable-units', 'implement', 'code-review', 'correct', 'show-me-your-work'];
-const OPTIONAL = ['arena', 'swarm', 'interrogate', 'formal-verification', 'figure-it-out'];
+const OPTIONAL = ['arena', 'swarm', 'interrogate', 'formal-verification', 'formal-verify', 'figure-it-out'];
 
 const target = (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rtw-skilldeps-'));
