@@ -543,6 +543,39 @@ test('a red main after a post-merge mainStatus failure runs the revert path on t
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('a revert review without an rt-triage fence still merges the revert', async () => {
+  const root = await tmp();
+  try {
+    const w = productionWorld();
+    w.state.mainThrows = true;
+    assert.equal((await wake(root, w)).outcomes[0].status, 'done');
+    w.state.mainThrows = false;
+    w.state.main = { head: 'abcdef0123456789', status: 'red' };
+    w.gates.reviewer = async ({ head }) => ({ passed: true, head, rationale: RATIONALE.split('\n')[0] });
+    await wake(root, w);
+    assert.deepEqual(w.squashes().map((entry) => entry[1]), [90, 91], 'the revert pull request is merged');
+    assert.equal((await (await createStateStore({ workRoot: root })).load('rt-main-monitor')).mainMonitor.recovery.revertMerged.done, true);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('untriaged earlier findings hold the PR at triage through runQueue and it is never merged', async () => {
+  const root = await tmp();
+  try {
+    const w = world({ ci: 'pending' });
+    const review = (rows) => async ({ head }) => ({ passed: true, head, rationale: `\`\`\`rt-triage\n${JSON.stringify(rows)}\n\`\`\`` });
+    w.gates.reviewer = review([{ finding_id: 'F1', disposition: 'blocking', reason: 'missing guard', evidence: 'runtime/rtd.mjs:3 guard absent' }]);
+    assert.equal((await wake(root, w)).outcomes[0].status, 'waiting_external');
+
+    w.state.ci = true;
+    w.state.tree = 'tree2';
+    w.gates.reviewer = review([]);
+    const result = await wake(root, w);
+    assert.deepEqual([result.outcomes[0].status, result.outcomes[0].class, result.outcomes[0].decision, result.outcomes[0].phase], ['interrupted', 'finalize_failure', 'ask', 'finalizing']);
+    assert.deepEqual((await (await createStateStore({ workRoot: root })).load('53')).gateRecord.passed, ['gate0'], 'gate 1 is not recorded when triage fails');
+    assert.equal(w.squashes().length, 0);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 // --- runGates hold discriminator (hold: resumable wait, no merge side effect) ---
 
 function gateFixture(overrides = {}) {
