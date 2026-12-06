@@ -50,12 +50,22 @@ Commands that never write into the repository: `roundtable paths`, `roundtable d
 | --- | --- |
 | `roundtable paths [--json] [--repo <p>]` | Prints the resolved project paths (the machine contract for adapters) |
 | `roundtable doctor [--repo <p>] [--json]` | Prints the doctor report; creates no files |
-| `roundtable run [--repo <p>]` | Runs the rtd loop in the foreground, with external state only |
+| `roundtable run [--repo <p>] [-- <rtd args>]` | Runs the rtd loop in the foreground, with external state only. Forwards everything after `--` to rtd; rtd needs `--handler`, `--providers` and `--routing` |
 | `roundtable migrate --repo <p>` | Migrates a legacy in-repo checkout to the external layout (see Migration below) |
 | `roundtable skill install [--with-agents] [--skill-root <dir>]` | Writes the thin skill to the user skill directories only |
 | `roundtable skill uninstall [--skill-root <dir>]` | Removes only what `skill install` wrote |
 
 `roundtable init [--repo <p>]` creates the loop home (state, logs, tickets, memory, sessions, worktrees, `project.json`) and `limits.json` in the project config directory, with `maxConcurrentWorkers` detected from CPUs and free memory. An existing `limits.json` is never overwritten. Exit codes: `0` ok; `1` command or doctor failed; `2` usage error or `--repo` is not a git work tree; `3` fail-closed refusal (invalid config or harness table, unknown harness, missing capability, version-pin mismatch).
+
+### Shadow run with operator flags
+
+`roundtable run` launches rtd with `--github --loop` only, so pass the operator flags after `--`:
+
+```sh
+roundtable run --repo <repo> -- --handler examples/operator/handler.mjs --providers examples/operator/providers.mjs --routing examples/operator/routing.json --loop --poll-ms 50
+```
+
+The reference modules report every phase as failed and stub the providers, so a live run needs real modules (see [docs/operator-guide.md](docs/operator-guide.md) "Reference modules shadow run").
 
 ### Uninstall
 

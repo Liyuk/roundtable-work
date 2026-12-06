@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfigLayers } from '../runtime/lib/config-layers.mjs';
-import { detectLimits } from '../runtime/lib/init.mjs';
+import { detectLimits, initLoopHome } from '../runtime/lib/init.mjs';
 import { resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/roundtable', import.meta.url));
@@ -70,6 +70,16 @@ test('init writes only numeric settings and paths, never secret-looking values',
   assert.equal(init(s).status, 0);
   const text = await readFile(await s.limitsFile(), 'utf8');
   assert.doesNotMatch(text, /token|secret|key|password|https?:/i);
+});
+
+test('initLoopHome writes limits.json for a legacy-in-repo workspace with no project config dir', async (t) => {
+  const s = await sandbox(t);
+  await mkdir(join(s.repo, '.roundtable', 'state'), { recursive: true });
+  const paths = await resolveProjectPaths({ workspace: s.repo, env: s.env, home: join(s.base, 'home') });
+  assert.equal(paths.layout, 'legacy-in-repo');
+  const { written } = await initLoopHome(paths, () => ({ maxConcurrentWorkers: 1, testConcurrency: 1 }), async () => []);
+  assert.deepEqual(JSON.parse(await readFile(await s.limitsFile(), 'utf8')), { maxConcurrentWorkers: 1, testConcurrency: 1 });
+  assert.ok(written.includes(await s.limitsFile()));
 });
 
 test('detectLimits derives workers from CPUs and free memory, clamped to [1, the default cap]', () => {
