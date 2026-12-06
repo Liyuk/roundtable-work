@@ -2,6 +2,9 @@
 // Rows follow docs/architecture.md "Recovery table". `timerMs` is the default delay of a `wait` row.
 const MIN = 60_000;
 
+/** Default CI fix rounds per PR before the aftercare dispatcher stops (`maxFixRounds` overrides it). */
+export const CI_FIX_ROUND_CAP = 2;
+
 export const RECOVERY = Object.freeze({
   'host-freeze': Object.freeze({ action: 'record-freeze', spendsBudget: false }),
   'scheduler-stall': Object.freeze({ action: 'restart', spendsBudget: false }),

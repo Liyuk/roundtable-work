@@ -144,3 +144,13 @@ export async function waitForUsageLimit({ until, now, sleep, intervalMs, checkMa
     await sleep(intervalMs);
   } while (now() < until);
 }
+
+/**
+ * Advances a role's fallback chain once `failures` (counting the round just failed) on entry `index` reach `threshold`.
+ * Returns `{ index, failures }` to keep the current entry, or `{ exhausted: true }` when the last entry has also reached it.
+ */
+export function nextChainIndex({ chain, index, failures, threshold = 2 }) {
+  if (failures < threshold) return { index, failures };
+  if (index + 1 >= chain.length) return { exhausted: true };
+  return { index: index + 1, failures: 0 };
+}

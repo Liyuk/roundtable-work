@@ -142,7 +142,7 @@ async function main() {
     const { loadRouting } = await import('../runtime/lib/routing.mjs');
     const config = await loadHarnessConfig(HARNESS_CONFIG);
     const routing = await loadRouting(resolve(values.routing));
-    const table = { version: 1, roles: applyDeny(buildCandidates({ config, routing, now: Date.now() }), config.deny) };
+    const table = { version: 1, roles: applyDeny(buildCandidates({ config, routing, now: Date.now() }), config.deny), ...(config.fallbackChain && { fallbackChain: config.fallbackChain }) };
     candidates = { file: join(target, CANDIDATES_FILE), table: validateCandidates(table, { routing, deny: config.deny }) };
   }
   const { actions } = workspace ? await plan({ target, harnesses, update: values.update, candidates }) : { actions: [] };

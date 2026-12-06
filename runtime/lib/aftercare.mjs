@@ -1,5 +1,6 @@
 import { readFile as readDiskFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { CI_FIX_ROUND_CAP } from './recovery.mjs';
 
 /**
  * Optional, read-only PR aftercare recorder. The caller supplies GitHub reads and
@@ -100,7 +101,7 @@ export function createAftercareDispatcher({ actions, store }) {
       if (next.waitReason === 'base sync conflict; waiting for resolution' || next.waitReason === 'base sync requires force-push; waiting for direction') {
         return { state: next, results };
       }
-      const cap = Number.isInteger(config.maxFixRounds) && config.maxFixRounds >= 0 ? config.maxFixRounds : 0;
+      const cap = Number.isInteger(config.maxFixRounds) && config.maxFixRounds >= 0 ? config.maxFixRounds : CI_FIX_ROUND_CAP;
       for (const event of events) {
         if (event.type === 'ci_failure' && event.headSha === record.headSha) {
           const key = `ci_failure:${event.headSha}`;

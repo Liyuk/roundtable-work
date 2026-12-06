@@ -11,6 +11,9 @@ export function recordUsage(ledger, row) {
   ledger.rows.push({ ...row });
 }
 
+// Event rows (e.g. a fallback switch) are kept for audit and never counted as calls.
+const callRows = (rows) => rows.filter((r) => r.event === undefined);
+
 const totalsOf = (rows) => rows.reduce((sum, r) => ({
   calls: sum.calls + 1,
   inputTokens: sum.inputTokens + r.inputTokens,
@@ -39,13 +42,13 @@ const sumRows = (rows) => rows.reduce((sum, r) => ({
  */
 export function rollup(ledger, by) {
   const groups = {};
-  for (const r of ledger.rows.map(withDefaults)) (groups[r[by]] ??= []).push(r);
+  for (const r of callRows(ledger.rows).map(withDefaults)) (groups[r[by]] ??= []).push(r);
   return Object.fromEntries(Object.entries(groups).map(([key, rows]) => [key, sumRows(rows)]));
 }
 
-export const issueTotals = (ledger, issue) => totalsOf(ledger.rows.filter((r) => r.issue === issue));
+export const issueTotals = (ledger, issue) => totalsOf(callRows(ledger.rows).filter((r) => r.issue === issue));
 
-export const roleTotals = (ledger, issue, role) => totalsOf(ledger.rows.filter((r) => r.issue === issue && r.role === role));
+export const roleTotals = (ledger, issue, role) => totalsOf(callRows(ledger.rows).filter((r) => r.issue === issue && r.role === role));
 
 /** Input plus output tokens spent on an issue by rows recorded strictly after `afterAt`. */
 export const tokensSince = (ledger, { issue, afterAt }) => ledger.rows

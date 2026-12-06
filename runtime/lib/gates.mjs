@@ -5,17 +5,18 @@ import { triageFindings } from './review-ledger.mjs';
 import { localCheckEntry, localCheckPasses, ciAllowsMerge } from './local-checks.mjs';
 import { findDanglingImports } from './revert-check.mjs';
 import { findBreakingCommit } from './red-main.mjs';
+import { POLICY } from './gate-policy.mjs';
 
 // A single-session (`independent: false`) review is never a Gate 1 pass, whatever its verdict says.
 const PASS = (result) => result?.independent !== false && (result === true || result?.passed === true || result?.status === 'pass');
 const UNAVAILABLE = (error) => error?.code === 'REVIEWER_UNAVAILABLE' || error?.unavailable === true;
 const required = (value, name) => { if (!value || typeof value !== 'object') throw new TypeError(`${name} is required`); return value; };
 /** How many cancelled-only CI re-runs one issue may request before a cancelled answer fails closed. */
-export const MAX_CI_RERUNS = 2;
+export const MAX_CI_RERUNS = POLICY.MAX_CI_RERUNS;
 /** Ledger entry type recorded once per requested CI re-run. */
 const CI_RERUN = 'ci_rerun';
 /** How many attempts a recorded-approval read gets before the gate holds for a later pass. */
-const MAX_APPROVAL_READS = 3;
+const MAX_APPROVAL_READS = POLICY.MAX_APPROVAL_READS;
 
 /** Pure: true when the pull request body closes `issueNumber` with a GitHub closing keyword (`Closes #N`). */
 export const closesLink = (body, issueNumber) => new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\\s+#${Number(issueNumber)}(?!\\d)`, 'i').test(String(body ?? ''));
