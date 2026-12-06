@@ -203,7 +203,7 @@ export async function loadMetricSources(workRoot) {
     freezes: existsSync(freezeFile) ? fileLedgerStore(freezeFile).load() : null,
     asks: askLines && askLines.flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } }),
     issues: names && await Promise.all([...new Set(ids)].map((id) => store.load(id))),
-    usage: usageNames && (await Promise.all(usageNames.filter((n) => n.endsWith('.json')).map((n) => loadUsageLedger(workRoot, n.slice(0, -5))))).flatMap((l) => l.rows),
+    usage: usageNames && (await Promise.all(usageNames.filter((n) => n.endsWith('.json')).map((n) => loadUsageLedger(workRoot, n.slice(0, -5))))).flatMap((l) => l.rows.filter((r) => r.event === undefined)),
   };
 }
 

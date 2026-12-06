@@ -21,7 +21,7 @@ import { stackStatus } from './lib/merge-order.mjs';
 import { applyDecision, parseDecisionFile, resumeAfterOwnerReply, validateDecision } from './lib/decisions.mjs';
 import { createModelRouter, escalationAttemptBudget } from './lib/routing.mjs';
 import { runGates, recoverRedMain } from './lib/gates.mjs';
-import { loadUsageLedger } from './lib/usage-ledger.mjs';
+import { loadUsageLedger, recordUsageRow } from './lib/usage-ledger.mjs';
 import { createReviewPrecondition } from './lib/review-precondition.mjs';
 import { createProductionAdapter } from './lib/production.mjs';
 import { createTieredMerge } from './lib/merge-tier.mjs';
@@ -38,7 +38,7 @@ import { openMemoryStore } from './lib/memory-store.mjs';
 import { createShadowGitHub, createShadowProvider, writeShadowCycle } from './lib/shadow.mjs';
 import { implementerRole, chiefAuthored } from './lib/rework.mjs';
 import { CANDIDATES_FILE } from './lib/harness.mjs';
-import { createCandidateRouter } from './lib/fallback.mjs';
+import { createCandidateRouter, nextChainIndex } from './lib/fallback.mjs';
 import { openTimers } from './lib/event-timers.mjs';
 import { loadCandidateRecords, openContinuation, runRound, saveCandidateRecords } from './lib/executor-record.mjs';
 import { runLoop, loopWorkspace, daemonStatePaths, cycleSteps, fileLedgerStore, EXIT_CYCLE_DEADLINE, DEFAULT_POLL_MS } from './lib/daemon-loop.mjs';
@@ -236,7 +236,7 @@ export async function runQueue({
   mergeUnknownTimeoutMs = 15 * 60_000,
   githubClient, outbox, repoRoot, workers = 2, baseBranch = 'main', baseSync = true, autoMerge, observationClients, models = {}, routing,
   escalationAdapter, modelRouter, maxEscalationAttempts = 2, chiefImplements = false, preDispatch, memory,
-  candidates, probe, probeIntervalMs, claimHold = false, planGate = false, e2eConfig = {}, e2eExec = runShell, notify,
+  candidates, fallbackChain, probe, probeIntervalMs, claimHold = false, planGate = false, e2eConfig = {}, e2eExec = runShell, notify,
 }) {
   if (typeof handler !== 'function') throw new TypeError('handler must be a function');
   observationClients ??= autoMerge?.observationClients;
@@ -740,6 +740,16 @@ export async function runQueue({
     const finish = (status, cls, reason, decision, ruleRelated = false) =>
       store.update(id, (s) => { s.status = status; s.rulesFingerprint = rulesFingerprint; s.lastEvent = { type: cls, at: now(), ...(reason ? { detail: reason } : {}), ...(ruleRelated ? { ruleRelated: true } : {}) }; })
         .then(() => out(status, { class: cls, reason, decision }));
+    // Counts a failed developer round toward the fallback chain; true when the chain is exhausted.
+    const countFallbackFailure = async (next) => {
+      if (!fallbackChain) return false;
+      const from = next.fallback?.index ?? 0;
+      const chain = nextChainIndex({ chain: fallbackChain, index: from, failures: (next.fallback?.failures ?? 0) + 1 });
+      if (chain.exhausted) return true;
+      await store.update(id, (s) => { s.fallback = { index: chain.index, failures: chain.failures }; });
+      if (chain.index !== from) await recordUsageRow(workRoot, { issue: id, role: 'developer', event: 'fallback_switch', from: fallbackChain[from], to: fallbackChain[chain.index], at: now(), inputTokens: 0, outputTokens: 0, wallMs: 0, cost: 0 });
+      return false;
+    };
 
     try {
       let phase = PHASES[PHASES.indexOf(state.checkpoint?.phase ?? null) + 1] ?? PHASES[0];
@@ -825,7 +835,8 @@ export async function runQueue({
               ...(candidate ? { candidate, model: candidate.model } : modelRouter ? { model: modelRouter(routeType) } : {}), ...extra });
             if (planGate && phase === 'developing') await runPlanGate(call, store, id);
             let result;
-            if (candidateRouter && phase === 'developing') {
+            if (fallbackChain && phase === 'developing') result = await call({}, fallbackChain[Math.min(state.fallback?.index ?? 0, fallbackChain.length - 1)]);
+            else if (candidateRouter && phase === 'developing') {
               // The developer round runs over the candidates; a quota wait leaves the round open and writes the due timer.
               const cont = state.continuation ?? openContinuation();
               const round = await runRound({ router: candidateRouter, role, cont, kind: state.attempts.developer > 0 ? 'fix' : 'implement', timers: openTimers(workRoot, { stateDir: daemonStatePaths(workRoot).stateDir }),
@@ -1009,12 +1020,14 @@ export async function runQueue({
             if (e2eRun.skipped) await store.append(id, { id: 'e2e', type: 'skipped', detail: e2eRun.skipped });
             else if (!e2eRun.ok) {
               const next = await store.retryDeveloper(id, 'e2e_failure', 'e2e failed on the final head');
+              if (await countFallbackFailure(next)) return await finish('stop', cls, 'fallback_chain_exhausted', 'stop');
               if (next.attempts.developer >= maxDeveloperAttempts) return await finish('stop', cls, 'developer_budget_exhausted', 'stop');
               await reflectEvent({ kind: 'fix', attempt: next.attempts.developer, role, issue: id, reason: 'e2e_failure' });
               phase = PHASES[0];
               continue;
             }
           }
+          if (fallbackChain && phase === 'reviewing') await store.update(id, (s) => { s.fallback = { ...s.fallback, failures: 0 }; });
           await store.checkpoint(id, phase, { changedFiles: step.changedFiles });
           // A post-merge monitor/bookkeeping failure is recorded as a detail, never as a failed wake.
           if (phase === 'finalizing') {
@@ -1028,6 +1041,7 @@ export async function runQueue({
           // One durable write: counter, checkpoint reset and event, so a crash cannot split them.
           // After a phase timeout the abandoned handler may still be running: never start the retry in this wake.
           const next = await store.retryDeveloper(id, cls, reason, { ...(phaseTimedOut ? { suspendPhase: phase } : {}), retryFinding: step.retryFinding });
+          if (await countFallbackFailure(next)) return await finish('stop', cls, 'fallback_chain_exhausted', 'stop');
           if (next.attempts.developer >= maxDeveloperAttempts) return await finish('stop', cls, 'developer_budget_exhausted', 'stop', verdict.ruleRelated === true);
           await reflectEvent({ kind: 'fix', attempt: next.attempts.developer, role, issue: id, reason });
           if (phaseTimedOut) return out('queued', { class: cls, reason, decision: 'wait', phase: PHASES[0] });
@@ -1234,7 +1248,8 @@ async function main(argv) {
   const memory = handlerModule.reflectionProvider ? { store: memoryStore, provider: handlerModule.reflectionProvider } : undefined;
   const modelRouter = escalationAdapter ? createModelRouter(process.env) : undefined;
   const candidatesFile = join(resolve(args['repo-root'] ?? '.'), CANDIDATES_FILE);
-  const candidates = existsSync(candidatesFile) ? JSON.parse(await readFile(candidatesFile, 'utf8')).roles : undefined;
+  const candidatesTable = existsSync(candidatesFile) ? JSON.parse(await readFile(candidatesFile, 'utf8')) : undefined;
+  const candidates = candidatesTable?.roles;
   const maxEscalationAttempts = escalationAdapter ? escalationAttemptBudget(process.env) : undefined;
   const autoMerge = args.providers ? createProductionAdapter((await import(pathToFileURL(resolve(args.providers)).href)).default) : handlerModule.autoMerge;
   if (args.github && !args.providers) {
@@ -1262,7 +1277,7 @@ async function main(argv) {
   const queue = args.github ? createIntakeProvider(reader, { includeRunning: true }) : args.queue;
   // One pass: the existing single runQueue call. `workers` is a number, or a function when looping.
   const pass = async (workers, claimHold) => {
-    const result = await runQueue({ workRoot: args['work-root'], queue, handler, preDispatch, memory, autoMerge, baseSync: !shadow, escalationAdapter, modelRouter, maxEscalationAttempts, observationClients: autoMerge?.observationClients ?? handlerModule.observationClients, models, routing, candidates, probe: handlerModule.probe, notify: workspace && ((event) => notifyEvent(workspace, { ...event, stateDir })), claimHold, planGate: await planGateEnabled(), e2eConfig: await loadE2eConfig(), ...timeouts, ...(args.github ? { githubClient: shadow ? createShadowGitHub(writer) : writer, outbox, repoRoot: resolve(args['repo-root'] ?? '.'), workers } : {}) });
+    const result = await runQueue({ workRoot: args['work-root'], queue, handler, preDispatch, memory, autoMerge, baseSync: !shadow, escalationAdapter, modelRouter, maxEscalationAttempts, observationClients: autoMerge?.observationClients ?? handlerModule.observationClients, models, routing, candidates, fallbackChain: candidatesTable?.fallbackChain?.developer, probe: handlerModule.probe, notify: workspace && ((event) => notifyEvent(workspace, { ...event, stateDir })), claimHold, planGate: await planGateEnabled(), e2eConfig: await loadE2eConfig(), ...timeouts, ...(args.github ? { githubClient: shadow ? createShadowGitHub(writer) : writer, outbox, repoRoot: resolve(args['repo-root'] ?? '.'), workers } : {}) });
     if (args.github) {
       result.triage = queue.triage;
       if (shadow && result.outcomes) await writeShadowCycle({ workRoot: args['work-root'], outcomes: result.outcomes, live });
