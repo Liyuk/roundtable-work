@@ -48,7 +48,7 @@ const spoken = (result) => result.replace(VERDICT_RE, '').replace(/[()]/g, '').t
 
 // Authored English role descriptions (restating the outline, keyed by role).
 const ROLE_TEXT = {
-  human: 'Sets the goal, the acceptance and the limits. Can correct, pause or stop at any time. Merging is a human decision.',
+  human: 'Sets the goal, the acceptance and the limits, and can correct, pause or stop at any time. The default policy asks first before any merge, publish or deploy.',
   chief: 'The main contact. Writes the ticket, splits and delegates the work, reads the results, and ends every turn with one decision.',
   researcher: 'Answers a bounded question with sources and separates what was observed from what was inferred.',
   developer: 'Turns a delegated task into a verifiable artifact and reports in a delivery card. Does not commit by default.',
@@ -192,10 +192,10 @@ const DESCRIPTIONS = {
   inbox: 'A durable, de-duplicated, replayable record of what happened, and the only path that wakes or resumes a line. The daemon cycle drains it on each cycle.',
   timers: 'Every \u201Cdo this later\u201D is a due timer that writes an inbox event, so no process sleeps for a business reason.',
   'pipeline-design': 'Turns a request into a goal with numbered acceptance. Admission refuses a body that lacks a goal, acceptance, scope limits, dependencies or a size estimate.',
-  'pipeline-plan': 'A technical plan written before execution. The gate is wired into the loop and off by default; a missing or invalid plan is re-asked once, then execution continues degraded.',
+  'pipeline-plan': 'A technical plan written before execution. It is wired into the loop and off by default; a missing or invalid plan is re-asked once, then execution continues degraded.',
   'pipeline-decompose': 'Splits oversized work into sized children with dependencies, on size, acceptance-count and risk triggers.',
   'pipeline-execute': 'Workers run the task in its own git worktree through a harness adapter.',
-  'pipeline-review': 'Gates 0, 1 and 2, run only on a clean committed head. Follow-ups are created only for in-scope high or critical findings.',
+  'pipeline-review': 'Three stages: local_checks, code_review and risk_review. They run only on a clean committed head. Follow-ups are created only for in-scope high or critical findings.',
   'pipeline-e2e': 'An optional end-to-end command run on the final head after review. Off by default; a failure returns the line to execute.',
   'pipeline-accept': 'Checks acceptance, closes finished parents and handles aftercare.',
   'merge-tiers': 'Decides per change whether to act silently, act and notify, or ask first. The tier function exists and decides on the ask path; merges are not tiered yet.',
@@ -363,7 +363,7 @@ function executeSection(byId) {
   const def = byId['approval-deferred'];
   return `<section id="execute" aria-labelledby="execute-h">
 <h2 id="execute-h">Execute by default, then confirm, amend or roll back</h2>
-<p class="section-lead">Waiting for a human on every routine decision stalls a 7x24 loop. Inside the autonomous scope the loop acts first with a recorded default plan and lets the owner correct it later. Outside the scope it asks first.</p>
+<p class="section-lead">Waiting for a human on every routine decision stalls unattended work. Inside the autonomous scope the loop acts first with a recorded default plan and lets the owner correct it later. Outside the scope it asks first.</p>
 <div class="compare">
 <article class="card" aria-labelledby="mode-real-h">
 <h3 id="mode-real-h">Real-time approval</h3>
@@ -420,6 +420,18 @@ function productionSection(modules) {
 ${PHASES.map(([t, d]) => `<li class="card"><h4>${esc(t)}</h4><p>${esc(d)}</p></li>`).join('\n')}
 </ol>
 <p>Rollback is to stop the daemon or remove live mode and restart the host scheduler. GitHub labels are the shared state, so issues the daemon left running are requeued first.</p>
+<h3>Measured results</h3>
+<p>Source: <code>docs/autonomy-benchmark.md</code>, section 9, the committed baseline. These are baseline values from that document, not level-5 results. The level-5 target is in brackets.</p>
+<ul class="metrics" role="list">
+<li>Mean time between interventions (U1): 2.2 h [at least 72 h].</li>
+<li>Longest unsupervised streak (U2): 9.9 h [at least 72 h].</li>
+<li>Manual starts (U3): 21 [0].</li>
+<li>Loop-merged share of all non-bot merges (D5): 94.0% [100%].</li>
+<li>Decisions settled by the loop without the owner (D3): 75.6% [at least 98%].</li>
+<li>Self-originated share of loop merges (L3): 7.1% [at least 40%].</li>
+<li>Longest owner wait on a blocked item (D2): 13.6 h [at most 4 h].</li>
+</ul>
+<p><strong>Not published in this repository:</strong> tokens and cost per completed issue (C1, C2), 14-day survival of merged changes (Q2), per-issue benchmark deltas (Q3), self-ledger coverage (U6), and the 72-hour exit window. The benchmark marks these as not measured, or no committed result exists.</p>
 </section>`;
 }
 
@@ -429,7 +441,7 @@ const NAV = [['architecture', 'Architecture'], ['constraints', 'Why constrained'
 function constraintsSection() {
   return `<section id="constraints" aria-labelledby="cons-h">
 <h2 id="cons-h">Why the loop is constrained</h2>
-<p class="section-lead">A weak model is not trusted to be careful. Each constraint is a mechanism in code or in the loop, not advice in a prompt, so a bad output costs one retry and never a bad merge.</p>
+<p class="section-lead">Each constraint is a mechanism in code or in the loop, not advice in a prompt. An output that fails a check is rejected by code, not by the model’s own judgement.</p>
 <ul class="cards cards-3" role="list">
 ${CONSTRAINTS.map(([t, d, p]) => `<li class="card"><h3>${esc(t)}</h3><p>${esc(d)}</p><p class="where">Code: ${code(p)}</p></li>`).join('\n')}
 </ul>
@@ -608,8 +620,8 @@ function renderHtml(s, doc) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
-<title>Roundtable Work: architecture of a constrained agent loop</title>
-<meta name="description" content="The architecture of Roundtable Work: events wake a constrained loop that a weak model can run, with completion tiers, execute-by-default approval and the real status of every module.">
+<title>Roundtable Work: overview, verification and measured baseline</title>
+<meta name="description" content="Roundtable Work: a global CLI and agent skill with per-project config, three harnesses, staged verification, safety boundaries and the committed measurement baseline.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="styles.css">
 <script src="app.js" defer></script>
@@ -627,12 +639,19 @@ ${NAV.map(([id, label]) => `<li><a href="#${id}">${label}</a></li>`).join('\n')}
 </nav>
 </div>
 <div class="hero">
-<h1>A constrained loop for agents that sleep and wake</h1>
+<h1>Roundtable Work: checked, role-based agent work in a repository</h1>
 <div>
-<p class="lead">&ldquo;Always-on&rdquo; is a user experience, not a process that never rests: the agent sleeps and wakes when an event arrives or a timer is due. This repository is the constrained loop behind that experience. Small recorded steps, validated outputs and deterministic gates are designed so that a weak, Haiku-class model can run a stable 7x24 workflow.</p>
-<p class="status-note"><strong>Status.</strong> This is the target architecture. Production still runs on host scripts while the libraries are wired into the daemon; the cutover is not done. Every module below shows its real status.</p>
+<p class="lead">Roundtable Work is a global <code>roundtable</code> command and an agent skill. A Chief session owns a goal and decides each next step. Developer, fixer, researcher and reviewer sessions do the work and hand results back in structured cards. It runs on existing agent harnesses: pi, Claude Code or Codex. The design goal is unattended delivery of an issue as a reviewed pull request. This page covers what the repository implements, what each mechanism does, and the measurements committed here.</p>
+<p class="status-note"><strong>Status.</strong> Production still runs on host scripts while the runtime libraries are wired in; the cutover is not done. Optional stages are off by default. Every module below shows its real status. Nothing here promises availability or recovery from failure.</p>
 </div>
 </div>
+<ul class="cards cards-3 overview" role="list" aria-label="Overview">
+<li class="card"><p><strong>Global CLI, per-project config.</strong> The global <code>roundtable</code> command keeps per-project config, state, logs, tickets, memory and worktrees outside the repository, and installing does not overwrite them.</p></li>
+<li class="card"><p><strong>Three harnesses.</strong> Role sessions run on pi, Claude Code or Codex.</p></li>
+<li class="card"><p><strong>Staged verification.</strong> <code>local_checks</code> runs deterministic checks on the candidate. <code>code_review</code> is a separate reviewer session that gives the verdict. <code>risk_review</code> cross-checks high-risk or triggered diffs.</p></li>
+<li class="card"><p><strong>Self-decision and self-iteration.</strong> Each turn ends with one decision. Routine in-scope actions run under a recorded default plan. The benchmark measures the loop’s own changes after they merge.</p></li>
+<li class="card"><p><strong>Safety boundaries.</strong> The deployment policy (<code>policy.md</code>) lists which actions run without asking and which need the owner first, such as deleting data, releasing or deploying, and sending external messages.</p></li>
+</ul>
 </div>
 </header>
 <main id="main" tabindex="-1">
