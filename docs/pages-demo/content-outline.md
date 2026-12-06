@@ -19,7 +19,9 @@ Audience:
 
 Purpose:
 
-- Explain the workflow: a human goal, a Chief, executor roles, checks, an independent review, a pull request and a human merge.
+- Give an overview of the capabilities: the global `roundtable` command with per-project config outside the repository, the three harnesses (pi, Claude Code and Codex), the staged verification (`local_checks`, `code_review`, `risk_review`), the self-decision and self-iteration loop, and the safety boundaries.
+- Describe the unattended workflow as a design goal and as mechanisms that exist in the repository: a human goal, a Chief, executor roles, checks, an independent review, a pull request and a human merge.
+- Report only measurements committed in this repository (`docs/autonomy-benchmark.md`, section 9), and say plainly which metrics are not published.
 - Show a safe, synthetic walkthrough that makes the handoffs, the failures and the pauses visible.
 - State plainly what exists today and what is only a plan.
 

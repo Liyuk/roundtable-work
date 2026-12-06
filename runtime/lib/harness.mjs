@@ -232,17 +232,23 @@ export function applyDeny(candidates, deny) {
   }));
 }
 
-/** Load-time check: every role has a non-empty list of known, authorized, non-denied candidates. */
+/** Load-time check: every role has a non-empty list of known, authorized, non-denied candidates, and so does each fallback chain. */
 export function validateCandidates(table, { routing, deny = [] }) {
   const authorized = authorizedModels(routing);
+  const checkEntry = (where, entry) => {
+    if (!Object.hasOwn(HARNESSES, entry.harness)) throw new Error(`${where} have unknown harness "${entry.harness}"`);
+    if (!authorized.has(entry.model)) throw new Error(`${where} use model "${entry.model}" which is not authorized by the routing table`);
+    if (deny.includes(entry.model)) throw new Error(`${where} use model "${entry.model}" which is on the deny list`);
+  };
   for (const role of ROLES) {
     const list = table.roles?.[role];
     if (!Array.isArray(list) || list.length === 0) throw new Error(`candidates for role "${role}" are empty`);
-    for (const entry of list) {
-      if (!Object.hasOwn(HARNESSES, entry.harness)) throw new Error(`candidates for role "${role}" have unknown harness "${entry.harness}"`);
-      if (!authorized.has(entry.model)) throw new Error(`candidates for role "${role}" use model "${entry.model}" which is not authorized by the routing table`);
-      if (deny.includes(entry.model)) throw new Error(`candidates for role "${role}" use model "${entry.model}" which is on the deny list`);
-    }
+    for (const entry of list) checkEntry(`candidates for role "${role}"`, entry);
+  }
+  for (const [role, chain] of Object.entries(table.fallbackChain ?? {})) {
+    if (!ROLES.includes(role)) throw new Error(`fallback chain names unknown role "${role}"`);
+    if (!Array.isArray(chain) || chain.length === 0) throw new Error(`fallback chain for role "${role}" is empty`);
+    for (const entry of chain) checkEntry(`fallback chain entries for role "${role}"`, entry);
   }
   return table;
 }
