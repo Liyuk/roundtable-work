@@ -21,6 +21,7 @@ import { stackStatus } from './lib/merge-order.mjs';
 import { applyDecision, parseDecisionFile, resumeAfterOwnerReply, validateDecision } from './lib/decisions.mjs';
 import { createModelRouter, escalationAttemptBudget } from './lib/routing.mjs';
 import { runGates, recoverRedMain } from './lib/gates.mjs';
+import { hasOwnerRun } from './lib/owner-run.mjs';
 import { createTriageGate } from './lib/triage-rows.mjs';
 import { loadUsageLedger, recordUsageRow } from './lib/usage-ledger.mjs';
 import { createReviewPrecondition } from './lib/review-precondition.mjs';
@@ -904,7 +905,7 @@ export async function runQueue({
               let gated;
               try {
                 await requireObservation(item, 'pre-gates', result);
-                gated = await runGates({ ...context, ...(await triageGate(workRoot, repoRoot, id, context.head, commitTime)), issue: id, gates: autoMerge.gates, localChecks, holdoutCommand, ci: autoMerge.github, github: autoMerge.github, state: gateState, store, merge: { squash: guardedSquash }, models, routing, modelRouter, usageRows: (await loadUsageLedger(workRoot, id)).rows, precondition: createReviewPrecondition({ clients: observationClients, issue: item, github: autoMerge.github }) });
+                gated = await runGates({ ...context, ...(await triageGate(workRoot, repoRoot, id, context.head, commitTime)), issue: id, ownerRun: hasOwnerRun(item), gates: autoMerge.gates, localChecks, holdoutCommand, ci: autoMerge.github, github: autoMerge.github, state: gateState, store, merge: { squash: guardedSquash }, models, routing, modelRouter, usageRows: (await loadUsageLedger(workRoot, id)).rows, precondition: createReviewPrecondition({ clients: observationClients, issue: item, github: autoMerge.github }) });
               } catch (error) {
                 if (error?.observation) return { ...result, mergeHold: { gate: 'observation', reason: error.message } };
                 throw error;

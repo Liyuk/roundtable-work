@@ -780,6 +780,9 @@ class Sched:
             if "rt:hold" in i["names"] and os.path.exists(cf):
                 kids = [int(x) for x in open(cf).read().split() if x.isdigit()]
                 if kids and all(allst.get(k) == "CLOSED" for k in kids):
+                    if (status.get(n) or {}).get("state") != "held":   # rt-work's decompose writes status 'held'; no such record = owner-set hold
+                        self.log("#%d: all sub-issues closed but rt:hold was not set by the loop's decompose, keeping it" % n)
+                        continue
                     self.log("#%d: all sub-issues closed (%s), releasing rt:hold" % (n, ", ".join("#%d" % k for k in kids)))
                     if self.rm_label(n, "rt:hold"):
                         i["names"].discard("rt:hold")
@@ -844,7 +847,7 @@ class Sched:
             st = status.get(n)
             if not st or st["state"] not in TERMINAL:
                 continue
-            if i["names"] & {"rt:owner", "rt:running", "rt:ask", "rt:deferred"}:
+            if i["names"] & {"rt:owner", "rt:hold", "rt:running", "rt:ask", "rt:deferred"}:
                 continue
             try:
                 cm = self.comments(n)
@@ -869,7 +872,7 @@ class Sched:
         # closed (merged without Closes) or requeued (PR closed unmerged); an internal cause (killed by a signal) is requeued once, else parked
         for i in ([] if prs_raw is None else issues):   # the open-PR list was not read this cycle: skip, no PR can be told absent
             n, names = i["number"], i["names"]
-            if prs_of(n):
+            if prs_of(n) or "rt:owner" in names:
                 continue
             if "rt:ready-to-merge" in names:
                 mine = [p for p in merged_prs if re.match(r"^rt/%d-" % n, p["headRefName"])]
