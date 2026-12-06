@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { writeFile, mkdir } from 'node:fs/promises';
 import { cpus, freemem } from 'node:os';
 import { join } from 'node:path';
 import { ensureProjectRoots } from './project-paths.mjs';
@@ -20,6 +20,7 @@ export async function initLoopHome(paths, detect = detectLimits, hostChecks = ru
   const { written } = await ensureProjectRoots(paths);
   const limitsFile = join(paths.projectConfigDir, 'limits.json');
   if (!existsSync(limitsFile)) {
+    await mkdir(paths.projectConfigDir, { recursive: true });
     await writeFile(limitsFile, `${JSON.stringify(detect(), null, 2)}\n`);
     written.push(limitsFile);
   }
