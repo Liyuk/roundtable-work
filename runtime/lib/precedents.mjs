@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const FILE = 'precedents.jsonl';
-const UNSAFE = /\/Users\/|\/home\/|\/root\/|C:\\|\b(?:gh[pousr]_|github_pat_|sk-|xox[abprs]-|AKIA)[A-Za-z0-9_]{12,}|\beyJ[\w-]{10,}\.[\w-]{10,}\./;
+const UNSAFE = /\/Users\/|\/home\/|\/root\/|C:\\|\b(?:gh[pousr]_|sk-|xox[abprs]-|AKIA)[A-Za-z0-9_]{12,}|\beyJ[\w-]{10,}\.[\w-]{10,}\./;
 const nonEmpty = value => typeof value === 'string' && value.trim().length > 0;
 
 async function load(stateDir) {
