@@ -1067,8 +1067,19 @@ $CI_OUT" no-downgrade; return $?;;
   [ "$rc" -eq 2 ] && return 0
   return 1
 }
+satisfied_no_pr(){ # 0 = leaf with no open PR and no commits ahead of base (the work is already on main or not needed)
+  [ ! -s "$STATE/children/$n" ] || return 1
+  local pr; pr=$("$GH" pr list -R "$RT_REPO" --head "$BRANCH" --state open --json number -L 1 --jq '.[0].number // empty' 2>/dev/null) && [ -z "$pr" ] || return 1
+  [ "$(git -C "$WT" rev-list --count "origin/$BASE..HEAD" 2>/dev/null)" = 0 ]
+}
 handle_done(){
   local d2; d2=$(sed -n 2p "$SD/DECISION" 2>/dev/null)
+  if grep -qiE '^(no-pr|satisfied)' <<<"$d2" && satisfied_no_pr; then   # satisfied on main, no change needed: close without the gate
+    say issue "$n" '<!-- rt:summary -->' "Satisfied on main, no PR needed (no commits ahead of $BASE, no open PR). Evidence: $(sed -n '3,$p' "$SD/DECISION" | head -c 600). Closing as complete."
+    "$GH" issue close "$n" -R "$RT_REPO" >/dev/null 2>&1 || log "WARN issue close failed"
+    label issue "$n" rm rt:ready-to-merge; label issue "$n" rm rt:running; release
+    setstatus "$n" done "$wake" "satisfied on main, no PR (closed)"; return 1
+  fi
   if grep -qi '^no-pr' <<<"$d2"; then   # parent resumed after its children were merged: nothing left to PR
     # owner 2026-11-13: verified-complete parents close themselves when every recorded child is closed and main CI is green
     local cf="$STATE/children/$n" c open_kids="" runs pend main_ci
