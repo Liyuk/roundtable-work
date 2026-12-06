@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createAdapterLauncher } from '../runtime/lib/agent-adapter.mjs';
 import { dispatchTarget, loadHarnessConfig } from '../runtime/lib/harness.mjs';
+import { daemonStatePaths } from '../runtime/lib/daemon-loop.mjs';
+import { assertSafeId } from '../runtime/lib/paths.mjs';
 import { IN_REPO_DIR, resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
 import { loadRouting, renderRolePrompt, routingFacts } from '../runtime/lib/routing.mjs';
 import { createSessionStore } from '../runtime/lib/session-store.mjs';
@@ -13,7 +15,7 @@ import { loadTriageRows } from '../runtime/lib/triage-rows.mjs';
 import { recordUsageRow } from '../runtime/lib/usage-ledger.mjs';
 
 const execFileAsync = promisify(execFile);
-const USAGE = 'usage: rt-fix.mjs|rt-review.mjs --workspace <dir> [--config <file>] [--task <text> | --gate0 <file>]\n';
+const USAGE = 'usage: rt-fix.mjs|rt-review.mjs --workspace <dir> [--config <file>] [--task <text> | --gate0 <file>] [--issue <id>]\n';
 const FIX_PREFIX = 'Bug fix without an issue number. Make the smallest change that fixes the bug and report evidence.';
 const NO_GATE0 = 'No Gate 0 summary was recorded; do not assume tests passed.';
 
@@ -61,7 +63,8 @@ export function reviewMain(argv, deps = {}) {
   return launchRole(argv, deps, () => 'reviewer', async ({ argv: a, workspace, readFile, git }) => {
     const gate0 = flag(a, '--gate0');
     const gate0Summary = gate0 ? await readFile(gate0, 'utf8') : NO_GATE0;
-    const triageFile = flag(a, '--triage-file');
+    const issue = flag(a, '--issue');
+    const triageFile = flag(a, '--triage-file') ?? (issue && join(daemonStatePaths(join(workspace, IN_REPO_DIR)).stateDir, 'triage', `${assertSafeId(issue)}.json`));
     const previousTriage = triageFile ? await loadTriageRows(triageFile) : [];
     return buildReviewerPrompt({ head: await git(workspace), gate0Summary, previousTriage });
   });
