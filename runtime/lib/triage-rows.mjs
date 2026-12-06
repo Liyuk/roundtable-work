@@ -50,3 +50,11 @@ export async function persistTriageRows({ file, issue, rows }) {
   await rename(temp, file);
   return data.rows;
 }
+
+/** Production triage wiring for one issue: `previous` is the stored rows; `triage` parses a round's rows and persists them. */
+export async function createTriageGate({ file, issue }) {
+  return {
+    triage: async (result) => { const rows = parseTriageRows(result.rationale); await persistTriageRows({ file, issue, rows }); return rows; },
+    previous: await loadTriageRows(file),
+  };
+}

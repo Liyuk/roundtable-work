@@ -17,7 +17,7 @@ const scratch = join(process.cwd(), '.roundtable/scratch/86-fix2/tmp');
 const tmp = async () => { await mkdir(scratch, { recursive: true }); return mkdtemp(join(scratch, 'case-')); };
 const MODELS = { reviewer: 'model-review-strong', crossCheck: 'model-crosscheck' };
 const PASS = '审查结论：通过';
-const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.';
+const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.\n\n```rt-triage\n[]\n```';
 const ADMISSIBLE = '## Goal\nFixture task.\n\n## Acceptance criteria\nRun: `node --test test/runtime/rtd-cleanup.test.mjs`; Expected: exit 0.\n\n## Out of scope\nNone.\n\n## Dependencies\nNone.\n\n## Size estimate\nChanged lines: 10\nFiles: 1';
 
 // Commit identity for the fixtures and for the merges the runtime makes (the base sync creates merge commits itself).

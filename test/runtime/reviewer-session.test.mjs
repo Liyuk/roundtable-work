@@ -108,3 +108,16 @@ test('single-session review is marked not independent and never passes Gate 1', 
   assert.equal(gated.gate, 'gate1');
   assert.ok(!records.get('244')?.passed.includes('gate1'));
 });
+
+test('the reviewer prompt lists earlier findings and asks for one rt-triage block', () => {
+  const prompt = buildReviewerPrompt({ head: 'h1', gate0Summary: GATE0, previousTriage: [{ finding_id: 'F1', disposition: 'blocking', reason: 'missing guard' }] });
+  assert.match(prompt, /- F1 \(blocking\): missing guard/);
+  assert.match(prompt, /exactly one fenced ```rt-triage block/);
+});
+
+test('the separate reviewer forwards earlier findings into its prompt', async () => {
+  await withFake('Verdict: pass', async ({ env, dir }) => {
+    await runSeparateReviewer({ head: 'h1', gate0Summary: GATE0, previousTriage: [{ finding_id: 'F9', disposition: 'in-scope-miss', reason: 'gap' }], env });
+    assert.match(await readFile(join(dir, 'args'), 'utf8'), /- F9 \(in-scope-miss\): gap/);
+  });
+});
