@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { createProductionAdapter } from '../../runtime/lib/production.mjs';
 import { buildPrRecord, upsertPrRecord } from '../../runtime/lib/pr-record.mjs';
 
+const fixedCommit = async () => '2026-01-01T00:00:00Z';
+
 test('production adapter rejects missing providers with a concrete diagnostic', () => {
   assert.throws(() => createProductionAdapter({}), /provider.*required/i);
 });
@@ -68,7 +70,7 @@ test('an in-flight recovery effect stays paused and requests human intervention 
       state.mainMonitor = { stage: 'monitoring', mergeCommit: 'abcdef0123456789', recovery: { revert: { inFlight: true } } };
     });
 
-    const result = await runQueue({ workRoot: root, queue: ['54'], autoMerge, handler: async () => { throw new Error('queue item must not run'); } });
+    const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], autoMerge, handler: async () => { throw new Error('queue item must not run'); } });
 
     assert.equal(result.status, 'ok');
     assert.deepEqual(result.skipped, [{ id: '54', reason: 'main_paused' }]);
@@ -81,7 +83,7 @@ test('an in-flight recovery effect stays paused and requests human intervention 
       done: true, value: { number: 121 },
       reason: 'Recovery revert outcome is unknown; main remains paused',
     });
-    const later = await runQueue({ workRoot: root, queue: ['55'], autoMerge, handler: async () => { throw new Error('later queue item must not run'); } });
+    const later = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['55'], autoMerge, handler: async () => { throw new Error('later queue item must not run'); } });
     assert.deepEqual(later.skipped, [{ id: '55', reason: 'main_paused' }]);
     assert.equal(calls.length, 1, 'the later pass neither repeats the revert nor creates another intervention issue');
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -106,7 +108,7 @@ test('distinct unknown recovery effects each receive an intervention notificatio
     await store.update('rt-main-monitor', (state) => {
       state.mainMonitor = { stage: 'monitoring', mergeCommit: 'abcdef0123456789', recovery: { revert: { inFlight: true } } };
     });
-    const run = () => runQueue({ workRoot: root, queue: ['54'], autoMerge, handler: async () => { throw new Error('must stay paused'); } });
+    const run = () => runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], autoMerge, handler: async () => { throw new Error('must stay paused'); } });
     assert.deepEqual((await run()).skipped, [{ id: '54', reason: 'main_paused' }]);
     assert.equal(calls.length, 1);
     assert.match(calls[0].body, /`revert`/);
@@ -148,7 +150,7 @@ for (const scenario of ['throws', 'null', 'restart']) {
           revert: { inFlight: true }, ...(scenario === 'restart' ? { intervention: { inFlight: true, reason: 'unknown' } } : {}),
         } };
       });
-      const run = () => runQueue({ workRoot: root, queue: ['54'], autoMerge, handler: async () => { throw new Error('must stay paused'); } });
+      const run = () => runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], autoMerge, handler: async () => { throw new Error('must stay paused'); } });
       await assert.rejects(run(), /(?:network failure|no result|notification.*unknown)/i);
       await assert.rejects(run(), /notification.*unknown.*human intervention/i);
       assert.equal(calls, scenario === 'restart' ? 0 : 1);
@@ -178,7 +180,7 @@ test('an uncertain notification does not duplicate or hide a different unknown e
         interventions: { revert: { inFlight: true, reason: 'Recovery revert outcome is unknown; main remains paused' } },
       } };
     });
-    const run = () => runQueue({ workRoot: root, queue: ['54'], autoMerge, handler: async () => { throw new Error('must stay paused'); } });
+    const run = () => runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], autoMerge, handler: async () => { throw new Error('must stay paused'); } });
     await assert.rejects(run(), /notification.*unknown.*human intervention/i);
     await assert.rejects(run(), /notification.*unknown.*human intervention/i);
     assert.equal(calls.length, 1);
@@ -202,7 +204,7 @@ for (const status of [{ head: 'changed', status: 'red' }, { head: 'changed', sta
     try {
       const store = await createStateStore({ workRoot: root });
       await store.update('rt-main-monitor', (state) => { state.mainMonitor = { stage: 'monitoring', mergeCommit: 'abcdef0123456789', recovery: { revertMerged: { inFlight: true } } }; });
-      const result = await runQueue({ workRoot: root, queue: ['54'], autoMerge, handler: async () => { throw new Error('must stay paused'); } });
+      const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], autoMerge, handler: async () => { throw new Error('must stay paused'); } });
       assert.deepEqual(result.skipped, [{ id: '54', reason: 'main_paused' }]);
       assert.equal(calls, 1);
       assert.equal((await store.load('rt-main-monitor')).mainMonitor.recovery.interventions.revertMerged.done, true);
@@ -233,14 +235,14 @@ ${body('92', REVERT_SHA, 'reverttree')}`, files: ['x'] }; },
   const handler = async ({ phase }) => ({ exitCode: 0, output: phase === 'reviewing' ? '审查结论：通过' : 'ok' });
   try {
     const autoMerge = createProductionAdapter(providers);
-    await runQueue({ workRoot: root, queue: ['53'], handler, autoMerge });
+    await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['53'], handler, autoMerge });
     assert.deepEqual(calls.filter(Array.isArray).map(x => x[1]), [90, 91]);
     assert.deepEqual(calls.filter(Array.isArray).map(x => x[2]), [{ method: 'squash', sha: BASE_SHA }, { method: 'squash', sha: REVERT_SHA }]);
     assert.deepEqual(calls.filter(x => typeof x === 'string'), ['gate0', 'reviewer', 'revert', 'revert-pr', 'bug', 'gate0', 'reviewer']);
     let ran = false;
-    await runQueue({ workRoot: root, queue: ['54'], handler: async () => { ran = true; }, autoMerge });
+    await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], handler: async () => { ran = true; }, autoMerge });
     assert.equal(ran, false);
-    const held = await runQueue({ workRoot: root, queue: ['54'], handler: async () => { ran = true; } });
+    const held = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], handler: async () => { ran = true; } });
     assert.equal(held.skipped[0].reason, 'main_paused');
     assert.equal(ran, false);
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -254,7 +256,8 @@ async function cliFixture(root, status, revertGreen = true) {
   const log = join(root, 'calls.jsonl');
   await writeFile(join(root, 'queue.json'), JSON.stringify(['53', '54']));
   await writeFile(join(root, 'handler.mjs'), `export default async ({phase}) => ({exitCode:0, output:phase === 'reviewing' ? '审查结论：通过' : 'ok'});
-export async function preDispatch() { return { ok: true }; }`);
+export async function preDispatch() { return { ok: true }; }
+export const commitTime = async () => '2026-01-01T00:00:00Z';`);
   await writeFile(join(root, 'providers.mjs'), `
 import { appendFile } from 'node:fs/promises';
 import { buildPrRecord, upsertPrRecord } from ${JSON.stringify(RECORD_URL)};
@@ -372,23 +375,23 @@ ${body(issue, REVERT_SHA, 'tree')}`, files: ['x'] }; },
   });
   const handler = async ({ phase }) => ({ exitCode: 0, output: phase === 'reviewing' ? '审查结论：通过' : 'ok' });
   try {
-    await runQueue({ workRoot: root, queue: ['53'], handler, autoMerge });
+    await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['53'], handler, autoMerge });
     assert.deepEqual(calls, [90]);
     const trackerCalls = [];
     const tracker = { async addLabel() { trackerCalls.push('label'); }, async createComment() { trackerCalls.push('comment'); } };
-    let result = await runQueue({ workRoot: root, repoRoot: root, githubClient: tracker, queue: [{ id: '54', number: 54 }], handler, autoMerge });
+    let result = await runQueue({ commitTime: fixedCommit, workRoot: root, repoRoot: root, githubClient: tracker, queue: [{ id: '54', number: 54 }], handler, autoMerge });
     assert.equal(result.skipped[0].reason, 'main_paused');
     assert.deepEqual(trackerCalls, []);
     main = 'red'; gatePass = false;
-    await assert.rejects(runQueue({ workRoot: root, queue: ['54'], handler, autoMerge }), /Revert gate0/);
+    await assert.rejects(runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], handler, autoMerge }), /Revert gate0/);
     assert.deepEqual(calls, [90]);
     gatePass = true;
-    result = await runQueue({ workRoot: root, queue: ['54'], handler, autoMerge });
+    result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], handler, autoMerge });
     assert.deepEqual(calls, [90, 91]);
     assert.equal(result.skipped[0].reason, 'main_paused');
     main = 'green';
     mainHead = '2222222222222222';
-    result = await runQueue({ workRoot: root, queue: [], handler, autoMerge });
+    result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: [], handler, autoMerge });
     assert.equal(pause.value, null);
     assert.equal(result.status, 'ok');
   } finally { await rm(root, { recursive: true, force: true }); }

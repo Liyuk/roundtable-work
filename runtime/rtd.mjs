@@ -16,7 +16,7 @@ import { intakeCycle } from './lib/intake-cycle.mjs';
 import { createGitHubReader, createGitHubWriter } from '../scripts/github-read.mjs';
 import { CLAIM_MARKER, createClaimCoordinator } from './lib/claim.mjs';
 import { runWorkers } from './lib/workers.mjs';
-import { createWorktreeManager, syncWithBase, runShell } from './lib/worktree.mjs';
+import { createWorktreeManager, syncWithBase, runShell, headCommitAt } from './lib/worktree.mjs';
 import { stackStatus } from './lib/merge-order.mjs';
 import { applyDecision, parseDecisionFile, resumeAfterOwnerReply, validateDecision } from './lib/decisions.mjs';
 import { createModelRouter, escalationAttemptBudget } from './lib/routing.mjs';
@@ -94,8 +94,9 @@ const OUTBOX_BACKOFF_MS = 60_000;
 const OUTBOX_DEAD_AFTER = 5;
 
 // Triage rows of one issue's reviewer rounds: the gate persists this round's rows and reads the earlier ones.
-async function triageGate(workRoot, issue) {
-  return createTriageGate({ file: join(daemonStatePaths(workRoot).stateDir, 'triage', `${assertSafeId(issue)}.json`), issue });
+// The reviewed head's commit time (`commitTime`, default `headCommitAt`); a missing commit rejects, so the triage step fails closed.
+export async function triageGate(workRoot, repoRoot, issue, head, commitTime) {
+  return createTriageGate({ file: join(daemonStatePaths(workRoot).stateDir, 'triage', `${assertSafeId(issue)}.json`), issue, latestCommitAt: await commitTime(repoRoot, head) });
 }
 
 // Self-supervision signals for the digest and the anomaly rules, read from the intervention ledger and the freeze ledger.
@@ -242,7 +243,7 @@ export async function runQueue({
   mergeUnknownTimeoutMs = 15 * 60_000,
   githubClient, outbox, repoRoot, workers = 2, baseBranch = 'main', baseSync = true, autoMerge, observationClients, models = {}, routing,
   escalationAdapter, modelRouter, maxEscalationAttempts = 2, chiefImplements = false, preDispatch, memory,
-  candidates, fallbackChain, probe, probeIntervalMs, claimHold = false, planGate = false, e2eConfig = {}, e2eExec = runShell, notify,
+  candidates, fallbackChain, probe, probeIntervalMs, claimHold = false, planGate = false, e2eConfig = {}, e2eExec = runShell, notify, commitTime = headCommitAt,
 }) {
   if (typeof handler !== 'function') throw new TypeError('handler must be a function');
   observationClients ??= autoMerge?.observationClients;
@@ -546,7 +547,7 @@ export async function runQueue({
         const guardedGateStore = { ...gateStore, put: async (...args) => { await ensureLive(signal); return gateStore.put(...args); } };
         const squash = createTieredMerge({ ...mergeOptions, revertOf: record.mergeCommit, github: mergeGithub, gateState: guardedGateStore, store, pullRequestBody: pullRequestBodyClient(githubClient) });
         // The revert PR body is host-written; red-main recovery must not be blocked by the loop-PR `Closes #N` link check.
-        const gated = await runGates({ ...context, ...(await triageGate(workRoot, String(issue))), issue: String(issue), gates: autoMerge.gates, localChecks, holdoutCommand, ci: autoMerge.github, github: autoMerge.github, state: guardedGateStore, store, merge: { squash }, models, routing, requireClosesLink: false });
+        const gated = await runGates({ ...context, ...(await triageGate(workRoot, repoRoot, String(issue), context.head, commitTime)), issue: String(issue), gates: autoMerge.gates, localChecks, holdoutCommand, ci: autoMerge.github, github: autoMerge.github, state: guardedGateStore, store, merge: { squash }, models, routing, requireClosesLink: false });
         if (gated.status !== 'merged') throw new Error(`Revert ${gated.gate}: ${gated.reason}`);
         if (gated.result?.held) throw new Error(`${gated.result.mode} mode: revert merge not executed`);
         return gated.result;
@@ -903,7 +904,7 @@ export async function runQueue({
               let gated;
               try {
                 await requireObservation(item, 'pre-gates', result);
-                gated = await runGates({ ...context, ...(await triageGate(workRoot, id)), issue: id, gates: autoMerge.gates, localChecks, holdoutCommand, ci: autoMerge.github, github: autoMerge.github, state: gateState, store, merge: { squash: guardedSquash }, models, routing, modelRouter, usageRows: (await loadUsageLedger(workRoot, id)).rows, precondition: createReviewPrecondition({ clients: observationClients, issue: item, github: autoMerge.github }) });
+                gated = await runGates({ ...context, ...(await triageGate(workRoot, repoRoot, id, context.head, commitTime)), issue: id, gates: autoMerge.gates, localChecks, holdoutCommand, ci: autoMerge.github, github: autoMerge.github, state: gateState, store, merge: { squash: guardedSquash }, models, routing, modelRouter, usageRows: (await loadUsageLedger(workRoot, id)).rows, precondition: createReviewPrecondition({ clients: observationClients, issue: item, github: autoMerge.github }) });
               } catch (error) {
                 if (error?.observation) return { ...result, mergeHold: { gate: 'observation', reason: error.message } };
                 throw error;
@@ -1283,7 +1284,7 @@ async function main(argv) {
   const queue = args.github ? createIntakeProvider(reader, { includeRunning: true }) : args.queue;
   // One pass: the existing single runQueue call. `workers` is a number, or a function when looping.
   const pass = async (workers, claimHold) => {
-    const result = await runQueue({ workRoot: args['work-root'], queue, handler, preDispatch, memory, autoMerge, baseSync: !shadow, escalationAdapter, modelRouter, maxEscalationAttempts, observationClients: autoMerge?.observationClients ?? handlerModule.observationClients, models, routing, candidates, fallbackChain: candidatesTable?.fallbackChain?.developer, probe: handlerModule.probe, notify: workspace && ((event) => notifyEvent(workspace, { ...event, stateDir })), claimHold, planGate: await planGateEnabled(), e2eConfig: await loadE2eConfig(), ...timeouts, ...(args.github ? { githubClient: shadow ? createShadowGitHub(writer) : writer, outbox, repoRoot: resolve(args['repo-root'] ?? '.'), workers } : {}) });
+    const result = await runQueue({ workRoot: args['work-root'], queue, handler, preDispatch, commitTime: handlerModule.commitTime, memory, autoMerge, baseSync: !shadow, escalationAdapter, modelRouter, maxEscalationAttempts, observationClients: autoMerge?.observationClients ?? handlerModule.observationClients, models, routing, candidates, fallbackChain: candidatesTable?.fallbackChain?.developer, probe: handlerModule.probe, notify: workspace && ((event) => notifyEvent(workspace, { ...event, stateDir })), claimHold, planGate: await planGateEnabled(), e2eConfig: await loadE2eConfig(), ...timeouts, ...(args.github ? { githubClient: shadow ? createShadowGitHub(writer) : writer, outbox, repoRoot: resolve(args['repo-root'] ?? '.'), workers } : {}) });
     if (args.github) {
       result.triage = queue.triage;
       if (shadow && result.outcomes) await writeShadowCycle({ workRoot: args['work-root'], outcomes: result.outcomes, live });

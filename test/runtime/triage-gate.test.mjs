@@ -6,7 +6,11 @@ import { join } from 'node:path';
 import { runGates } from '../../runtime/lib/gates.mjs';
 import { runSeparateReviewer } from '../../runtime/lib/reviewer-session.mjs';
 import { createTriageGate } from '../../runtime/lib/triage-rows.mjs';
+import { headCommitAt } from '../../runtime/lib/worktree.mjs';
+import { triageGate } from '../../runtime/rtd.mjs';
+import { daemonStatePaths } from '../../runtime/lib/daemon-loop.mjs';
 
+const HEAD = '0123456789abcdef0123456789abcdef01234567';
 const GATE0 = 'Gate 0 passed on the current head';
 const fence = (rows) => `\`\`\`rt-triage\n${JSON.stringify(rows)}\n\`\`\``;
 const BLOCKING = { finding_id: 'F1', disposition: 'blocking', reason: 'missing guard', evidence: 'a.mjs:3 guard absent' };
@@ -54,4 +58,20 @@ test('a review with untriaged earlier findings is held at the triage step and ne
     assert.equal(third.status, 'merged');
     assert.deepEqual(squashed, ['h3']);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('the reviewed head commit time is read from the repo, and a missing commit fails closed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'rt755-head-'));
+  try {
+    await assert.rejects(headCommitAt(dir, 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('production triage gate: a head commit newer than the round start fails with stale-timestamp and persists nothing', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'rt755-stale-'));
+  try {
+    const gate = await triageGate(root, root, '53', HEAD, async () => '2099-01-01T00:00:00.000Z');
+    await assert.rejects(gate.triage({ head: HEAD, rationale: fence([BLOCKING]) }), { message: 'stale-timestamp:F1' });
+    await assert.rejects(readFile(join(daemonStatePaths(root).stateDir, 'triage', '53.json')), { code: 'ENOENT' });
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
