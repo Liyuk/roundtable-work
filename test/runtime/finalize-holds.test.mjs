@@ -7,7 +7,9 @@ import { createStateStore } from '../../runtime/lib/state.mjs';
 import { createProductionAdapter } from '../../runtime/lib/production.mjs';
 import { runGates } from '../../runtime/lib/gates.mjs';
 import { buildPrRecord, upsertPrRecord } from '../../runtime/lib/pr-record.mjs';
-const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.';
+const fixedCommit = async () => '2026-01-01T00:00:00Z';
+
+const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.\n\n```rt-triage\n[]\n```';
 
 const PASS = '审查结论：通过';
 const SAFETY = '.github/workflows/check.yml';
@@ -78,7 +80,7 @@ ${recordBody(w.state)}`, files: w.state.changedFiles, ownerLogin: w.state.ownerL
 
 /** One pass over the queue for issue 53; `phases` records every handler call of that pass. */
 function wake(root, w, phases = []) {
-  return runQueue({
+  return runQueue({ commitTime: fixedCommit,
     workRoot: root,
     queue: ['53'],
     autoMerge: w.autoMerge,
@@ -234,7 +236,7 @@ test('an actionable in-scope safety reject starts another worker attempt within 
     const w = world({ changedFiles: [SAFETY], approval: { reject: true, inScope: true, fix: 'Correct the validation condition', reason: 'The validation condition rejects valid input.' } });
     let developerAttempts = 0;
     let retryDetail;
-    const result = await runQueue({
+    const result = await runQueue({ commitTime: fixedCommit,
       workRoot: root, queue: ['53'], autoMerge: w.autoMerge, models: MODELS,
       handler: async ({ phase, state }) => {
         if (phase === 'developing' && ++developerAttempts === 2) {
@@ -347,7 +349,7 @@ test('a gate hold never pauses main and writes no monitor record', async () => {
       git: { async revertPlan() { return { deleted: [], files: new Map() }; }, async createRevert() { throw new Error('unexpected revert'); } },
       observation: observationProvider(),
     });
-    const result = await runQueue({ workRoot: root, queue: ['53'], autoMerge, models: MODELS, handler: async ({ phase }) => ({ exitCode: 0, output: phase === 'reviewing' ? PASS : 'ok' }) });
+    const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['53'], autoMerge, models: MODELS, handler: async ({ phase }) => ({ exitCode: 0, output: phase === 'reviewing' ? PASS : 'ok' }) });
     assert.deepEqual([result.outcomes[0].status, result.outcomes[0].class], ['waiting_external', 'finalize_hold']);
     assert.deepEqual(pause.writes, [], 'a hold never pauses main');
     assert.equal(w.calls.includes('mainStatus'), false, 'the merge was never attempted');
@@ -363,7 +365,7 @@ test('a handler-supplied mergeHold field never turns a successful merge into a h
   const root = await tmp();
   try {
     const w = world();
-    const result = await runQueue({
+    const result = await runQueue({ commitTime: fixedCommit,
       workRoot: root,
       queue: ['53'],
       autoMerge: w.autoMerge,

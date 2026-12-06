@@ -195,6 +195,20 @@
       "note": "role mapping not given in issue #552; upstream source not named in issue #552"
     },
     {
+      "id": "formal-verify",
+      "name": "formal-verify",
+      "requirement": "optional",
+      "roles": [
+        "developer",
+        "reviewer"
+      ],
+      "source": null,
+      "pin": null,
+      "checksum": null,
+      "fallback": "skip",
+      "fallbackFile": "practice/fallback/formal-verify.md"
+    },
+    {
       "id": "figure-it-out",
       "name": "figure-it-out",
       "requirement": "optional",

@@ -12,12 +12,14 @@ const statusOf = (text) => {
 };
 
 /** Read-only review prompt: the reviewer judges the recorded Gate 0 evidence and never runs tests itself. */
-export function buildReviewerPrompt({ head, gate0Summary, previousTriage }) {
+export function buildReviewerPrompt({ head, gate0Summary, previousTriage = [] }) {
+  const open = previousTriage.map(({ finding_id, disposition, reason }) => `- ${finding_id} (${disposition}): ${reason}`);
   return [
     `Review the change at head ${head}. Read-only review: do not run tests and do not modify files.`,
     `Recorded Gate 0 summary (the test evidence to rely on):\n${gate0Summary}`,
-    ...(previousTriage?.length ? [`Prior triage rows (verify each accepted fix; challenge each unjustified rejection):\n${previousTriage.map(row => `- ${row.finding_id} | ${row.disposition} | ${row.reason} | ${row.evidence}`).join('\n')}`] : []),
+    ...(open.length ? [`Findings from earlier rounds:\n${open.join('\n')}`] : []),
     'Reply with the verdict on the first line exactly as `Verdict: pass` or `Verdict: reject` or `Verdict: block`, then your rationale.',
+    'Then add exactly one fenced ```rt-triage block whose body is a JSON array with one object per finding, earlier rounds included: {"finding_id", "disposition" (blocking | in-scope-miss | out-of-scope | non-blocking), "reason", "evidence"}. blocking and in-scope-miss need evidence: a commit SHA of the reviewed head, `path:line`, or a test command (node | npm | pnpm | yarn).',
   ].join('\n\n');
 }
 

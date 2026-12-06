@@ -116,6 +116,11 @@ export const runShell = (command, { timeoutMs, cwd }) => new Promise((resolve) =
   execFileCallback('sh', ['-c', command], { cwd, timeout: timeoutMs }, (error) => resolve({ code: error ? error.code : 0, timedOut: error?.killed === true }));
 });
 
+/** Committer time (ISO 8601) of `head` in the repository at `repoRoot`; a missing commit rejects. */
+export async function headCommitAt(repoRoot, head) {
+  return (await execFile('git', ['-C', repoRoot, 'show', '-s', '--format=%cI', head], { maxBuffer: 1024 * 1024 })).stdout.trim();
+}
+
 /**
  * Bring the issue branch of `id` up to `origin/<base>` before its gates run: merge, never rebase or force, and push
  * with a normal push, which git refuses unless it fast-forwards the remote branch. A conflicting merge is aborted and

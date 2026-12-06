@@ -38,14 +38,6 @@ function gatedRecord(overrides = {}) {
   return { issue: '53', head: 'abc1234', tree: 'tree-a', passed: ['gate0', 'gate1', 'gate2', 'ci'], safetyFiles: [], safetyApproved: false, ...overrides };
 }
 
-test('an injected triage failure stops the merge before the CI persist with hold: false', async () => {
-  const { input, calls, records } = fixture();
-  const result = await runGates({ ...input, triage: async () => ({ ok: false, reasons: ['untriaged:F1'] }) });
-  assert.deepEqual(result, { status: 'blocked', gate: 'triage', reason: 'untriaged:F1', hold: false });
-  assert.ok(!calls.includes('merge'));
-  assert.ok(!records.get('53').passed.includes('ci'));
-});
-
 const rerunCount = (ledger) => ledger.filter((entry) => entry.type === 'ci_rerun').length;
 
 const BODY = upsertPrRecord('', buildPrRecord({ issue: '53', head: 'abc1234', tree: 'tree-a', passed: ['gate0', 'gate1', 'gate2', 'ci'] }));
@@ -549,4 +541,28 @@ test('requireClosesLink: false lets a body without "Closes #N" past pr-link (red
 test('a PR body read that throws is a resumable hold, not a pass', async () => {
   const f = fixture({ github: { async getPullRequest() { throw new Error('offline'); }, async recordedEscalationApproval() { return null; }, async addLabel() {} } });
   assert.deepEqual([(await runGates(f.input)).gate, (await runGates(f.input)).hold], ['pr-link', true]);
+});
+
+const pick = ({ status, gate, reason, hold }) => ({ status, gate, reason, hold });
+
+test('a throwing triage step fails the triage gate without merging', async () => {
+  const f = fixture({ triage: async () => { throw new Error('no rt-triage block'); } });
+  assert.deepEqual(pick(await runGates(f.input)), { status: 'blocked', gate: 'triage', reason: 'no rt-triage block', hold: false });
+  assert.equal(f.calls.includes('merge'), false);
+});
+
+test('earlier blocking or in-scope-miss findings without a triage row hold the gate', async () => {
+  const previous = [{ finding_id: 'F1', disposition: 'blocking' }, { finding_id: 'F2', disposition: 'in-scope-miss' }, { finding_id: 'F3', disposition: 'non-blocking' }];
+  const f = fixture({ previous, triage: async () => [{ finding_id: 'F3', disposition: 'non-blocking' }] });
+  assert.deepEqual(pick(await runGates(f.input)), { status: 'blocked', gate: 'triage', reason: 'untriaged findings: F1, F2', hold: false });
+  assert.equal(f.calls.includes('merge'), false);
+});
+
+test('earlier findings triaged this round pass, and the reviewer receives them as previousTriage', async () => {
+  const previous = [{ finding_id: 'F1', disposition: 'blocking', reason: 'r1' }];
+  let seen;
+  const f = fixture({ previous, triage: async () => [{ finding_id: 'F1', disposition: 'non-blocking' }] });
+  f.input.gates.reviewer = async (arg) => { seen = arg.previousTriage; return { passed: true, head: 'abc1234' }; };
+  assert.equal((await runGates(f.input)).status, 'merged');
+  assert.deepEqual(seen, previous);
 });

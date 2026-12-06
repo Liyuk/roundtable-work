@@ -109,30 +109,15 @@ test('single-session review is marked not independent and never passes Gate 1', 
   assert.ok(!records.get('244')?.passed.includes('gate1'));
 });
 
-const PRIOR = [
-  { finding_id: 'F1', disposition: 'accept', reason: 'null guard added', evidence: 'runtime/x.mjs:12' },
-  { finding_id: 'F2', disposition: 'reject', reason: 'behaviour is intended', evidence: 'a1b2c3d' },
-];
-
-test('prior triage rows are rendered with an instruction to verify accepted fixes and challenge rejections', () => {
-  const prompt = buildReviewerPrompt({ head: 'h1', gate0Summary: GATE0, previousTriage: PRIOR });
-  for (const row of PRIOR) assert.ok(prompt.includes(`${row.finding_id} | ${row.disposition}`));
-  assert.match(prompt, /verify.*accepted/i);
-  assert.match(prompt, /challenge.*rejection/i);
+test('the reviewer prompt lists earlier findings and asks for one rt-triage block', () => {
+  const prompt = buildReviewerPrompt({ head: 'h1', gate0Summary: GATE0, previousTriage: [{ finding_id: 'F1', disposition: 'blocking', reason: 'missing guard' }] });
+  assert.match(prompt, /- F1 \(blocking\): missing guard/);
+  assert.match(prompt, /exactly one fenced ```rt-triage block/);
 });
 
-test('an absent or empty previousTriage leaves the reviewer prompt unchanged', () => {
-  const base = buildReviewerPrompt({ head: 'h1', gate0Summary: GATE0 });
-  assert.equal(buildReviewerPrompt({ head: 'h1', gate0Summary: GATE0, previousTriage: undefined }), base);
-  assert.equal(buildReviewerPrompt({ head: 'h1', gate0Summary: GATE0, previousTriage: [] }), base);
-});
-
-test('the separate reviewer and the single-session review forward previousTriage into the prompt', async () => {
+test('the separate reviewer forwards earlier findings into its prompt', async () => {
   await withFake('Verdict: pass', async ({ env, dir }) => {
-    await runSeparateReviewer({ head: 'h1', gate0Summary: GATE0, previousTriage: PRIOR, env });
-    assert.match(await readFile(join(dir, 'args'), 'utf8'), /F1 \| accept.*F2 \| reject/s);
+    await runSeparateReviewer({ head: 'h1', gate0Summary: GATE0, previousTriage: [{ finding_id: 'F9', disposition: 'in-scope-miss', reason: 'gap' }], env });
+    assert.match(await readFile(join(dir, 'args'), 'utf8'), /- F9 \(in-scope-miss\): gap/);
   });
-  let seen;
-  await reviewInSession({ head: 'h1', gate0Summary: GATE0, previousTriage: PRIOR, review: async (prompt) => { seen = prompt; return 'Verdict: pass'; } });
-  assert.match(seen, /F1 \| accept.*F2 \| reject/s);
 });

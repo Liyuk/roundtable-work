@@ -7,7 +7,9 @@ import { runQueue } from '../../runtime/rtd.mjs';
 import { createStateStore } from '../../runtime/lib/state.mjs';
 import { observeAndCheckTransition } from '../../runtime/lib/observe.mjs';
 import { buildPrRecord, upsertPrRecord } from '../../runtime/lib/pr-record.mjs';
-const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.';
+const fixedCommit = async () => '2026-01-01T00:00:00Z';
+
+const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.\n\n```rt-triage\n[]\n```';
 
 const sha = 'a'.repeat(40);
 function clients(overrides = {}) {
@@ -52,7 +54,7 @@ test('runQueue checks observation immediately before checkpoint and waits withou
   try {
     await (await createStateStore({ workRoot: root })).checkpoint('109', 'reviewing');
     const c = clients({ worktree: { async inspect() { return { dirty: true }; } } });
-    const result = await runQueue({ workRoot: root, queue: ['109'], observationClients: c,
+    const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['109'], observationClients: c,
       handler: async () => ({ exitCode: 0, output: 'ok', expectedSha: sha }) });
     assert.equal(result.outcomes[0].status, 'waiting_external', JSON.stringify(result));
     assert.ok(result.outcomes[0].observation.mismatches.some((m) => m.reason === 'worktree_dirty'));
@@ -75,7 +77,7 @@ test('production adapter requires observation providers', async () => {
   const adapter = createProductionAdapter(providers);
   assert.equal(adapter.production, true);
   assert.equal(adapter.observationClients, providers.observation);
-  await assert.rejects(runQueue({ workRoot: '/unused', queue: [], handler: async () => ({}), autoMerge: { production: true } }), /observation clients are required/);
+  await assert.rejects(runQueue({ commitTime: fixedCommit, workRoot: '/unused', queue: [], handler: async () => ({}), autoMerge: { production: true } }), /observation clients are required/);
 });
 
 test('decision updates are held when observation mismatches, and proceed when it matches', async () => {
@@ -85,7 +87,7 @@ test('decision updates are held when observation mismatches, and proceed when it
       const store = await createStateStore({ workRoot: root });
       await store.checkpoint('109', 'reviewing');
       const c = clients(mismatch ? { worktree: { async inspect() { return { dirty: true }; } } } : {});
-      const result = await runQueue({ workRoot: root, queue: ['109'], observationClients: c,
+      const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['109'], observationClients: c,
         handler: async ({ phase }) => phase === 'finalizing'
           ? { exitCode: 0, decision: { decision: 'do', reason: 'continue' }, expectedSha: sha }
           : { exitCode: 0, output: 'ok', expectedSha: sha } });
@@ -121,7 +123,7 @@ test('production merge is held before squash when the observed SHA differs', asy
       gates: { async gate0() { return true; }, async reviewer() { return { passed: true, head: sha, rationale: RATIONALE }; }, async crossCheck() { return true; } },
       github, git: { async createRevert() {} },
     };
-    const result = await runQueue({ workRoot: root, queue: ['109'], autoMerge, observationClients: c,
+    const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['109'], autoMerge, observationClients: c,
       handler: async ({ phase }) => ({ exitCode: 0, expectedSha: sha, ...(phase === 'finalizing' ? {} : { output: 'ok' }) }) });
     assert.equal(result.outcomes[0].status, 'waiting_external');
     assert.equal(squashes, 0);
@@ -152,7 +154,7 @@ test('the merge call head cannot replace the immutable transition target', async
       },
       git: { async createRevert() {} },
     };
-    const result = await runQueue({ workRoot: root, queue: ['109'], autoMerge, observationClients: c,
+    const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['109'], autoMerge, observationClients: c,
       handler: async () => ({ exitCode: 0, expectedSha: sha }) });
     assert.equal(squashes, 0, 'a merge call head differing from the transition target must not merge');
     assert.equal(result.outcomes[0].status, 'waiting_external');
@@ -170,7 +172,7 @@ test('early phases advance without evidence that does not yet exist', async () =
       async checks() { return current === 'developing' ? null : { sha, conclusion: 'success' }; },
       async review() { return current === 'developing' || current === 'testing' ? null : { sha, conclusion: 'approved' }; },
     } });
-    const result = await runQueue({ workRoot: root, queue: ['109'], observationClients: c,
+    const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['109'], observationClients: c,
       handler: async ({ phase }) => { current = phase; phases.push(phase); return { exitCode: 0, output: phase === 'reviewing' ? '审查结论：通过' : 'ok', expectedSha: sha }; } });
     assert.deepEqual(phases, ['developing', 'testing', 'reviewing', 'finalizing']);
     assert.equal(result.outcomes[0].status, 'done');
@@ -180,7 +182,7 @@ test('early phases advance without evidence that does not yet exist', async () =
 test('direct queue cannot advance with no observation clients', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rt-observe-missing-'));
   try {
-    const result = await runQueue({ workRoot: root, queue: ['109'], handler: async () => ({ exitCode: 0, output: 'ok', expectedSha: sha }) });
+    const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['109'], handler: async () => ({ exitCode: 0, output: 'ok', expectedSha: sha }) });
     assert.equal(result.outcomes[0].status, 'waiting_external');
     assert.equal((await (await createStateStore({ workRoot: root })).load('109')).checkpoint, null);
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -191,7 +193,7 @@ test('provider SHA cannot replace the transition target', async () => {
   try {
     const other = 'b'.repeat(40);
     const c = clients({ expectedSha() { return other; }, git: { async head() { return other; }, async commit() { return { sha: other }; } }, evidence: { async checks() { return { sha: other, conclusion: 'success' }; }, async review() { return { sha: other, conclusion: 'approved' }; } } });
-    const result = await runQueue({ workRoot: root, queue: ['109'], observationClients: c, handler: async () => ({ exitCode: 0, output: 'ok', expectedSha: sha }) });
+    const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['109'], observationClients: c, handler: async () => ({ exitCode: 0, output: 'ok', expectedSha: sha }) });
     assert.equal(result.outcomes[0].status, 'waiting_external');
     assert.equal((await (await createStateStore({ workRoot: root })).load('109')).checkpoint, null);
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -218,7 +220,7 @@ ${upsertPrRecord('', buildPrRecord({ issue: '109', head: sha, tree: 'tree', pass
           async squashMerge() { squashes++; return { mergeCommit: sha }; },
         },
       };
-      const result = await runQueue({ workRoot: root, queue: ['109'], autoMerge, handler: async () => ({ exitCode: 0, output: 'ok', expectedSha: sha }) });
+      const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['109'], autoMerge, handler: async () => ({ exitCode: 0, output: 'ok', expectedSha: sha }) });
       assert.equal(gatesRan, true, 'pre-gate observation must not require gate evidence');
       assert.equal(squashes, mode === 'valid' ? 1 : 0, mode);
       assert.equal(result.outcomes[0].status, mode === 'valid' ? 'done' : 'waiting_external', mode);
@@ -231,7 +233,7 @@ test('dirty worktree permits development stages but blocks final completion', as
   try {
     const phases = [];
     const c = clients({ worktree: { async inspect() { return { dirty: true }; } } });
-    const result = await runQueue({ workRoot: root, queue: ['109'], observationClients: c,
+    const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['109'], observationClients: c,
       handler: async ({ phase }) => { phases.push(phase); return { exitCode: 0, output: phase === 'reviewing' ? '审查结论：通过' : 'ok', expectedSha: sha }; } });
     assert.deepEqual(phases, ['developing', 'testing', 'reviewing', 'finalizing']);
     assert.equal(result.outcomes[0].status, 'waiting_external');
