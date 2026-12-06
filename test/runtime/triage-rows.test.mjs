@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseTriageRows, loadTriageRows, persistTriageRows } from '../../runtime/lib/triage-rows.mjs';
+import { createTriageGate, parseTriageRows, loadTriageRows, persistTriageRows } from '../../runtime/lib/triage-rows.mjs';
 
 const now = () => '2026-01-01T00:00:00.000Z';
 const fence = rows => `Review notes.\n\n\`\`\`rt-triage\n${JSON.stringify(rows)}\n\`\`\`\n`;
@@ -68,6 +68,21 @@ test('a malformed stored file throws instead of resetting', async () => {
     const file = join(dir, 'bad.json');
     await writeFile(file, '{"version":2}');
     await assert.rejects(loadTriageRows(file), TypeError);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('createTriageGate hands a later round the rows an earlier triage persisted', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'triage-'));
+  try {
+    const file = join(dir, 'issue-793.json');
+    const empty = await createTriageGate({ file, issue: '793' });
+    assert.deepEqual(empty.previous, []);
+
+    await empty.triage({ rationale: fence([row('F1', 'blocking', { evidence: 'x:1 test t1 fails' })]) });
+    const later = await createTriageGate({ file, issue: '793' });
+    assert.deepEqual(later.previous.map(r => [r.finding_id, r.disposition]), [['F1', 'blocking']]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

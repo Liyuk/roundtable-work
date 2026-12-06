@@ -21,7 +21,7 @@ ${upsertPrRecord('', buildPrRecord({ issue: '53', head: 'a'.repeat(40), tree: 't
     async context() { return { head: 'a'.repeat(40), tree: 'tree', pr: 90, highRisk: true, changedFiles: [failure === 'safety' ? '.github/workflows/check.yml' : 'runtime/rtd.mjs'] }; },
     gates: {
       async gate0() { calls.push('gate0'); return failure !== 'gate0'; },
-      async reviewer() { calls.push('gate1'); if (failure === 'unavailable') throw Object.assign(new Error('offline'), { code: 'REVIEWER_UNAVAILABLE' }); return { passed: failure !== 'gate1', head: 'a'.repeat(40) }; },
+      async reviewer() { calls.push('gate1'); if (failure === 'unavailable') throw Object.assign(new Error('offline'), { code: 'REVIEWER_UNAVAILABLE' }); return { passed: failure !== 'gate1', head: 'a'.repeat(40), rationale: '```rt-triage\n[]\n```' }; },
       async crossCheck() { calls.push('gate2'); return failure !== 'gate2'; },
     }, github,
   };

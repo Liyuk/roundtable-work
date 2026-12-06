@@ -9,6 +9,7 @@ import { IN_REPO_DIR, resolveProjectPaths } from '../runtime/lib/project-paths.m
 import { loadRouting, renderRolePrompt, routingFacts } from '../runtime/lib/routing.mjs';
 import { createSessionStore } from '../runtime/lib/session-store.mjs';
 import { buildReviewerPrompt } from '../runtime/lib/reviewer-session.mjs';
+import { loadTriageRows } from '../runtime/lib/triage-rows.mjs';
 import { recordUsageRow } from '../runtime/lib/usage-ledger.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -60,6 +61,8 @@ export function reviewMain(argv, deps = {}) {
   return launchRole(argv, deps, () => 'reviewer', async ({ argv: a, workspace, readFile, git }) => {
     const gate0 = flag(a, '--gate0');
     const gate0Summary = gate0 ? await readFile(gate0, 'utf8') : NO_GATE0;
-    return buildReviewerPrompt({ head: await git(workspace), gate0Summary });
+    const triageFile = flag(a, '--triage-file');
+    const previousTriage = triageFile ? await loadTriageRows(triageFile) : [];
+    return buildReviewerPrompt({ head: await git(workspace), gate0Summary, previousTriage });
   });
 }

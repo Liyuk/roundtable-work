@@ -29,7 +29,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runQueue } from '../../runtime/rtd.mjs';
 import { createStateStore } from '../../runtime/lib/state.mjs';
-const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.';
+const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.\n\n```rt-triage\n[]\n```';
 
 const BASE_SHA = 'a'.repeat(40);
 const REVERT_SHA = 'b'.repeat(40);
@@ -259,7 +259,7 @@ export async function preDispatch() { return { ok: true }; }`);
 import { appendFile } from 'node:fs/promises';
 import { buildPrRecord, upsertPrRecord } from ${JSON.stringify(RECORD_URL)};
 let issue = '53';
-const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.';
+const RATIONALE = ${JSON.stringify(RATIONALE)};
 const log = async (...v) => appendFile(${JSON.stringify(log)}, JSON.stringify(v)+'\\n');
 export default {
  context: { async get({recovery}) { return recovery ? {pr:91,head:'${REVERT_SHA}',tree:'reverttree',highRisk:false,changedFiles:['x']} : {pr:90,head:'${BASE_SHA}',tree:'tree',highRisk:false,changedFiles:['x']}; } },

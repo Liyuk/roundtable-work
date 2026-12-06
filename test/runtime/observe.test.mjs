@@ -7,7 +7,7 @@ import { runQueue } from '../../runtime/rtd.mjs';
 import { createStateStore } from '../../runtime/lib/state.mjs';
 import { observeAndCheckTransition } from '../../runtime/lib/observe.mjs';
 import { buildPrRecord, upsertPrRecord } from '../../runtime/lib/pr-record.mjs';
-const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.';
+const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.\n\n```rt-triage\n[]\n```';
 
 const sha = 'a'.repeat(40);
 function clients(overrides = {}) {

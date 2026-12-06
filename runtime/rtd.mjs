@@ -4,7 +4,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { PathEscapeError } from './lib/paths.mjs';
+import { PathEscapeError, assertSafeId } from './lib/paths.mjs';
 import { acquireLock } from './lib/lock.mjs';
 import { IN_REPO_DIR } from './lib/project-paths.mjs';
 import { readQueue, isTerminal } from './lib/queue.mjs';
@@ -21,6 +21,7 @@ import { stackStatus } from './lib/merge-order.mjs';
 import { applyDecision, parseDecisionFile, resumeAfterOwnerReply, validateDecision } from './lib/decisions.mjs';
 import { createModelRouter, escalationAttemptBudget } from './lib/routing.mjs';
 import { runGates, recoverRedMain } from './lib/gates.mjs';
+import { createTriageGate } from './lib/triage-rows.mjs';
 import { loadUsageLedger, recordUsageRow } from './lib/usage-ledger.mjs';
 import { createReviewPrecondition } from './lib/review-precondition.mjs';
 import { createProductionAdapter } from './lib/production.mjs';
@@ -91,6 +92,11 @@ const MERGE_UNKNOWN_MAX_ATTEMPTS = 3;
 /** Outbox retry policy: a failed item waits backoff * 2^(failures-1) ms, and is dead-lettered after this many failures. */
 const OUTBOX_BACKOFF_MS = 60_000;
 const OUTBOX_DEAD_AFTER = 5;
+
+// Triage rows of one issue's reviewer rounds: the gate persists this round's rows and reads the earlier ones.
+async function triageGate(workRoot, issue) {
+  return createTriageGate({ file: join(daemonStatePaths(workRoot).stateDir, 'triage', `${assertSafeId(issue)}.json`), issue });
+}
 
 // Self-supervision signals for the digest and the anomaly rules, read from the intervention ledger and the freeze ledger.
 function supervisionSignals({ workspace, stateDir, goals, outbox, now }) {
@@ -540,7 +546,7 @@ export async function runQueue({
         const guardedGateStore = { ...gateStore, put: async (...args) => { await ensureLive(signal); return gateStore.put(...args); } };
         const squash = createTieredMerge({ ...mergeOptions, revertOf: record.mergeCommit, github: mergeGithub, gateState: guardedGateStore, store, pullRequestBody: pullRequestBodyClient(githubClient) });
         // The revert PR body is host-written; red-main recovery must not be blocked by the loop-PR `Closes #N` link check.
-        const gated = await runGates({ ...context, issue: String(issue), gates: autoMerge.gates, localChecks, holdoutCommand, ci: autoMerge.github, github: autoMerge.github, state: guardedGateStore, store, merge: { squash }, models, routing, requireClosesLink: false });
+        const gated = await runGates({ ...context, ...(await triageGate(workRoot, String(issue))), issue: String(issue), gates: autoMerge.gates, localChecks, holdoutCommand, ci: autoMerge.github, github: autoMerge.github, state: guardedGateStore, store, merge: { squash }, models, routing, requireClosesLink: false });
         if (gated.status !== 'merged') throw new Error(`Revert ${gated.gate}: ${gated.reason}`);
         if (gated.result?.held) throw new Error(`${gated.result.mode} mode: revert merge not executed`);
         return gated.result;
@@ -897,7 +903,7 @@ export async function runQueue({
               let gated;
               try {
                 await requireObservation(item, 'pre-gates', result);
-                gated = await runGates({ ...context, issue: id, gates: autoMerge.gates, localChecks, holdoutCommand, ci: autoMerge.github, github: autoMerge.github, state: gateState, store, merge: { squash: guardedSquash }, models, routing, modelRouter, usageRows: (await loadUsageLedger(workRoot, id)).rows, precondition: createReviewPrecondition({ clients: observationClients, issue: item, github: autoMerge.github }) });
+                gated = await runGates({ ...context, ...(await triageGate(workRoot, id)), issue: id, gates: autoMerge.gates, localChecks, holdoutCommand, ci: autoMerge.github, github: autoMerge.github, state: gateState, store, merge: { squash: guardedSquash }, models, routing, modelRouter, usageRows: (await loadUsageLedger(workRoot, id)).rows, precondition: createReviewPrecondition({ clients: observationClients, issue: item, github: autoMerge.github }) });
               } catch (error) {
                 if (error?.observation) return { ...result, mergeHold: { gate: 'observation', reason: error.message } };
                 throw error;

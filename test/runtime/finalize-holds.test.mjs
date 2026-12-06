@@ -7,7 +7,7 @@ import { createStateStore } from '../../runtime/lib/state.mjs';
 import { createProductionAdapter } from '../../runtime/lib/production.mjs';
 import { runGates } from '../../runtime/lib/gates.mjs';
 import { buildPrRecord, upsertPrRecord } from '../../runtime/lib/pr-record.mjs';
-const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.';
+const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.\n\n```rt-triage\n[]\n```';
 
 const PASS = '审查结论：通过';
 const SAFETY = '.github/workflows/check.yml';

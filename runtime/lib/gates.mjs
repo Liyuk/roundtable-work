@@ -17,6 +17,8 @@ export const MAX_CI_RERUNS = POLICY.MAX_CI_RERUNS;
 const CI_RERUN = 'ci_rerun';
 /** How many attempts a recorded-approval read gets before the gate holds for a later pass. */
 const MAX_APPROVAL_READS = POLICY.MAX_APPROVAL_READS;
+/** Triage dispositions that must be re-triaged by every later round before the gate 1 pass counts. */
+const OPEN_DISPOSITIONS = ['blocking', 'in-scope-miss'];
 
 /** Pure: true when the pull request body closes `issueNumber` with a GitHub closing keyword (`Closes #N`). */
 export const closesLink = (body, issueNumber) => new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\\s+#${Number(issueNumber)}(?!\\d)`, 'i').test(String(body ?? ''));
@@ -55,7 +57,7 @@ export function createGateStateStore({ load, save }) {
  * runs it against the candidate and returns `{ exitCode }`; non-zero fails Gate 0 with a fixed diagnostic that never echoes the command or its output.
  * The caller must stay fail-closed on `hold: false` and must not treat a hold as a gate pass.
  */
-export async function runGates({ issue, head, tree, highRisk = false, changedFiles = [], pr, gates, ci, merge, state, store, github, models = {}, routing, modelRouter, escalation, precondition, localChecks = { enabled: false }, holdoutCommand = null, requireClosesLink = true, usageRows = [] }) {
+export async function runGates({ issue, head, tree, highRisk = false, changedFiles = [], pr, gates, ci, merge, state, store, github, models = {}, routing, modelRouter, escalation, precondition, localChecks = { enabled: false }, holdoutCommand = null, requireClosesLink = true, usageRows = [], triage, previous = [] }) {
   const id = assertSafeId(issue);
   if (![head, tree].every((v) => typeof v === 'string' && v.length)) throw new TypeError('head and tree are required');
   required(gates, 'gates'); required(ci, 'ci'); required(merge, 'merge'); required(state, 'state'); required(github, 'github');
@@ -107,7 +109,7 @@ export async function runGates({ issue, head, tree, highRisk = false, changedFil
     if (unclean) return { ...await failed('gate1', 'review_precondition', true), detail: unclean };
     let result;
     for (let attempt = 0; attempt < 2; attempt++) {
-      try { result = await gates.reviewer({ issue: id, head, tree, model: reviewModel, ...(routing && { routing, role: routing.facts.roles.reviewer, prompt: routing.prompts.reviewer }), attempt: attempt + 1 }); }
+      try { result = await gates.reviewer({ issue: id, head, tree, model: reviewModel, ...(routing && { routing, role: routing.facts.roles.reviewer, prompt: routing.prompts.reviewer }), previousTriage: previous, attempt: attempt + 1 }); }
       catch (error) { if (!UNAVAILABLE(error)) return failed('gate1', error.message, true); result = null; } // a thrown provider is transient until proven otherwise
       if (result && PASS(result) && result.head !== head) return failed('gate1', 'Reviewer evidence is missing current-head confirmation');
       if (result?.head && result.head !== head) return failed('gate1', 'Reviewer evidence is for a stale head');
@@ -118,6 +120,13 @@ export async function runGates({ issue, head, tree, highRisk = false, changedFil
     if (!result) {
       await github.addLabel(pr, 'rt:ready-to-merge');
       return failed('gate1', 'Reviewer unavailable after one retry; labeled rt:ready-to-merge', true);
+    }
+    if (typeof triage === 'function') {
+      let rows;
+      try { rows = await triage(result); } catch (error) { return failed('triage', error.message); }
+      const triaged = new Set(rows.map((row) => row.finding_id));
+      const untriaged = previous.filter((row) => OPEN_DISPOSITIONS.includes(row.disposition) && !triaged.has(row.finding_id)).map((row) => row.finding_id);
+      if (untriaged.length) return failed('triage', `untriaged findings: ${untriaged.join(', ')}`);
     }
     gate2Reasons = gate2Triggers({ changedFiles, gate1: result });
     if (routing) roundMeta.gate1 = { role: 'reviewer', harness: result.harness ?? routing.facts.roles.reviewer.harness, model: reviewModel };

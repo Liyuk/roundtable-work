@@ -11,7 +11,7 @@ import { createProductionAdapter } from '../../runtime/lib/production.mjs';
 import { createStateStore } from '../../runtime/lib/state.mjs';
 import { acquireLock } from '../../runtime/lib/lock.mjs';
 import { buildPrRecord, upsertPrRecord } from '../../runtime/lib/pr-record.mjs';
-const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.';
+const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.\n\n```rt-triage\n[]\n```';
 
 const tmp = () => mkdtemp(join(process.cwd(), 'rt119-'));
 // Lock records live in the private anchor, never in the work root: keep the host's real anchor untouched.
