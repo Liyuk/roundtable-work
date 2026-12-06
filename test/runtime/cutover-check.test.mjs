@@ -232,7 +232,7 @@ test('CLI on the repository inventory: the rows that name no resolution fail the
 
 // rtd fixtures: the same shape as test/runtime/cutover.test.mjs, so a shadow run is a real pass.
 const ADMISSIBLE = '## Goal\nFixture task.\n\n## Acceptance criteria\nRun: `node --test test/runtime/cutover-check.test.mjs`; Expected: exit 0.\n\n## Out of scope\nNone.\n\n## Dependencies\nNone.\n\n## Size estimate\nChanged lines: 10\nFiles: 1';
-const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.';
+const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.\n\n```rt-triage\n[]\n```';
 const PASS = '审查结论：通过';
 const SHA = 'a'.repeat(40);
 const READS = ['repo view', 'issue list', 'issue view', 'pr list'];
@@ -295,7 +295,7 @@ export default {
 };
 `);
   const handler = join(root, 'handler.mjs');
-  await writeFile(handler, `export default async ({ phase }) => ({ exitCode: 0, output: phase === 'reviewing' ? ${JSON.stringify(PASS)} : 'ok' });\nexport async function preDispatch() { return { ok: true }; }\n`);
+  await writeFile(handler, `export default async ({ phase }) => ({ exitCode: 0, output: phase === 'reviewing' ? ${JSON.stringify(PASS)} : 'ok' });\nexport async function preDispatch() { return { ok: true }; }\nexport const commitTime = async () => '2026-01-01T00:00:00Z';\n`);
   return { providers, handler };
 }
 

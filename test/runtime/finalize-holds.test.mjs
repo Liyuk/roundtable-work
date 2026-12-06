@@ -7,7 +7,9 @@ import { createStateStore } from '../../runtime/lib/state.mjs';
 import { createProductionAdapter } from '../../runtime/lib/production.mjs';
 import { runGates } from '../../runtime/lib/gates.mjs';
 import { buildPrRecord, upsertPrRecord } from '../../runtime/lib/pr-record.mjs';
-const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.';
+const fixedCommit = async () => '2026-01-01T00:00:00Z';
+
+const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.\n\n```rt-triage\n[]\n```';
 
 const PASS = '审查结论：通过';
 const SAFETY = '.github/workflows/check.yml';
@@ -78,7 +80,7 @@ ${recordBody(w.state)}`, files: w.state.changedFiles, ownerLogin: w.state.ownerL
 
 /** One pass over the queue for issue 53; `phases` records every handler call of that pass. */
 function wake(root, w, phases = []) {
-  return runQueue({
+  return runQueue({ commitTime: fixedCommit,
     workRoot: root,
     queue: ['53'],
     autoMerge: w.autoMerge,
@@ -234,7 +236,7 @@ test('an actionable in-scope safety reject starts another worker attempt within 
     const w = world({ changedFiles: [SAFETY], approval: { reject: true, inScope: true, fix: 'Correct the validation condition', reason: 'The validation condition rejects valid input.' } });
     let developerAttempts = 0;
     let retryDetail;
-    const result = await runQueue({
+    const result = await runQueue({ commitTime: fixedCommit,
       workRoot: root, queue: ['53'], autoMerge: w.autoMerge, models: MODELS,
       handler: async ({ phase, state }) => {
         if (phase === 'developing' && ++developerAttempts === 2) {
@@ -347,7 +349,7 @@ test('a gate hold never pauses main and writes no monitor record', async () => {
       git: { async revertPlan() { return { deleted: [], files: new Map() }; }, async createRevert() { throw new Error('unexpected revert'); } },
       observation: observationProvider(),
     });
-    const result = await runQueue({ workRoot: root, queue: ['53'], autoMerge, models: MODELS, handler: async ({ phase }) => ({ exitCode: 0, output: phase === 'reviewing' ? PASS : 'ok' }) });
+    const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['53'], autoMerge, models: MODELS, handler: async ({ phase }) => ({ exitCode: 0, output: phase === 'reviewing' ? PASS : 'ok' }) });
     assert.deepEqual([result.outcomes[0].status, result.outcomes[0].class], ['waiting_external', 'finalize_hold']);
     assert.deepEqual(pause.writes, [], 'a hold never pauses main');
     assert.equal(w.calls.includes('mainStatus'), false, 'the merge was never attempted');
@@ -363,7 +365,7 @@ test('a handler-supplied mergeHold field never turns a successful merge into a h
   const root = await tmp();
   try {
     const w = world();
-    const result = await runQueue({
+    const result = await runQueue({ commitTime: fixedCommit,
       workRoot: root,
       queue: ['53'],
       autoMerge: w.autoMerge,
@@ -538,6 +540,39 @@ test('a red main after a post-merge mainStatus failure runs the revert path on t
     const monitor = (await store.load('rt-main-monitor')).mainMonitor;
     assert.equal(monitor.recovery.revertMerged.done, true);
     assert.notEqual(w.pause.value, null, 'main stays paused after the revert');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('a revert review without an rt-triage fence still merges the revert', async () => {
+  const root = await tmp();
+  try {
+    const w = productionWorld();
+    w.state.mainThrows = true;
+    assert.equal((await wake(root, w)).outcomes[0].status, 'done');
+    w.state.mainThrows = false;
+    w.state.main = { head: 'abcdef0123456789', status: 'red' };
+    w.gates.reviewer = async ({ head }) => ({ passed: true, head, rationale: RATIONALE.split('\n')[0] });
+    await wake(root, w);
+    assert.deepEqual(w.squashes().map((entry) => entry[1]), [90, 91], 'the revert pull request is merged');
+    assert.equal((await (await createStateStore({ workRoot: root })).load('rt-main-monitor')).mainMonitor.recovery.revertMerged.done, true);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('untriaged earlier findings hold the PR at triage through runQueue and it is never merged', async () => {
+  const root = await tmp();
+  try {
+    const w = world({ ci: 'pending' });
+    const review = (rows) => async ({ head }) => ({ passed: true, head, rationale: `\`\`\`rt-triage\n${JSON.stringify(rows)}\n\`\`\`` });
+    w.gates.reviewer = review([{ finding_id: 'F1', disposition: 'blocking', reason: 'missing guard', evidence: 'runtime/rtd.mjs:3 guard absent' }]);
+    assert.equal((await wake(root, w)).outcomes[0].status, 'waiting_external');
+
+    w.state.ci = true;
+    w.state.tree = 'tree2';
+    w.gates.reviewer = review([]);
+    const result = await wake(root, w);
+    assert.deepEqual([result.outcomes[0].status, result.outcomes[0].class, result.outcomes[0].decision, result.outcomes[0].phase], ['interrupted', 'finalize_failure', 'ask', 'finalizing']);
+    assert.deepEqual((await (await createStateStore({ workRoot: root })).load('53')).gateRecord.passed, ['gate0'], 'gate 1 is not recorded when triage fails');
+    assert.equal(w.squashes().length, 0);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
