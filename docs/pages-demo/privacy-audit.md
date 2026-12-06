@@ -165,6 +165,10 @@ Rules applied to every statement in the outline and the scenario:
 | c14 Event-to-issue loop | planned | Candidate design only |
 | c15 Restart recovery design | planned | Design only; no recovery is claimed to work |
 | c16 The demo site | planned | Future work from later slices |
+| c17 The global `roundtable` command keeps per-project config, state, logs, tickets, memory and worktrees outside the repository | implemented | README install section ("Per-project config, state, logs, tickets, memory, and worktrees live there"); installing does not overwrite them |
+| c18 Role sessions run on pi, Claude Code or Codex | implemented | README harness list; resuming a stored Codex session by id is listed as unverified in the README's "Not a default promise" section |
+| c19 Staged verification named `local_checks`, `code_review` and `risk_review` | implemented | Names the runtime's stages; `risk_review` is described as a cross-check for high-risk or triggered diffs only |
+| c20 Measured values on the overview are the committed baseline in `docs/autonomy-benchmark.md`, section 9 | implemented as a baseline | Quotes a committed document, labels the values as baseline rather than level-5 results, and lists the metrics that are not published |
 | Failure branches f01 to f08 | n/a | Each outcome says work may halt, stay pending or need a person; none says the work will be restored |
 | Pause controls p01 to p06 | n/a | `wait` is not promised to wake; p01 depends on the host; p06 is a visual control only |
 | Walkthrough steps s01 to s17 | n/a | Labelled synthetic; the last step is a human decision outside the demo, and no step has the Chief or the demo merging |
