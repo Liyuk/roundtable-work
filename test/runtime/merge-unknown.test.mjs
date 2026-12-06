@@ -11,6 +11,8 @@ import { createProductionAdapter } from '../../runtime/lib/production.mjs';
 import { createStateStore } from '../../runtime/lib/state.mjs';
 import { acquireLock } from '../../runtime/lib/lock.mjs';
 import { buildPrRecord, upsertPrRecord } from '../../runtime/lib/pr-record.mjs';
+const fixedCommit = async () => '2026-01-01T00:00:00Z';
+
 const RATIONALE = 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.\n\n```rt-triage\n[]\n```';
 
 const tmp = () => mkdtemp(join(process.cwd(), 'rt119-'));
@@ -89,7 +91,7 @@ test('a transient squash failure is resolved from the still-open pull request on
   };
   const autoMerge = providers({ github: { squashMerge } });
   try {
-    const crashed = await runQueue({ workRoot: root, queue: ['53'], handler, autoMerge });
+    const crashed = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['53'], handler, autoMerge });
     assert.equal(crashed.outcomes[0].status, 'interrupted');
     assert.equal(crashed.outcomes[0].decision, 'ask');
     const store = await createStateStore({ workRoot: root });
@@ -100,7 +102,7 @@ test('a transient squash failure is resolved from the still-open pull request on
     assert.equal(record.tree, 'tree');
     assert.equal(typeof record.since, 'number');
 
-    const resumed = await runQueue({ workRoot: root, queue: ['54'], handler, autoMerge: providers({ issue: '54', github: { squashMerge } }) });
+    const resumed = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], handler, autoMerge: providers({ issue: '54', github: { squashMerge } }) });
     assert.deepEqual(resumed.skipped, [], 'the open pull request clears the hold instead of pausing the pass');
     assert.equal(resumed.outcomes[0].status, 'done');
     assert.deepEqual(calls.map((c) => c[1]), [90, 90], 'the next pass retries the resolved merge');
@@ -115,7 +117,7 @@ test('a closed pull request without a merged field retains the hold and admits n
   const autoMerge = providers({ github: { async setBase() {}, async getPullRequest() { pulls++; return { body: 'Closes #53 Closes #54', state: 'closed', draft: false, mergeable: false, head: OBSERVED_SHA, files: ['x'] }; } } });
   try {
     const store = await seedMarker(root, marker());
-    const result = await runQueue({ workRoot: root, queue: ['54'], handler: async () => { ran = true; return { exitCode: 0, output: 'ok' }; }, autoMerge, now: () => 1_000_000 });
+    const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], handler: async () => { ran = true; return { exitCode: 0, output: 'ok' }; }, autoMerge, now: () => 1_000_000 });
     assert.deepEqual(result.outcomes, []);
     assert.deepEqual(result.skipped, [{ id: '54', reason: 'main_paused' }], 'a closed state without merged:false is ambiguous, so the hold stays');
     assert.ok(pulls >= 1, 'the marker was resolved from the live pull request');
@@ -130,7 +132,7 @@ test('a pre-seeded crash marker for a closed, unmerged pull request clears the h
   const autoMerge = providers({ github: { async setBase() {}, async getPullRequest() { pulls++; return { body: 'Closes #53 Closes #54', state: 'closed', merged: false, draft: false, mergeable: false, head: OBSERVED_SHA, files: ['x'] }; } } });
   try {
     const store = await seedMarker(root, marker());
-    const result = await runQueue({ workRoot: root, queue: ['54'], handler, autoMerge });
+    const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], handler, autoMerge });
     assert.deepEqual(result.skipped, [], 'an explicitly unmerged closed pull request clears the hold instead of pausing the pass');
     assert.ok(pulls >= 1, 'the marker was resolved from the live pull request');
     assert.notEqual(result.outcomes[0]?.status, 'main_paused');
@@ -146,7 +148,7 @@ ${prBody('54')}` : `Closes #92
 ${REVERT_BODY}`, state: 'open', draft: false, mergeable: true, head: pr === 90 ? OBSERVED_SHA : 'reverthead', files: ['x'] }; } } });
   try {
     const store = await seedMarker(root, marker());
-    const result = await runQueue({ workRoot: root, queue: ['54'], handler, autoMerge });
+    const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], handler, autoMerge });
     assert.deepEqual(result.skipped, []);
     assert.equal(result.outcomes[0].status, 'done');
     assert.ok(seen.includes(90), 'the marker was resolved from the live pull request');
@@ -165,7 +167,7 @@ test('an unrecognized or malformed pull request state retains the hold and admit
     } });
     try {
       const store = await seedMarker(root, marker());
-      const result = await runQueue({ workRoot: root, queue: ['54'], handler: async () => { ran = true; return { exitCode: 0, output: 'ok' }; }, autoMerge, now: () => 1_000_000 });
+      const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], handler: async () => { ran = true; return { exitCode: 0, output: 'ok' }; }, autoMerge, now: () => 1_000_000 });
       assert.deepEqual(result.outcomes, [], JSON.stringify(live));
       assert.deepEqual(result.skipped, [{ id: '54', reason: 'main_paused' }], JSON.stringify(live));
       assert.equal((await store.load('rt-main-monitor')).mainMonitor.stage, 'merging');
@@ -180,7 +182,7 @@ test('merged true resolves a marker even when the state is not recognized', asyn
   const autoMerge = providers({ github: { async setBase() {}, async getPullRequest() { return { body: 'Closes #53 Closes #54', state: 'unknown', merged: true, mergeCommit: 'abcdef0123456789' }; } } });
   try {
     const store = await seedMarker(root, marker());
-    await runQueue({ workRoot: root, queue: [], handler, autoMerge });
+    await runQueue({ commitTime: fixedCommit, workRoot: root, queue: [], handler, autoMerge });
     assert.equal((await store.load('rt-main-monitor')).mainMonitor, null);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -205,7 +207,7 @@ ${REVERT_BODY}`, state: merged ? 'merged' : 'open', draft: false, mergeable: tru
   });
   try {
     const store = await seedMarker(root, marker());
-    const first = await runQueue({ workRoot: root, queue: [], handler, autoMerge });
+    const first = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: [], handler, autoMerge });
     assert.equal(first.status, 'ok');
     const record = (await store.load('rt-main-monitor')).mainMonitor;
     assert.equal(record.stage, 'monitoring');
@@ -215,7 +217,7 @@ ${REVERT_BODY}`, state: merged ? 'merged' : 'open', draft: false, mergeable: tru
     assert.equal(calls.filter((c) => c === 'revert-pr').length, 1);
 
     main = { head: '2222222222222222', status: 'green' };
-    const second = await runQueue({ workRoot: root, queue: [], handler, autoMerge });
+    const second = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: [], handler, autoMerge });
     assert.equal(second.status, 'ok');
     assert.equal((await store.load('rt-main-monitor')).mainMonitor, null, 'green main after the revert releases the hold');
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -240,13 +242,13 @@ ${prBody('54')}`, state: 'open', draft: false, mergeable: true, head: OBSERVED_S
   });
   try {
     const store = await seedMarker(root, marker());
-    const resolved = await runQueue({ workRoot: root, queue: [], handler, autoMerge });
+    const resolved = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: [], handler, autoMerge });
     assert.equal(resolved.status, 'ok');
     assert.equal((await store.load('rt-main-monitor')).mainMonitor, null);
     assert.equal(issues, 0);
 
     merged = false;
-    const next = await runQueue({ workRoot: root, queue: ['54'], handler, autoMerge });
+    const next = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], handler, autoMerge });
     assert.deepEqual(next.skipped, []);
     assert.equal(next.outcomes[0].status, 'done', 'work resumes once the hold is gone');
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -271,7 +273,7 @@ test('a merged marker without a merge commit and a red main escalates exactly on
   });
   try {
     const store = await seedMarker(root, marker());
-    const first = await runQueue({ workRoot: root, queue: [], handler, autoMerge });
+    const first = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: [], handler, autoMerge });
     assert.equal(first.status, 'ok');
     assert.equal(issues.length, 1);
     assert.equal(inFlightBeforeEffect, true, 'the escalation marker is durable before the createIssue effect');
@@ -281,7 +283,7 @@ test('a merged marker without a merge commit and a red main escalates exactly on
     assert.match(issues[0].body, /--clear-main-pause/);
 
     let ran = false;
-    const second = await runQueue({ workRoot: root, queue: ['54'], handler: async () => { ran = true; return { exitCode: 0, output: 'ok' }; }, autoMerge });
+    const second = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], handler: async () => { ran = true; return { exitCode: 0, output: 'ok' }; }, autoMerge });
     assert.equal(second.skipped[0].reason, 'main_paused');
     assert.equal(ran, false);
     assert.equal(issues.length, 1, 'no duplicate issue on a later pass');
@@ -302,7 +304,7 @@ test('an unreadable pull request keeps the hold, then escalates once after the t
       async createIssue(arg) { issues.push(arg); return { number: 92 }; },
     },
   });
-  const pass = () => runQueue({ workRoot: root, queue: ['54'], handler, autoMerge, now: () => clock.t, mergeUnknownTimeoutMs: 60_000 });
+  const pass = () => runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], handler, autoMerge, now: () => clock.t, mergeUnknownTimeoutMs: 60_000 });
   try {
     const store = await seedMarker(root, marker({ since: clock.t }));
     const first = await pass();
@@ -339,7 +341,7 @@ test('a legacy marker without a pull request number is escalated, never ignored'
   });
   try {
     await seedMarker(root, { stage: 'merging' });
-    const result = await runQueue({ workRoot: root, queue: ['54'], handler, autoMerge });
+    const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], handler, autoMerge });
     assert.equal(result.skipped[0].reason, 'main_paused');
     assert.equal(pulls, 0, 'there is no pull request to resolve');
     assert.equal(issues, 1);
@@ -380,7 +382,7 @@ export default {
     assert.equal((await store.load('rt-main-monitor')).mainMonitor, null);
     assert.equal(await exists(pauseFile), false, 'the injected pause backend is cleared too');
     // The runtime agrees the hold is gone.
-    const result = await runQueue({ workRoot: root, queue: ['54'], handler, autoMerge: providers({ issue: '54' }) });
+    const result = await runQueue({ commitTime: fixedCommit, workRoot: root, queue: ['54'], handler, autoMerge: providers({ issue: '54' }) });
     assert.deepEqual(result.skipped, []);
     assert.equal(result.outcomes[0].status, 'done');
   } finally { await rm(root, { recursive: true, force: true }); }

@@ -5,6 +5,9 @@ const DISPOSITIONS = ['blocking', 'in-scope-miss', 'out-of-scope', 'non-blocking
 const NEEDS_EVIDENCE = ['blocking', 'in-scope-miss'];
 const ROW_KEYS = ['disposition', 'evidence', 'finding_id', 'reason'];
 const FENCE = /^```rt-triage[ \t]*\n([\s\S]*?)^```[ \t]*$/gm;
+const SHA = /^[0-9a-f]{40,64}$/;
+const PATH_LINE = /^\S+:\d+$/;
+const COMMAND = /^(node|npm|pnpm|yarn)$/;
 
 /** Parse the single `rt-triage` fenced block of reviewer output into triage rows; throws on anything unparseable. */
 export function parseTriageRows(text, { now = () => new Date().toISOString() } = {}) {
@@ -27,6 +30,17 @@ export function parseTriageRows(text, { now = () => new Date().toISOString() } =
     if (NEEDS_EVIDENCE.includes(disposition) && !evidence) throw new TypeError(`${disposition} finding ${id} needs evidence`);
     return { finding_id: id, disposition, reason, evidence, verifiedAt };
   });
+}
+
+/** Deterministic checks on a round's rows: evidence leads with a SHA, path:line, or test command; a SHA must be the reviewed head; verifiedAt must not predate the latest commit. */
+export function checkTriageRows(rows, { head, latestCommitAt }) {
+  for (const { finding_id: id, disposition, evidence, verifiedAt } of rows) {
+    if (latestCommitAt != null && !(Date.parse(verifiedAt) >= Date.parse(latestCommitAt))) throw new Error(`stale-timestamp:${id}`);
+    if (!NEEDS_EVIDENCE.includes(disposition)) continue;
+    const [ref, ...args] = evidence.trim().split(/\s+/);
+    if (SHA.test(ref)) { if (ref !== head) throw new Error(`stale-sha:${id}`); }
+    else if (!PATH_LINE.test(ref) && !(COMMAND.test(ref) && args.length)) throw new Error(`missing-evidence:${id}`);
+  }
 }
 
 /** Return the stored triage rows for an issue; a missing file is an empty set, a malformed file throws. */
@@ -52,9 +66,14 @@ export async function persistTriageRows({ file, issue, rows }) {
 }
 
 /** Production triage wiring for one issue: `previous` is the stored rows; `triage` parses a round's rows and persists them. */
-export async function createTriageGate({ file, issue }) {
+export async function createTriageGate({ file, issue, latestCommitAt, reviewStartedAt = new Date().toISOString() }) {
   return {
-    triage: async (result) => { const rows = parseTriageRows(result.rationale); await persistTriageRows({ file, issue, rows }); return rows; },
+    triage: async (result) => {
+      const rows = parseTriageRows(result.rationale, { now: () => reviewStartedAt });
+      checkTriageRows(rows, { head: result.head, latestCommitAt });
+      await persistTriageRows({ file, issue, rows });
+      return rows;
+    },
     previous: await loadTriageRows(file),
   };
 }
