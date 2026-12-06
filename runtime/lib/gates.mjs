@@ -53,9 +53,9 @@ export function createGateStateStore({ load, save }) {
  * before any review, so the merge never proceeds for an unlinked loop PR.
  * Optional holdout (`holdoutCommand`, overlay-only config): after the standard Gate 0 passes, the injected `gates.holdout({ issue, head, tree, command })`
  * runs it against the candidate and returns `{ exitCode }`; non-zero fails Gate 0 with a fixed diagnostic that never echoes the command or its output.
- * The caller must stay fail-closed on `hold: false` and must not treat a hold as a gate pass.
+ * Optional `triage({ issue, head, previous })` (injected, e.g. wrapping `preMergeTriageCheck`) runs before the `ci` persist and fails with `hold: false` on `ok: false`; `previous` triage records are forwarded to the reviewer as `previousTriage`. The caller must stay fail-closed on `hold: false` and must not treat a hold as a gate pass.
  */
-export async function runGates({ issue, head, tree, highRisk = false, changedFiles = [], pr, gates, ci, merge, state, store, github, models = {}, routing, modelRouter, escalation, precondition, localChecks = { enabled: false }, holdoutCommand = null, requireClosesLink = true, usageRows = [] }) {
+export async function runGates({ issue, head, tree, highRisk = false, changedFiles = [], pr, gates, ci, merge, state, store, github, models = {}, routing, modelRouter, escalation, precondition, localChecks = { enabled: false }, holdoutCommand = null, requireClosesLink = true, usageRows = [], triage, previous = [] }) {
   const id = assertSafeId(issue);
   if (![head, tree].every((v) => typeof v === 'string' && v.length)) throw new TypeError('head and tree are required');
   required(gates, 'gates'); required(ci, 'ci'); required(merge, 'merge'); required(state, 'state'); required(github, 'github');
@@ -107,7 +107,7 @@ export async function runGates({ issue, head, tree, highRisk = false, changedFil
     if (unclean) return { ...await failed('gate1', 'review_precondition', true), detail: unclean };
     let result;
     for (let attempt = 0; attempt < 2; attempt++) {
-      try { result = await gates.reviewer({ issue: id, head, tree, model: reviewModel, ...(routing && { routing, role: routing.facts.roles.reviewer, prompt: routing.prompts.reviewer }), attempt: attempt + 1 }); }
+      try { result = await gates.reviewer({ issue: id, head, tree, model: reviewModel, ...(routing && { routing, role: routing.facts.roles.reviewer, prompt: routing.prompts.reviewer }), attempt: attempt + 1, previousTriage: previous }); }
       catch (error) { if (!UNAVAILABLE(error)) return failed('gate1', error.message, true); result = null; } // a thrown provider is transient until proven otherwise
       if (result && PASS(result) && result.head !== head) return failed('gate1', 'Reviewer evidence is missing current-head confirmation');
       if (result?.head && result.head !== head) return failed('gate1', 'Reviewer evidence is for a stale head');
@@ -201,6 +201,10 @@ export async function runGates({ issue, head, tree, highRisk = false, changedFil
     // A CI-wait timeout is not a failure: it holds like a pending run and is retried on a later pass.
     const pending = checks?.status === 'pending' || checks?.status === 'timeout';
     return failed('ci', pending ? 'Required CI is pending' : 'Required CI is red', pending);
+  }
+  if (triage) {
+    const verdict = await triage({ issue: id, head, previous });
+    if (!verdict.ok) return failed('triage', verdict.reasons.join('; '));
   }
   await persist('ci');
   // The adapter is the single merge entry point and must revalidate live PR/head/CI immediately before squash.

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { reportReviewFindings, triageFindings, fingerprint } from '../../runtime/lib/review-ledger.mjs';
-import { startsFixRound } from '../../runtime/lib/gates.mjs';
+import { startsFixRound, runGates } from '../../runtime/lib/gates.mjs';
 
 const NOTES = '<!-- rt:review-notes -->';
 const on = { createFollowupIssues: true };
@@ -99,4 +99,20 @@ test('a fix round starts only for blocking findings that are new or not yet fixe
   assert.equal(startsFixRound([blocking], []), true);
   assert.equal(startsFixRound([blocking], [{ fingerprint: fingerprint(blocking), status: 'open' }]), true);
   assert.equal(startsFixRound([{ ...nonBlocking, id: 'N2', summary: 'New nit' }], []), false);
+});
+
+test('later review rounds forward the previous triage records to the reviewer', async () => {
+  const previous = [{ finding_id: 'F1', disposition: 'accept', reason: 'Fixed', evidence: 'runtime/lib/gates.mjs:1', verifiedAt: 1 }];
+  const seen = [];
+  const records = new Map();
+  const gateway = {
+    gates: { gate0: async () => ({ passed: true }), reviewer: async (arg) => { seen.push(arg.previousTriage); return { passed: true, head: 'abc1234', rationale: 'Reviewed the diff against the acceptance criteria and found no defects in the changed behaviour.' }; } },
+    ci: { requiredGreen: async () => ({ green: true }) },
+    merge: { squash: async () => ({ merged: true }) },
+    state: { get: async (id) => records.get(id), put: async (id, value) => records.set(id, value) },
+    github: { getPullRequest: async () => ({ body: 'Closes #53' }), addLabel: async () => {} },
+  };
+  const result = await runGates({ ...gateway, issue: '53', head: 'abc1234', tree: 'tree-a', pr: 90, previous });
+  assert.equal(result.status, 'merged');
+  assert.deepEqual(seen, [previous]);
 });

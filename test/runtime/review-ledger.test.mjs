@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateReviewLedger, reportReviewFindings, readReviewConfig } from '../../runtime/lib/review-ledger.mjs';
+import { validateReviewLedger, reportReviewFindings, readReviewConfig, preMergeTriageCheck } from '../../runtime/lib/review-ledger.mjs';
 
 const sha = n => String(n).padStart(40, '0');
 const freeze = {
@@ -144,4 +144,31 @@ test('a rework that fixes the raised finding but breaks another acceptance item 
   const result = validateReviewLedger({ ...ledger([fixed('F1'), broken]), freeze: noMustFix }, { currentHeadSha: sha(4), frozen: noMustFix });
   assert.notEqual(result.verdict, 'Verdict: pass');
   assert.equal(result.verdict, 'Verdict: reject');
+});
+
+const NOW = 1_000_000;
+const row = (finding_id, extra = {}) => ({ finding_id, disposition: 'accept', reason: 'Fixed and retested', evidence: 'runtime/lib/review-ledger.mjs:10', verifiedAt: NOW - 10, ...extra });
+const triage = (findings, extra = {}) => preMergeTriageCheck({ findings, currentHeadSha: sha(4), now: NOW, maxAgeMs: 1000, ...extra });
+
+test('pre-merge triage passes when every finding is dispositioned with fresh concrete evidence', () => {
+  assert.deepEqual(triage([row('F1'), row('F2', { disposition: 'defer', evidence: 'node --test test/runtime/review-ledger.test.mjs' }), row('F3', { disposition: 'reject', evidence: sha(4) })]), { ok: true, reasons: [] });
+});
+
+test('pre-merge triage fails untriaged findings and empty reasons', () => {
+  assert.deepEqual(triage([row('F1', { disposition: undefined }), row('F2', { disposition: 'maybe' }), row('F3', { reason: '  ' })]).reasons,
+    ['untriaged:F1', 'untriaged:F2', 'untriaged:F3']);
+});
+
+test('pre-merge triage fails evidence that is not a SHA, file:line, or test command', () => {
+  assert.deepEqual(triage([row('F1', { evidence: 'looks fine' }), row('F2', { evidence: undefined })]).reasons, ['missing-evidence:F1', 'missing-evidence:F2']);
+});
+
+test('pre-merge triage fails a SHA that is not the current head', () => {
+  assert.deepEqual(triage([row('F1', { evidence: sha(3) })]).reasons, ['stale-sha:F1']);
+});
+
+test('pre-merge triage fails verification older than the latest commit or maxAgeMs', () => {
+  assert.deepEqual(triage([row('F1', { verifiedAt: NOW - 2000 })]).reasons, ['stale-timestamp:F1']);
+  assert.deepEqual(triage([row('F1', { verifiedAt: NOW - 500 })], { latestCommitAt: NOW - 100 }).reasons, ['stale-timestamp:F1']);
+  assert.deepEqual(triage([row('F1', { verifiedAt: undefined })]).reasons, ['stale-timestamp:F1']);
 });

@@ -38,6 +38,14 @@ function gatedRecord(overrides = {}) {
   return { issue: '53', head: 'abc1234', tree: 'tree-a', passed: ['gate0', 'gate1', 'gate2', 'ci'], safetyFiles: [], safetyApproved: false, ...overrides };
 }
 
+test('an injected triage failure stops the merge before the CI persist with hold: false', async () => {
+  const { input, calls, records } = fixture();
+  const result = await runGates({ ...input, triage: async () => ({ ok: false, reasons: ['untriaged:F1'] }) });
+  assert.deepEqual(result, { status: 'blocked', gate: 'triage', reason: 'untriaged:F1', hold: false });
+  assert.ok(!calls.includes('merge'));
+  assert.ok(!records.get('53').passed.includes('ci'));
+});
+
 const rerunCount = (ledger) => ledger.filter((entry) => entry.type === 'ci_rerun').length;
 
 const BODY = upsertPrRecord('', buildPrRecord({ issue: '53', head: 'abc1234', tree: 'tree-a', passed: ['gate0', 'gate1', 'gate2', 'ci'] }));

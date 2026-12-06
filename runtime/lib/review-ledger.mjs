@@ -123,6 +123,28 @@ export const fingerprint = finding => createHash('sha256')
   .update(JSON.stringify([finding.file ?? '', finding.rule ?? finding.classification ?? '', finding.summary.trim().replace(/\s+/g, ' ').toLowerCase()]))
   .digest('hex').slice(0, 16);
 
+const DISPOSITIONS = ['accept', 'reject', 'defer'];
+const FILE_LINE = /^[\w./-]+:\d+$/;
+const TEST_COMMAND = /^(node|npm|pnpm|yarn) \S/;
+const evidenceRef = value => typeof value === 'string' && (SHA.test(value) || FILE_LINE.test(value) || TEST_COMMAND.test(value));
+
+/**
+ * Pre-merge triage gate over structured rows `{ finding_id, disposition, reason, evidence, verifiedAt }`.
+ * Evidence is a commit SHA (must be `currentHeadSha`), `file:line`, or a test command; `verifiedAt` and `now` are epoch ms.
+ * `latestCommitAt` and `maxAgeMs` are optional; when omitted that bound is not checked.
+ */
+export function preMergeTriageCheck({ findings, currentHeadSha, now, maxAgeMs, latestCommitAt }) {
+  const reasons = [];
+  for (const row of findings) {
+    const id = row.finding_id;
+    if (!DISPOSITIONS.includes(row.disposition) || !nonEmpty(row.reason)) reasons.push(`untriaged:${id}`);
+    if (!evidenceRef(row.evidence)) reasons.push(`missing-evidence:${id}`);
+    else if (SHA.test(row.evidence) && row.evidence !== currentHeadSha) reasons.push(`stale-sha:${id}`);
+    if (typeof row.verifiedAt !== 'number' || now - row.verifiedAt > maxAgeMs || row.verifiedAt < latestCommitAt) reasons.push(`stale-timestamp:${id}`);
+  }
+  return { ok: reasons.length === 0, reasons };
+}
+
 /** Mark findings against `previous` records ({ fingerprint, status }) from earlier rounds of the same issue. */
 export function triageFindings(findings, previous = []) {
   const prior = new Map(previous.map(record => [record.fingerprint, record.status]));
