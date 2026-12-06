@@ -23,6 +23,9 @@ const OPEN_DISPOSITIONS = ['blocking', 'in-scope-miss'];
 /** Pure: true when the pull request body closes `issueNumber` with a GitHub closing keyword (`Closes #N`). */
 export const closesLink = (body, issueNumber) => new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\\s+#${Number(issueNumber)}(?!\\d)`, 'i').test(String(body ?? ''));
 
+/** Pure: true when the pull request text names `issueNumber` as `Part of #N` (an issue with owner-run items stays open). */
+export const partOfLink = (body, issueNumber) => new RegExp(`\\bpart of:?\\s+#${Number(issueNumber)}(?!\\d)`, 'i').test(String(body ?? ''));
+
 /** A small durable gate record store. The host can inject a transactional state backend instead. */
 export function createGateStateStore({ load, save }) {
   required({ load, save }, 'load/save');
@@ -57,7 +60,7 @@ export function createGateStateStore({ load, save }) {
  * runs it against the candidate and returns `{ exitCode }`; non-zero fails Gate 0 with a fixed diagnostic that never echoes the command or its output.
  * The caller must stay fail-closed on `hold: false` and must not treat a hold as a gate pass.
  */
-export async function runGates({ issue, head, tree, highRisk = false, changedFiles = [], pr, gates, ci, merge, state, store, github, models = {}, routing, modelRouter, escalation, precondition, localChecks = { enabled: false }, holdoutCommand = null, requireClosesLink = true, usageRows = [], triage, previous = [] }) {
+export async function runGates({ issue, head, tree, highRisk = false, changedFiles = [], pr, gates, ci, merge, state, store, github, models = {}, routing, modelRouter, escalation, precondition, localChecks = { enabled: false }, holdoutCommand = null, requireClosesLink = true, ownerRun = false, usageRows = [], triage, previous = [] }) {
   const id = assertSafeId(issue);
   if (![head, tree].every((v) => typeof v === 'string' && v.length)) throw new TypeError('head and tree are required');
   required(gates, 'gates'); required(ci, 'ci'); required(merge, 'merge'); required(state, 'state'); required(github, 'github');
@@ -89,9 +92,10 @@ export async function runGates({ issue, head, tree, highRisk = false, changedFil
   const reviewModel = models.reviewer ?? modelRouter?.('review');
   const crossCheckModel = models.crossCheck ?? modelRouter?.('cross-check');
 
-  let body;
-  try { ({ body } = await github.getPullRequest(pr)); } catch (error) { return failed('pr-link', error.message, true); }
-  if (requireClosesLink && !closesLink(body, id)) return failed('pr-link', `Pull request body must close the issue with "Closes #${id}"`);
+  let body, title;
+  try { ({ body, title } = await github.getPullRequest(pr)); } catch (error) { return failed('pr-link', error.message, true); }
+  if (requireClosesLink && ownerRun && (closesLink(title, id) || closesLink(body, id) || !partOfLink(body, id))) return failed('pr-link', `Issue #${id} has owner-run items: the pull request must say "Part of #${id}" and no closing keyword`);
+  if (requireClosesLink && !ownerRun && !closesLink(body, id)) return failed('pr-link', `Pull request body must close the issue with "Closes #${id}"`);
   if (!passed.has('gate0')) {
     let result;
     try { result = await gates.gate0({ issue: id, head, tree, changedFiles }); } catch (error) { return failed('gate0', error.message, true); }

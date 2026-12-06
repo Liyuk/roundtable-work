@@ -9,9 +9,10 @@ import { fileURLToPath } from 'node:url';
 
 const script = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'rt-work.sh'), 'utf8');
 const fn = (name) => script.match(new RegExp(`^${name}\\(\\)\\{[\\s\\S]*?^\\}$`, 'm'))[0];
-const helpers = ['branch_pushed', 'open_pr', 'need_fix', 'block_issue'].map(fn).join('\n');
+const helpers = ['owner_run', 'pr_link', 'pr_title', 'branch_pushed', 'open_pr', 'need_fix', 'block_issue'].map(fn).join('\n');
 const harness = `set -uo pipefail
-n=791; wake=0; BRANCH=rt/791-pi; RT_REPO=o/r; ISSUE_TITLE=title; FIX_MAX=2; OPUS_FIX_MAX=1
+n=791; wake=0; BRANCH=rt/791-pi; RT_REPO=o/r; ISSUE_TITLE="\${ISSUE_TITLE:-title}"; ISSUE_LABELS="\${ISSUE_LABELS:-}"; ISSUE_BODY="\${ISSUE_BODY:-}"; FIX_MAX=2; OPUS_FIX_MAX=1
+has_label(){ printf '%s\n' "$ISSUE_LABELS" | grep -qx "$1"; }
 log(){ :; }; release(){ :; }; setstatus(){ :; }; label(){ :; }; stopped(){ false; }
 write_supervisor(){ echo "SUPERVISOR: $*"; }
 cget(){ case $1 in fix_n) echo "$FIX_N";; opus_fix_n) echo 1;; *) echo 0;; esac; }
@@ -90,4 +91,24 @@ test('case C: a long reason reaches the rt:blocked comment in full', (t) => {
   assert.ok(long.length > 500);
   assert.ok(comment.includes(tail));
   assert.ok(comment.includes(long));
+});
+
+test('owner-run issues (rt:owner/rt:hold label or an unchecked owner-run task) open the PR with Part of, never a closing keyword', (t) => {
+  const f = fixture(t);
+  const open = (extra) => { f.run('open_pr', extra); return readFileSync(join(f.dir, 'gh-args'), 'utf8'); };
+  assert.match(open({ ISSUE_LABELS: 'rt:owner' }), /^pr create -R o\/r --base main --head rt\/791-pi --title title --body Part of #791$/m);
+  assert.match(open({ ISSUE_LABELS: 'type:feature\nrt:hold' }), /--body Part of #791$/m);
+  assert.match(open({ ISSUE_BODY: '## Acceptance\n- [ ] Rotate the deploy key (owner-run)\n' }), /--body Part of #791$/m);
+});
+
+test('owner-run title that names a closing keyword is rewritten to Part of; a plain title is kept', (t) => {
+  const f = fixture(t);
+  f.run('open_pr', { ISSUE_LABELS: 'rt:owner', ISSUE_TITLE: '[RT-806] Fixes #791 and closes #12 later' });
+  assert.match(readFileSync(join(f.dir, 'gh-args'), 'utf8'), /--title \[RT-806\] Part of #791 and Part of #12 later --body Part of #791$/m);
+});
+
+test('a checked owner-run task, or an unchecked task without the tag, does not make the issue owner-run', (t) => {
+  const f = fixture(t);
+  f.run('open_pr', { ISSUE_BODY: '- [x] Rotate the key (owner-run)\n- [ ] Write docs\n' });
+  assert.match(readFileSync(join(f.dir, 'gh-args'), 'utf8'), /--body Closes #791$/m);
 });

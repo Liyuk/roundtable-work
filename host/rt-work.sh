@@ -252,6 +252,7 @@ BASE="${base_arg:-main}"
 [ -s "$STATE/base/$n" ] || echo "$BASE" >"$STATE/base/$n"
 ISSUE_TITLE=$("$GH" issue view "$n" -R "$RT_REPO" --json title --jq .title 2>/dev/null || true)
 ISSUE_LABELS=$("$GH" issue view "$n" -R "$RT_REPO" --json labels --jq '.labels[].name' 2>/dev/null || true)
+ISSUE_BODY=$("$GH" issue view "$n" -R "$RT_REPO" --json body --jq .body 2>/dev/null || true)
 has_label(){ printf '%s\n' "$ISSUE_LABELS" | grep -qx "$1"; }
 
 log "worker start pid=$$ slot=${RT_SLOT:-0} base=$BASE harness=$HARNESS_EFF model=$CHIEF_MODEL window=$("$RT_CODE_DIR/bin/rt-window")$([ "$GATE_ONLY" = 1 ] && echo ' mode=gate-only')"
@@ -905,10 +906,15 @@ refresh_base(){ # a stacked base whose PR is no longer open has been merged: the
   fi
 }
 
+# owner-run convention (runtime/lib/owner-run.mjs): rt:owner/rt:hold label, or an unchecked task line tagged owner-run
+owner_run(){ has_label rt:owner || has_label rt:hold || grep -qiE '^[[:space:]]*[-*+][[:space:]]+\[ \].*[^[:alnum:]_]owner-run([^[:alnum:]_]|$)' <<<"$ISSUE_BODY"; }
+pr_link(){ if owner_run; then echo "Part of #$n"; else echo "Closes #$n"; fi; }
+pr_title(){ if owner_run; then sed -E 's/(^|[^[:alnum:]])(fix(e[sd])?|close[sd]?|resolve[sd]?):?[[:space:]]+#/\1Part of #/Ig' <<<"$ISSUE_TITLE"; else printf '%s\n' "$ISSUE_TITLE"; fi; }
+
 branch_pushed(){ local r; r=$(git -C "$WT" rev-parse -q --verify "refs/remotes/origin/$BRANCH" 2>/dev/null) && [ "$r" = "$(git -C "$WT" rev-parse HEAD)" ]; }
 open_pr(){ # 1 = gh failed; OPEN_PR_ERR holds the exit code and the first lines of gh's output
   local out rc
-  out=$("$GH" pr create -R "$RT_REPO" --base main --head "$BRANCH" --title "$ISSUE_TITLE" --body "Closes #$n" 2>&1); rc=$?
+  out=$("$GH" pr create -R "$RT_REPO" --base main --head "$BRANCH" --title "$(pr_title)" --body "$(pr_link)" 2>&1); rc=$?
   printf '%s\n' "$out" >>"$RT_HOME/logs/workers.log"
   [ "$rc" -eq 0 ] || OPEN_PR_ERR="gh pr create exited $rc: $(head -n 5 <<<"$out")"
   return "$rc"
@@ -929,7 +935,7 @@ gate_pipeline(){
       open_pr || { need_fix "Opening the PR for $BRANCH failed: $OPEN_PR_ERR. Fix the cause, then write DECISION done again; the worker retries the PR open." no-downgrade; return $?; }
       gate_pipeline; return $?
     fi
-    need_fix "DECISION was done but no open PR from $BRANCH exists. Push the branch and open the PR (base main; body: Closes #$n)." no-downgrade; return $?
+    need_fix "DECISION was done but no open PR from $BRANCH exists. Push the branch and open the PR (base main; body: $(pr_link))." no-downgrade; return $?
   fi
   IFS=$'\t' read -r PRN isdraft hsha <<<"$pr"
   refresh_base

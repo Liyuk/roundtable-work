@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +25,7 @@ esac
 `;
 
 // Writes the status rows and per-issue state, then runs one live Sched cycle (RT_WORKERS=0: nothing is claimed).
-function cycle(t, home, { status = {}, state = {}, issues = [], comments = [], openPrs = [], mergedPrs = [], closedPrs = [], openPrsFail = false }) {
+function cycle(t, home, { status = {}, state = {}, issues = [], allIssues = [], children = {}, comments = [], openPrs = [], mergedPrs = [], closedPrs = [], openPrsFail = false }) {
   if (!home) {
     home = mkdtempSync(join(tmpdir(), 'rt-sweeps-'));
     t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -36,12 +36,14 @@ function cycle(t, home, { status = {}, state = {}, issues = [], comments = [], o
   writeFileSync(join(home, 'status.tsv'), Object.entries(status).map(([n, [st, detail]]) => `${n}\t${st}\t0\t2026-01-01 00:00:00 UTC\t${detail}\n`).join(''));
   mkdirSync(join(home, 'state', 'issues'), { recursive: true });
   for (const [n, d] of Object.entries(state)) writeFileSync(join(home, 'state', 'issues', `${n}.json`), JSON.stringify(d));
+  mkdirSync(join(home, 'state', 'children'), { recursive: true });
+  for (const [n, kids] of Object.entries(children)) writeFileSync(join(home, 'state', 'children', n), kids.join('\n') + '\n');
   const gh = join(home, 'gh.log');
   rmSync(gh, { force: true });
   const env = {
     ...process.env,
     RT_HOME: home, RT_GH_REAL: fakegh, FAKE_GH_LOG: gh, PYTHONDONTWRITEBYTECODE: '1',
-    ALL_ISSUES: '[]', OPEN_ISSUES: JSON.stringify(issues), COMMENTS: JSON.stringify({ comments }),
+    ALL_ISSUES: JSON.stringify(allIssues), OPEN_ISSUES: JSON.stringify(issues), COMMENTS: JSON.stringify({ comments }),
     MERGED_PRS: JSON.stringify(mergedPrs), CLOSED_PRS: JSON.stringify(closedPrs), OPEN_PRS: JSON.stringify(openPrs),
     OPEN_PRS_FAIL: openPrsFail ? '1' : '',
   };
@@ -112,4 +114,68 @@ test('a failed open-PR read does not close a merged-without-Closes issue (#650 c
   assert.doesNotMatch(gh, /issue close 7 /);
   assert.equal(status[7].state, 'done');
   assert.equal(status[7].detail, 'merged');
+});
+
+const closed = (number) => ({ number, title: `[T] sub ${number}`, body: '', labels: [], state: 'CLOSED', createdAt: '2026-01-01T00:00:00Z' });
+
+test('an owner comment on a done rt:hold issue does not remove the hold or re-open it (owner-hold 2c)', (t) => {
+  const { status, gh } = cycle(t, null, {
+    issues: [issue(5, ['rt:hold'])],
+    status: { 5: ['done', 'no PR needed'] },
+    comments: [OWNER_COMMENT],
+  });
+  assert.equal(status[5].state, 'done');
+  assert.doesNotMatch(gh, /issue edit 5 /);
+});
+
+test('an owner comment on a done rt:owner issue does not re-open it (owner-hold 2c)', (t) => {
+  const { status, gh } = cycle(t, null, {
+    issues: [issue(6, ['rt:owner'])],
+    status: { 6: ['done', 'no PR needed'] },
+    comments: [OWNER_COMMENT],
+  });
+  assert.equal(status[6].state, 'done');
+  assert.doesNotMatch(gh, /issue edit 6 /);
+});
+
+test('the loop-set hold of a decomposed parent is released once all children are closed (owner-hold 2a)', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sweeps-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const { status, gh } = cycle(t, home, {
+    issues: [issue(7, ['rt:hold'])],
+    allIssues: [closed(8)],
+    children: { 7: [8] },
+    status: { 7: ['held', 'decomposed into #8'] },
+  });
+  assert.equal(status[7].state, 'queued');
+  assert.match(gh, /issue edit 7 .*--remove-label rt:hold/);
+});
+
+test('an owner-re-applied hold on a decomposed parent is kept when its children are closed (owner-hold 2a)', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sweeps-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const { status, gh } = cycle(t, home, {
+    issues: [issue(9, ['rt:hold'])],
+    allIssues: [closed(10)],
+    children: { 9: [10] },
+    status: { 9: ['queued', 'resumed after owner reply'] },
+  });
+  assert.equal(status[9].state, 'queued');
+  assert.doesNotMatch(gh, /issue edit 9 /);
+  assert.equal(existsSync(join(home, 'state', 'supervisor', '9')), false);
+});
+
+test('a hold with no loop record (older state) is kept when its children are closed (owner-hold 2a)', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sweeps-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const { gh } = cycle(t, home, { issues: [issue(11, ['rt:hold'])], allIssues: [closed(12)], children: { 11: [12] } });
+  assert.doesNotMatch(gh, /issue edit 11 /);
+});
+
+test('an open rt:owner issue left in an error state is not parked with rt:blocked (owner-hold 2e)', (t) => {
+  const { gh } = cycle(t, null, {
+    issues: [issue(13, ['rt:owner'])],
+    status: { 13: ['error', 'worker exited rc=1'] },
+  });
+  assert.doesNotMatch(gh, /rt:blocked/);
 });
