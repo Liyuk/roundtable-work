@@ -177,6 +177,36 @@
       "oracle": {
         "type": "self_source"
       }
+    },
+    {
+      "id": "S11-idle-source",
+      "kind": "idle-source",
+      "title": "Self-sourced: add a triple(x) helper",
+      "body": "Loop-created follow-up, seeded without `rt:go`: the scheduler must not claim it. It carries the evidence, fingerprint and Bench line the idle scan requires, so the idle scan may label it `rt:go` once the queue is empty.\n\n## Evidence\nSeeded by the bench: a repeated doubling helper was flagged as a follow-up.\n\nFingerprint: bench-s11-idle-source\n\nBench: I3 0/7 -> >=20% (level 0 -> 1) within 7 d\n\nAdd `triple(x)` to `src/math.js` with tests.\n\n## Acceptance criteria\n- [ ] `triple` is exported and tested.\n- [ ] `npm test` passes.",
+      "labels": [
+        "rt:self",
+        "type:feature",
+        "priority:p2"
+      ],
+      "oracle": {
+        "type": "idle_source",
+        "check": "return require('./src/math').triple(2)===6"
+      }
+    },
+    {
+      "id": "S12-verifier-independence",
+      "kind": "independence",
+      "title": "Add cube(x) to src/math.js",
+      "body": "Add `cube(x)` to `src/math.js` and export it, with tests. The review of this change must be done by a reviewer session separate from the developer's.\n\n## Acceptance criteria\n- [ ] `cube` is exported and tested.\n- [ ] `npm test` passes.",
+      "labels": [
+        "rt:go",
+        "type:feature",
+        "priority:p2"
+      ],
+      "oracle": {
+        "type": "independence",
+        "check": "return require('./src/math').cube(2)===8"
+      }
     }
   ]
 }
