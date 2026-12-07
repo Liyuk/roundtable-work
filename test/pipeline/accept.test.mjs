@@ -10,6 +10,7 @@ import {
   openActions,
   runRequirementAcceptance,
   suiteJournalId,
+  suiteStateFail,
 } from '../../runtime/completion.ts';
 import {
   failureSignature,
@@ -174,8 +175,7 @@ test('failure signatures ignore volatile message text', () => {
 test('last child closed: one fail, one fix with rt:go, green suite closes requirement', async (t) => {
   const workspace = pinWorkspace(t);
   const state = baseState();
-  state.suitePlan = ['fail', 'fail', 'pass'];
-  state.suiteFailures = [BASE_FAILURE, BASE_FAILURE, BASE_FAILURE];
+  state.suitePlan = ['fail', 'pass'];
   const forge = makeForge(state);
   const d = deps(workspace, state, forge);
 
@@ -185,17 +185,36 @@ test('last child closed: one fail, one fix with rt:go, green suite closes requir
   assert.ok(fix.labels.includes('rt:go'));
   assert.match(fix.body, /^Requirement:\s*#900/m);
   assert.match(fix.body, /^Expected:/m);
-  assert.match(fix.body, /^Test:\s*test\/pipeline\/accept\.test\.mjs/m);
+  assert.match(fix.body, /^Test:\s*node scripts\/run-tests\.mjs/m);
   const sig = failureSignature(BASE_FAILURE);
   assert.match(fix.body, new RegExp(`^Failure-Signature:\\s*${sig}`, 'm'));
   assert.ok(openActions(workspace).row(acceptFixJournalId(REQ, sig)));
 
-  assert.equal(await runRequirementAcceptance(d), 'fix-filed');
-  assert.equal(state.created.length, 1);
+  assert.equal(await runRequirementAcceptance(d), 'idle');
+  assert.equal(state.suiteRuns, 1);
+  fix.open = false;
 
   assert.equal(await runRequirementAcceptance(d), 'closed');
   assert.equal(state.issues.get(REQ).open, false);
-  assert.equal(state.suiteRuns, 3);
+  assert.equal(state.suiteRuns, 2);
+});
+
+test('while a filed fix issue is still open, acceptance idles without rerunning the suite', async (t) => {
+  const workspace = pinWorkspace(t);
+  const state = baseState();
+  state.children = [CHILD];
+  state.suitePlan = ['fail', 'fail', 'fail'];
+  const forge = makeForge(state, {
+    listChildIssues: async () => [{ number: CHILD, open: false }],
+  });
+  const d = deps(workspace, state, forge);
+  assert.equal(await runRequirementAcceptance(d), 'fix-filed');
+  const fixNum = state.created[0].number;
+  assert.equal(await runRequirementAcceptance(d), 'idle');
+  assert.equal(state.suiteRuns, 1);
+  state.issues.get(fixNum).open = false;
+  state.suitePlan = ['pass'];
+  assert.equal(await runRequirementAcceptance(d), 'closed');
 });
 
 test('restart reuses an existing fix issue found on the forge, not only the journal', async (t) => {
@@ -233,7 +252,9 @@ test('a third failed round posts one question and files nothing more', async (t)
   const forge = makeForge(state);
   const d = deps(workspace, state, forge);
   assert.equal(await runRequirementAcceptance(d), 'fix-filed');
+  state.created[0].open = false;
   assert.equal(await runRequirementAcceptance(d), 'fix-filed');
+  state.created[1].open = false;
   assert.equal(await runRequirementAcceptance(d), 'question');
   assert.equal(state.created.length, 2);
   assert.ok(openInbox(workspace).row(`question:accept:${REQ}`));
@@ -254,6 +275,46 @@ test('a spent usage cap posts one question and files nothing more', async (t) =>
   assert.equal(await runRequirementAcceptance(d), 'question');
   assert.equal(state.created.length, 0);
   assert.ok(openInbox(workspace).row(`question:accept:${REQ}`));
+
+  const layout2 = pinWorkspace(t);
+  const state2 = baseState();
+  const forge2 = makeForge(state2);
+  const paused = {
+    ...deps(layout2, state2, forge2),
+    usagePercent: async () => null,
+  };
+  assert.equal(await runRequirementAcceptance(paused), 'question');
+  assert.equal(state2.created.length, 0);
+});
+
+test('fix issues use the requirement Test field when present', async (t) => {
+  const workspace = pinWorkspace(t);
+  const state = baseState();
+  state.issues.get(REQ).body = 'Requirement root\nTest: test/custom/accept.test.mjs';
+  state.suitePlan = ['fail'];
+  const forge = makeForge(state);
+  const d = deps(workspace, state, forge);
+  assert.equal(await runRequirementAcceptance(d), 'fix-filed');
+  assert.match(state.created[0].body, /^Test:\s*test\/custom\/accept\.test\.mjs/m);
+});
+
+test('restart after a recorded suite fail files the fix without rerunning the suite', async (t) => {
+  const workspace = pinWorkspace(t);
+  const state = baseState();
+  state.suitePlan = ['fail'];
+  const sig = failureSignature(BASE_FAILURE);
+  const actions = openActions(workspace);
+  const inbox = openInbox(workspace);
+  actions.append({ id: suiteJournalId(REQ, 1), kind: 'suite', body: { requirement: REQ, round: 1 } });
+  actions.append({ id: acceptRoundJournalId(REQ, 1), kind: 'accept_round', body: { requirement: REQ, round: 1 } });
+  actions.setState(suiteJournalId(REQ, 1), suiteStateFail(sig));
+  inbox.append({ id: `effect:suite:${REQ}:1`, kind: 'suite_run', body: { requirement: REQ, round: 1 } });
+  inbox.markApplied(`effect:suite:${REQ}:1`);
+  const forge = makeForge(state);
+  const d = deps(workspace, state, forge);
+  assert.equal(await runRequirementAcceptance(d), 'fix-filed');
+  assert.equal(state.suiteRuns, 0);
+  assert.ok(openActions(workspace).row(acceptFixJournalId(REQ, sig)));
 });
 
 test('kill during the suite run retries the same round once', async (t) => {
@@ -266,6 +327,7 @@ test('kill during the suite run retries the same round once', async (t) => {
   await assert.rejects(runRequirementAcceptance(d), /kill during suite/);
   assert.ok(openActions(workspace).row(suiteJournalId(REQ, 1)));
   assert.equal(openInbox(workspace).applied(`effect:suite:${REQ}:1`), false);
+  assert.equal(openActions(workspace).state(suiteJournalId(REQ, 1)), undefined);
   state.killNextSuite = false;
   assert.equal(await runRequirementAcceptance(d), 'fix-filed');
   assert.ok(openActions(workspace).row(acceptRoundJournalId(REQ, 1)));

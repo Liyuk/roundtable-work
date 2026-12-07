@@ -108,6 +108,12 @@ export function parseRequirementNumber(body: string): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
+export function parseTestField(body: string): string | null {
+  const match = stripHtmlComments(body).match(/^Test:\s*(.+)$/im);
+  const value = match?.[1]?.trim();
+  return value || null;
+}
+
 export function isAdmittedChild(issue: ForgeIssue, parent: ForgeIssue | null): boolean {
   const body = stripHtmlComments(issue.body);
   if (!issueHasLabel(issue, 'rt:go')) return false;

@@ -21,13 +21,14 @@ import {
   issueHasLabel,
   mergeTier,
   parseRequirementNumber,
+  parseTestField,
   stripHtmlComments,
   usageCapSpent,
   type ForgeClient,
   type SuiteFailure,
 } from './intake.ts';
 import { openInbox, readJsonlJournal, type InboxRow } from './inbox.ts';
-import { runJournalStep } from './pipeline.ts';
+import { runJournalStep, usageShouldPause } from './pipeline.ts';
 
 export const ACTIONS_FILE = 'actions.jsonl';
 
@@ -98,6 +99,7 @@ export interface SuiteRunner {
 export interface AcceptanceDeps extends CompletionDeps {
   suiteRunner: SuiteRunner;
   usageSpent?: () => number;
+  usagePercent?: () => Promise<number | null>;
 }
 
 export type AcceptanceOutcome = 'idle' | 'pending' | 'closed' | 'fix-filed' | 'question';
@@ -696,33 +698,68 @@ function closeRequirementEffectId(requirement: number): string {
   return `close:requirement:${requirement}`;
 }
 
-function pendingAcceptRound(
-  actions: ReturnType<typeof openActions>,
-  inbox: ReturnType<typeof openInbox>,
-  requirement: number,
-): number | null {
-  for (const row of actions.rows()) {
-    if (row.kind !== 'suite' || row.body.requirement !== requirement) continue;
-    const round = row.body.round;
-    if (typeof round !== 'number') continue;
-    if (!inbox.applied(acceptEffectId(requirement, round))) return round;
-  }
+export function suiteStatePass(): string {
+  return 'pass';
+}
+
+export function suiteStateFail(signature: string): string {
+  return `fail:${signature}`;
+}
+
+export function parseSuiteState(state: string | undefined): { exitCode: number; signature: string | null } | null {
+  if (!state) return null;
+  if (state === 'pass') return { exitCode: 0, signature: null };
+  if (state.startsWith('fail:')) return { exitCode: 1, signature: state.slice(5) };
   return null;
 }
 
-function completedAcceptRounds(
+function suiteRowsForRequirement(
+  actions: ReturnType<typeof openActions>,
+  requirement: number,
+): { round: number; suiteId: string }[] {
+  return actions
+    .rows()
+    .filter((row) => row.kind === 'suite' && row.body.requirement === requirement)
+    .map((row) => ({ round: row.body.round as number, suiteId: row.id }))
+    .filter((row) => typeof row.round === 'number' && !Number.isNaN(row.round))
+    .sort((a, b) => a.round - b.round);
+}
+
+type AcceptRoundPlan =
+  | { mode: 'run'; round: number }
+  | { mode: 'resume'; round: number; result: SuiteRunResult; signature: string | null };
+
+function planAcceptRound(
   actions: ReturnType<typeof openActions>,
   inbox: ReturnType<typeof openInbox>,
   requirement: number,
-): number {
-  let count = 0;
-  for (const row of actions.rows()) {
-    if (row.kind !== 'suite' || row.body.requirement !== requirement) continue;
-    const round = row.body.round;
-    if (typeof round !== 'number') continue;
-    if (inbox.applied(acceptEffectId(requirement, round))) count += 1;
+): AcceptRoundPlan {
+  const suites = suiteRowsForRequirement(actions, requirement);
+  for (const { round, suiteId } of suites) {
+    const effectId = acceptEffectId(requirement, round);
+    const parsed = parseSuiteState(actions.state(suiteId));
+    if (!inbox.applied(effectId)) {
+      if (parsed) {
+        return {
+          mode: 'resume',
+          round,
+          result: parsed.exitCode === 0
+            ? { exitCode: 0, failures: [] }
+            : { exitCode: 1, failures: [] },
+          signature: parsed.signature,
+        };
+      }
+      return { mode: 'run', round };
+    }
+    if (parsed?.exitCode !== 0 && parsed.signature) {
+      const fixId = acceptFixJournalId(requirement, parsed.signature);
+      if (!inbox.applied(`effect:${fixId}`)) {
+        return { mode: 'resume', round, result: { exitCode: 1, failures: [] }, signature: parsed.signature };
+      }
+    }
   }
-  return count;
+  const last = suites[suites.length - 1]?.round ?? 0;
+  return { mode: 'run', round: last + 1 };
 }
 
 async function childrenFullyClosed(forge: CompletionForge, requirement: number): Promise<boolean> {
@@ -753,17 +790,40 @@ async function findFixIssueNumber(
   return null;
 }
 
-function buildFixIssueBody(requirement: number, signature: string, failures: SuiteFailure[]): string {
+export function acceptanceTestLine(requirementBody: string, settings: Settings): string {
+  return parseTestField(requirementBody) ?? settings.e2e.command;
+}
+
+function buildFixIssueBody(
+  requirement: number,
+  testLine: string,
+  signature: string,
+  failures: SuiteFailure[],
+): string {
   const head = failures[0];
-  const detail = head ? `${head.name}: ${head.message.split('\n')[0]}` : 'suite failed';
+  const detail = head?.message ? `${head.name}: ${head.message.split('\n')[0]}` : 'suite failed';
   return [
     `Requirement: #${requirement}`,
     'Expected: requirement suite passes on the default branch',
-    'Test: test/pipeline/accept.test.mjs',
+    `Test: ${testLine}`,
     `Failure-Signature: ${signature}`,
     '',
     `Suite failure: ${detail}`,
   ].join('\n');
+}
+
+async function openAcceptFixBlocks(
+  forge: CompletionForge,
+  actions: ReturnType<typeof openActions>,
+  requirement: number,
+): Promise<boolean> {
+  const open = new Set((await forge.listOpenIssues()).map((issue) => issue.number));
+  for (const row of actions.rows()) {
+    if (row.kind !== 'accept_fix' || row.body.requirement !== requirement) continue;
+    const issueNum = row.body.issue;
+    if (typeof issueNum === 'number' && open.has(issueNum)) return true;
+  }
+  return false;
 }
 
 async function postAcceptQuestion(deps: AcceptanceDeps, requirement: number): Promise<void> {
@@ -772,9 +832,14 @@ async function postAcceptQuestion(deps: AcceptanceDeps, requirement: number): Pr
   await deps.forge.addLabels(requirement, ['rt:ask']);
 }
 
-function usageBudgetSpent(deps: AcceptanceDeps): boolean {
-  if (deps.usageSpent) return deps.usageSpent() >= deps.settings.limits.usageCap;
-  return usageCapSpent(openInbox(deps.workspace), deps.settings.limits.usageCap);
+async function usageBudgetSpent(deps: AcceptanceDeps): Promise<boolean> {
+  const cap = deps.settings.limits.usageCap;
+  if (deps.usageSpent && deps.usageSpent() >= cap) return true;
+  if (usageCapSpent(openInbox(deps.workspace), cap)) return true;
+  if (deps.usagePercent) {
+    return usageShouldPause(await deps.usagePercent(), deps.settings.limits.usagePausePercent);
+  }
+  return false;
 }
 
 export async function runRequirementAcceptance(deps: AcceptanceDeps): Promise<AcceptanceOutcome> {
@@ -793,10 +858,10 @@ export async function runRequirementAcceptance(deps: AcceptanceDeps): Promise<Ac
 
   const actions = openActions(deps.workspace);
   const inbox = openInbox(deps.workspace);
+  if (await openAcceptFixBlocks(deps.forge, actions, requirement)) return 'idle';
 
-  let round = pendingAcceptRound(actions, inbox, requirement);
-  if (round == null) round = completedAcceptRounds(actions, inbox, requirement) + 1;
-
+  const plan = planAcceptRound(actions, inbox, requirement);
+  const round = plan.round;
   const suiteId = suiteJournalId(requirement, round);
   const roundId = acceptRoundJournalId(requirement, round);
   if (!actions.row(suiteId)) {
@@ -807,16 +872,24 @@ export async function runRequirementAcceptance(deps: AcceptanceDeps): Promise<Ac
   }
 
   let runResult: SuiteRunResult = { exitCode: 0, failures: [] };
-  await runJournalStep(
-    inbox,
-    { id: acceptEffectId(requirement, round), kind: 'suite_run', body: { requirement, round } },
-    async () => {
-      runResult = await deps.suiteRunner.run(
-        deps.settings.e2e.command,
-        deps.settings.e2e.timeoutMs,
-      );
-    },
-  );
+  let recordedSignature: string | null = plan.mode === 'resume' ? plan.signature : null;
+
+  if (plan.mode === 'resume') {
+    runResult = plan.result;
+  } else {
+    await runJournalStep(
+      inbox,
+      { id: acceptEffectId(requirement, round), kind: 'suite_run', body: { requirement, round } },
+      async () => {
+        runResult = await deps.suiteRunner.run(
+          deps.settings.e2e.command,
+          deps.settings.e2e.timeoutMs,
+        );
+        if (runResult.exitCode === 0) actions.setState(suiteId, suiteStatePass());
+        else actions.setState(suiteId, suiteStateFail(failureSignature(runResult.failures)));
+      },
+    );
+  }
 
   if (runResult.exitCode === 0) {
     await runJournalStep(
@@ -830,19 +903,20 @@ export async function runRequirementAcceptance(deps: AcceptanceDeps): Promise<Ac
   }
 
   const cap = deps.settings.limits.acceptanceRounds;
-  if (round >= cap || usageBudgetSpent(deps)) {
+  if (round >= cap || await usageBudgetSpent(deps)) {
     await postAcceptQuestion(deps, requirement);
     return 'question';
   }
 
-  const signature = failureSignature(runResult.failures);
+  const signature = recordedSignature ?? failureSignature(runResult.failures);
+  const testLine = acceptanceTestLine(issue.body, deps.settings);
   const fixId = acceptFixJournalId(requirement, signature);
   await runJournalStep(inbox, { id: `effect:${fixId}`, kind: 'file_fix', body: { requirement, signature } }, async () => {
     let fixIssue = await findFixIssueNumber(deps, requirement, signature);
     if (fixIssue == null) {
       const created = await deps.forge.createIssue({
         title: `Fix requirement #${requirement} suite (${signature.slice(0, 8)})`,
-        body: buildFixIssueBody(requirement, signature, runResult.failures),
+        body: buildFixIssueBody(requirement, testLine, signature, runResult.failures),
         labels: ['rt:go'],
       });
       fixIssue = created.number;
