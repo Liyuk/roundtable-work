@@ -560,33 +560,6 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     },
     async run() {
       const workspace = await resolveWorkspace(cwd, workspaceFlag);
-      let ctx: RunContext;
-      try {
-        ctx = await buildProductionRunContext(workspace, entryPath, { ...deps, spawnFn });
-      } catch (err) {
-        if (err instanceof ConfigRefusal) {
-          stderr.write(`roundtable run: ${err.message}\n`);
-          return await finishConfigRefusal(workspace, env, err.message);
-        }
-        throw err;
-      }
-      try {
-        const pathEntries = (env.PATH ?? '').split(delimiter).filter(Boolean);
-        const native: NativeRunner = deps.native ?? { run: async () => { throw new ConfigRefusal('missing native runner'); } };
-        await pipelineDoctor({
-          workspace,
-          entryPath,
-          settings: ctx.settings,
-          pathEntries,
-          native,
-        });
-      } catch (err) {
-        if (err instanceof ConfigRefusal) {
-          stderr.write(`roundtable run: ${err.message}\n`);
-          return await finishConfigRefusal(workspace, env, err.message);
-        }
-        throw err;
-      }
       if (env.ROUNDTABLE_SUPERVISOR === LAUNCHD_SUPERVISOR) {
         const starts = await recordSupervisedStart(workspace);
         if (supervisedStartLimitExceeded(starts)) {
@@ -613,6 +586,35 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           }
           return UPGRADE_RESTART_EXIT;
         }
+      }
+      let ctx: RunContext;
+      try {
+        ctx = await buildProductionRunContext(workspace, entryPath, { ...deps, spawnFn });
+      } catch (err) {
+        if (err instanceof ConfigRefusal) {
+          stderr.write(`roundtable run: ${err.message}\n`);
+          return await finishConfigRefusal(workspace, env, err.message);
+        }
+        throw err;
+      }
+      // Config refusal exits 78; launchd restarts after ThrottleInterval (720s), so at most
+      // five starts per hour — below the sixth-start rollback threshold.
+      try {
+        const pathEntries = (env.PATH ?? '').split(delimiter).filter(Boolean);
+        const native: NativeRunner = deps.native ?? { run: async () => { throw new ConfigRefusal('missing native runner'); } };
+        await pipelineDoctor({
+          workspace,
+          entryPath,
+          settings: ctx.settings,
+          pathEntries,
+          native,
+        });
+      } catch (err) {
+        if (err instanceof ConfigRefusal) {
+          stderr.write(`roundtable run: ${err.message}\n`);
+          return await finishConfigRefusal(workspace, env, err.message);
+        }
+        throw err;
       }
       const blocked = ['rt-sched.py', 'rt-work.sh', 'runtime/rtd.mjs', 'runtime/lib/cli.mjs'];
       const guardSpawn: ProcessSpawn = (command, args, options) => {

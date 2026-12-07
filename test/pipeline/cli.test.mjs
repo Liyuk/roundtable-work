@@ -163,7 +163,28 @@ test('init flags seed e2e command and required checks', async (t) => {
   assert.deepEqual(settings.merge.requiredChecks, ['ci', 'e2e']);
 });
 
-test('launchd run refusal exits non-zero and does not count toward start budget', async (t) => {
+test('launchd run records a start even when context build throws', async (t) => {
+  const layout = pinLayout(t);
+  const code = await main(['run', '--workspace', layout.workspace], {
+    entryPath: layout.entryPath,
+    env: {
+      ...process.env,
+      ROUNDTABLE_SUPERVISOR: 'launchd',
+      PATH: `${layout.pathEntries.join(':')}:${process.env.PATH}`,
+    },
+    resolveProductionClients: async () => {
+      throw new Error('context build failed');
+    },
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, 1);
+  const starts = readFileSync(join(layout.workspace, '.roundtable', 'state', 'starts.jsonl'), 'utf8')
+    .trim()
+    .split('\n');
+  assert.equal(starts.length, 1);
+});
+
+test('launchd run refusal exits non-zero and still records a supervised start', async (t) => {
   const layout = pinLayout(t);
   writeFileSync(
     join(layout.workspace, '.roundtable', 'settings.json'),
@@ -179,7 +200,7 @@ test('launchd run refusal exits non-zero and does not count toward start budget'
     stderr: { write: () => {} },
   });
   assert.equal(code, CONFIG_REFUSAL);
-  assert.equal(existsSync(join(layout.workspace, '.roundtable', 'state', 'starts.jsonl')), false);
+  assert.ok(existsSync(join(layout.workspace, '.roundtable', 'state', 'starts.jsonl')));
 });
 
 test('doctor success removes a prior launchd refused marker', async (t) => {
