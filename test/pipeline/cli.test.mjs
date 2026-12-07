@@ -215,7 +215,8 @@ test('status prints version, last journal record, and counters without spawning 
   const out = lines.join('');
   assert.match(out, /^version: /m);
   assert.match(out, /^lastJournal: poll poll:1/m);
-  assert.match(out, /^counters: /m);
+  assert.match(out, /merges per day:/);
+  assert.match(out, /first-pass rate:/);
 });
 
 test('node runs the package bin and prints v2 usage', () => {

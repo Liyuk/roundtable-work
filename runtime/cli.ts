@@ -1,7 +1,7 @@
 /** v2 CLI: init, doctor, run, and status. */
 import { spawn } from 'node:child_process';
 import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { accessSync, constants } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -86,6 +86,8 @@ export type CliDeps = {
   stderr?: NodeJS.WriteStream;
   entryPath?: string;
   spawnFn?: ProcessSpawn;
+  /** Test hook: override exam scorer output instead of spawning scripts/v2-exam-scorer.mjs. */
+  examScorerOutput?: (workspace: string, packageRoot: string) => Promise<string>;
   runLoop?: typeof runLoop;
   /** Test hook: skip a second daemon cycle. */
   runOnce?: boolean;
@@ -309,20 +311,62 @@ export async function buildProductionRunContext(
   };
 }
 
-async function printStatus(workspace: string, entryPath: string, stdout: NodeJS.WriteStream): Promise<number> {
+export function examScorerScriptPath(packageRoot: string): string {
+  return join(packageRoot, 'scripts/v2-exam-scorer.mjs');
+}
+
+export function resolvePackageRoot(entryPath: string): string {
+  const installRoot = dirname(dirname(entryPath));
+  try {
+    accessSync(examScorerScriptPath(installRoot), constants.F_OK);
+    return installRoot;
+  } catch {
+    return fileURLToPath(new URL('..', import.meta.url));
+  }
+}
+
+function runExamScorerViaSpawn(
+  workspace: string,
+  packageRoot: string,
+  spawnFn: ProcessSpawn,
+): Promise<string> {
+  const script = examScorerScriptPath(packageRoot);
+  return new Promise((resolve, reject) => {
+    const child = spawnFn(process.execPath, [script, '--workspace', workspace], { cwd: packageRoot });
+    let out = '';
+    let err = '';
+    child.stdout?.on('data', (chunk) => { out += String(chunk); });
+    child.stderr?.on('data', (chunk) => { err += String(chunk); });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) reject(new Error(err.trim() || `exam scorer exited ${code}`));
+      else resolve(out);
+    });
+  });
+}
+
+async function printStatus(
+  workspace: string,
+  entryPath: string,
+  stdout: NodeJS.WriteStream,
+  deps: Pick<CliDeps, 'spawnFn' | 'examScorerOutput' | 'env'>,
+): Promise<number> {
   const inbox = openInbox(workspace);
   const rows = inbox.rows();
   const last = rows.length ? rows[rows.length - 1] : null;
+  const packageRoot = resolvePackageRoot(entryPath);
   let version = 'unknown';
   try {
-    const pkg = JSON.parse(await readFile(join(dirname(dirname(entryPath)), 'package.json'), 'utf8'));
+    const pkg = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'));
     if (typeof pkg?.version === 'string') version = pkg.version;
   } catch { /* unknown pin label */ }
-  const pollCount = rows.filter((r) => r.kind === 'poll').length;
-  const claimCount = rows.filter((r) => r.kind === 'claim').length;
+  const spawnFn = childSpawn(deps.spawnFn, deps.env ?? process.env);
+  const examText = deps.examScorerOutput
+    ? await deps.examScorerOutput(workspace, packageRoot)
+    : await runExamScorerViaSpawn(workspace, packageRoot, spawnFn);
   stdout.write(`version: ${version}\n`);
   stdout.write(`lastJournal: ${last ? `${last.kind} ${last.id}` : 'none'}\n`);
-  stdout.write(`counters: polls=${pollCount} claims=${claimCount} rows=${rows.length}\n`);
+  stdout.write(examText.endsWith('\n') ? examText : `${examText}\n`);
   return 0;
 }
 
@@ -497,7 +541,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     },
     async status() {
       const workspace = await resolveWorkspace(cwd, workspaceFlag);
-      return printStatus(workspace, entryPath, stdout);
+      return printStatus(workspace, entryPath, stdout, deps);
     },
   };
 
