@@ -31,6 +31,10 @@ export function defaultStateDir(root: string): string {
   return join(root, STATE_DIR);
 }
 
+export function hasActiveClaim(inbox: Pick<ReturnType<typeof openInbox>, 'rows'>): boolean {
+  return inbox.rows().some((row) => row.kind === 'claim');
+}
+
 type Line =
   | { type: 'row'; id: string; kind: string; body: Record<string, unknown>; at: number }
   | { type: 'applied'; id: string; at: number };

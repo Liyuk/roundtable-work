@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { openInbox } from '../../runtime/inbox.ts';
+import { parseWeeklyUsagePercent, runLoop } from '../../runtime/pipeline.ts';
+
+const SETTINGS = {
+  version: 1,
+  e2e: { command: 'node scripts/run-tests.mjs', timeoutMs: 600000, checkName: 'e2e' },
+  roles: {
+    implementer: { mode: 'dispatch', harness: 'grok', model: 'composer-2.5' },
+    reviewer: { mode: 'dispatch', harness: 'grok', model: 'composer-2.5' },
+    fixer: { mode: 'dispatch', harness: 'grok', model: 'composer-2.5' },
+  },
+  limits: {
+    usageCap: 100000,
+    acceptanceRounds: 3,
+    reviewTimeoutMs: 600000,
+    localCheckMs: 600000,
+    pollMs: 300000,
+    cycleDeadlineMs: 3600000,
+    maxTurns: 8,
+    usagePausePercent: 90,
+  },
+  merge: { autoPaths: [], testGlobs: ['test/**'], safetyPaths: [] },
+  upgrade: { follow: false },
+};
+
+function admittedBody(issueNumber, parentNumber) {
+  return `Requirement: #${parentNumber}\nExpected: exit 0\nTest: test/pipeline/claim.test.mjs\n\nChild ${issueNumber}`;
+}
+
+function makeForge(initial) {
+  const state = { issues: new Map(initial.map((i) => [i.number, { ...i, labels: [...i.labels] }])), comments: [], roleRuns: 0 };
+  return {
+    state,
+    client: {
+      listOpenIssues: async () => [...state.issues.values()],
+      getIssue: async (n) => state.issues.get(n) ?? null,
+      addComment: async (n, body) => { state.comments.push({ number: n, body }); },
+    },
+    native: { run: async () => { state.roleRuns += 1; throw new Error('D6 must not start a role'); } },
+  };
+}
+
+function pinLayout(t) {
+  const workspace = mkdtempSync(join(tmpdir(), 'rt-claim-ws-'));
+  const install = mkdtempSync(join(tmpdir(), 'rt-claim-pin-'));
+  mkdirSync(join(install, 'bin'), { recursive: true });
+  const entryPath = join(install, 'bin', 'roundtable');
+  writeFileSync(entryPath, '#!/usr/bin/env node\n');
+  const grokBin = mkdtempSync(join(tmpdir(), 'rt-grok-'));
+  const grok = join(grokBin, 'grok');
+  writeFileSync(grok, '#!/bin/sh\nexit 0\n');
+  chmodSync(grok, 0o755);
+  mkdirSync(join(workspace, '.roundtable'), { recursive: true });
+  writeFileSync(join(workspace, '.roundtable', 'settings.json'), JSON.stringify(SETTINGS));
+  t.after(() => {
+    rmSync(workspace, { recursive: true, force: true });
+    rmSync(install, { recursive: true, force: true });
+    rmSync(grokBin, { recursive: true, force: true });
+  });
+  return { workspace, entryPath, pathEntries: [grokBin] };
+}
+
+async function cycle(layout, forge, { usagePercent = 10, polled, claimIssue } = {}) {
+  const polledHook = polled ?? { value: false };
+  await runLoop({
+    ...layout,
+    settings: SETTINGS,
+    forge: forge.client,
+    polled: polledHook,
+    claimIssue,
+    usagePercent: async () => usagePercent,
+    native: forge.native,
+  });
+  return polledHook;
+}
+
+test('a body missing Test: is refused with one comment', async (t) => {
+  const layout = pinLayout(t);
+  const forge = makeForge([
+    { number: 10, body: 'Requirement: #9\nExpected: ok\nNo test path here', labels: ['rt:go'] },
+    { number: 9, body: 'Requirement root', labels: ['rt:requirement'] },
+  ]);
+  const polled = await cycle(layout, forge, { usagePercent: 0 });
+  assert.equal(polled.value, true);
+  assert.equal(forge.state.comments.length, 1);
+  assert.match(forge.state.comments[0].body, /Test:/);
+  assert.equal(forge.state.roleRuns, 0);
+  assert.ok(openInbox(layout.workspace).row('refuse:issue:10:missing-test'));
+  await cycle(layout, forge, { usagePercent: 0 });
+  assert.equal(forge.state.comments.length, 1);
+});
+
+test('an empty queue polls once and starts no role', async (t) => {
+  const layout = pinLayout(t);
+  const forge = makeForge([]);
+  const claimIssue = { value: null };
+  const polled = await cycle(layout, forge, { claimIssue });
+  assert.equal(polled.value, true);
+  assert.equal(forge.state.roleRuns, 0);
+  assert.equal(claimIssue.value, null);
+});
+
+test('usage at/above the pause point or missing claims nothing and starts no role', async (t) => {
+  assert.equal(parseWeeklyUsagePercent({ plan: { weeklyLimit: { percent: 42 } } }), 42);
+  assert.equal(parseWeeklyUsagePercent({}), null);
+  for (const usagePercent of [90, null]) {
+    const layout = pinLayout(t);
+    const forge = makeForge([
+      { number: 12, body: admittedBody(12, 11), labels: ['rt:go'] },
+      { number: 11, body: 'Requirement root', labels: ['rt:requirement'] },
+    ]);
+    await cycle(layout, forge, { usagePercent });
+    assert.equal(forge.state.roleRuns, 0);
+    assert.equal(openInbox(layout.workspace).rows().some((row) => row.kind === 'claim'), false);
+  }
+});
+
+test('an admitted issue is claimed when usage is under the pause threshold', async (t) => {
+  const layout = pinLayout(t);
+  const forge = makeForge([
+    { number: 16, body: admittedBody(16, 15), labels: ['rt:go'] },
+    { number: 15, body: 'Requirement root', labels: ['rt:requirement'] },
+  ]);
+  const claimIssue = { value: null };
+  await cycle(layout, forge, { usagePercent: 12, claimIssue });
+  assert.equal(claimIssue.value, 16);
+  assert.equal(forge.state.roleRuns, 0);
+  assert.ok(openInbox(layout.workspace).row('claim:issue:16'));
+});
