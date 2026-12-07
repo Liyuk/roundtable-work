@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { INBOX_FILE, STATE_DIR, defaultStateDir, inboxPath, openInbox } from '../../runtime/inbox.ts';
+import {
+  INBOX_FILE,
+  INBOX_MODULE,
+  STATE_DIR,
+  defaultStateDir,
+  inboxPath,
+  openInbox,
+} from '../../runtime/inbox.ts';
+
+test('exports the D1 module marker', () => {
+  assert.equal(INBOX_MODULE, 'inbox');
+});
 
 test('journal state is under .roundtable/state/', () => {
   const root = mkdtempSync(join(tmpdir(), 'rt-v2-journal-'));
@@ -54,4 +65,36 @@ test('a kill between append and effect applies the effect once on replay', async
     assert.equal(lines.length, 2);
     assert.equal(JSON.parse(lines[1]).type, 'applied');
   }
+});
+
+test('a torn final line from a crash mid-write is ignored on restart', () => {
+  const root = mkdtempSync(join(tmpdir(), 'rt-v2-journal-'));
+  const row = { id: 'pr:feature-branch', kind: 'pr', body: { branch: 'feature-branch' } };
+  const inbox = openInbox(root);
+  assert.equal(inbox.append(row), true);
+  appendFileSync(inbox.path, '{"type":"row","id":"timer:due:2","kind":"timer","body":{},');
+  const reopened = openInbox(root);
+  assert.deepEqual(reopened.rows(), [row]);
+  assert.equal(reopened.append({ id: 'timer:due:2', kind: 'timer', body: {} }), true);
+});
+
+test('a corrupt line in the middle of the journal still fails closed', () => {
+  const root = mkdtempSync(join(tmpdir(), 'rt-v2-journal-'));
+  const good = JSON.stringify({
+    type: 'row',
+    id: 'review:head1',
+    kind: 'review',
+    body: {},
+    at: 1,
+  });
+  const tail = JSON.stringify({
+    type: 'row',
+    id: 'review:head2',
+    kind: 'review',
+    body: {},
+    at: 2,
+  });
+  mkdirSync(defaultStateDir(root), { recursive: true });
+  writeFileSync(inboxPath(root), `${good}\n{not-json}\n${tail}\n`);
+  assert.throws(() => openInbox(root), SyntaxError);
 });
