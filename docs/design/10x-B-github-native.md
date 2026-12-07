@@ -56,7 +56,7 @@ Occupancy is why merges per hour move by about 4.5× and not by 10×. One round 
 | Reviewer times out at 25 minutes and the worker is stuck inside that wait. | `RT_DELEGATE_TIMEOUT` default 1500 seconds. | The review is an Actions job with its own 8 minute cap. The coding worker has already exited. |
 | Deleted loop home, scheduler erroring for about 43 h, pid still "healthy" (#687). The brief's "2 days" is this incident. | `home_gone` in `host/rt-sched.py` exits only if that code is the code that is running. Logs lived inside the deleted directory. | Nothing durable is in a local directory. Stall detection is an Actions job. A missing directory has no input to it. |
 | Scheduler starts only from tmux. | `host/start-box.sh` (11 lines) starts `host/rt-sched.py` in a detached tmux session and does not install a service. `docs/deploy.md` states that a multiplexer does not restart a process after a crash, a reboot, or a logout. U3 is 21 because every start is manual. | Actions `schedule` plus issue and pull-request events are the scheduler. U3's source, a live process start, no longer exists. |
-| Serial merge checks, about 105 minutes of worker hold per round. | The chain in the efficiency section. | The three required checks run together. Wall clock is the slowest check, not the sum. |
+| Serial merge checks, about 105 minutes of worker hold per round. | The chain in the efficiency section. | The required checks run together. Wall clock is the slowest check, not the sum. |
 | Legacy non-English verdict line still accepted. | `docs/project-contracts.md`, Identity keys. `host/bin/rt-delegate` maps it. New output is already required to be `Verdict: pass`, `Verdict: reject`, or `Verdict: block`. | The Actions review check accepts only that English first line. Any other first line, including the legacy alias, is a failed check. |
 
 ## Target architecture
@@ -267,7 +267,7 @@ These are pure or already tested. The worker and the workflow scripts import the
 | `runtime/lib/budget.mjs` | 72 | Budget arithmetic, fed from the ref rather than a local file. |
 | `runtime/lib/usage-ledger.mjs` | 76 | Row shape for C1–C3. The store is the state ref, not a local jsonl file. |
 | `runtime/lib/stall.mjs` | 99 | Stall classification, fed queue snapshots built from refs. |
-| `runtime/lib/autonomy.mjs` | 81 | Tier function. Safety files and high risk stay approve-first. |
+| `runtime/lib/autonomy.mjs` | 81 | Tier function. Safety files stay approve-first. A green `review-high-risk` check is the approval for `risk:high`, the one tier change described in the merge section. |
 | `runtime/lib/routing.mjs` | 158 | Window table for the worker. See the routing section for the Haiku guard. |
 | `runtime/lib/harness.mjs` | 254 | Dispatch mode and the family allow-list. |
 | `scripts/rt-bench.mjs` and `scripts/rt-bench/` | 180 + 704 | The scorer. Inputs become GitHub objects with the same shapes the tests already feed. |
