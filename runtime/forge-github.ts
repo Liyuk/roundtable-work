@@ -263,6 +263,10 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
       return dedupeCheckRuns(await fetchAllCheckRuns(headSha));
     },
 
+    async defaultBranchHead() {
+      return defaultOid();
+    },
+
     async listDefaultBranchCheckRuns() {
       return this.listCheckRuns(await defaultOid());
     },

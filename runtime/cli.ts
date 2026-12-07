@@ -20,6 +20,14 @@ import {
   type Settings,
 } from './pipeline.ts';
 import type { ProcessSpawn } from './types.ts';
+import {
+  releasesRootForEntry,
+  resolvePinnedSha,
+  runStartLimitRollback,
+  START_LIMIT_ROLLBACK_ENV,
+  type UpgradeForge,
+  type UpgradeHooks,
+} from './upgrade.ts';
 
 const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status']);
 
@@ -170,6 +178,55 @@ export function productionUsageSpawn(workspace: string, spawnFn: ProcessSpawn): 
   return (command, args, options = {}) => spawnFn(command, args, { ...options, cwd: workspace });
 }
 
+const SMOKE_TEST = 'test/pipeline/prove.test.mjs';
+
+export function buildUpgradeHooks(workspace: string, spawnFn: ProcessSpawn): UpgradeHooks {
+  return {
+    async installCandidate(_sha, destDir) {
+      let created = false;
+      try {
+        await access(destDir, constants.F_OK);
+      } catch {
+        created = true;
+        await mkdir(destDir, { recursive: true });
+      }
+      return { created };
+    },
+    async runDoctor(entryPath, ws) {
+      const code = await new Promise<number>((resolveCode) => {
+        spawn(process.execPath, [entryPath, 'doctor', '--workspace', ws], { stdio: 'inherit' })
+          .on('exit', (c) => resolveCode(c ?? 1));
+      });
+      if (code === CONFIG_REFUSAL || code !== 0) {
+        throw new Error(`doctor: exit ${code}`);
+      }
+    },
+    async runSmoke(entryPath) {
+      const installRoot = dirname(dirname(entryPath));
+      const code = await new Promise<number>((resolveCode) => {
+        spawn(process.execPath, ['--test', SMOKE_TEST], { cwd: installRoot, stdio: 'inherit' })
+          .on('exit', (c) => resolveCode(c ?? 1));
+      });
+      if (code !== 0) throw new Error(`smoke: exit ${code}`);
+    },
+    async removeCandidate(destDir) {
+      await rm(destDir, { recursive: true, force: true });
+    },
+  };
+}
+
+function upgradeForgeFromClients(
+  forge: NonNullable<RunContext['forge']>,
+): UpgradeForge | null {
+  const headFn = (forge as UpgradeForge).defaultBranchHead;
+  const createIssue = (forge as { createIssue?: UpgradeForge['createIssue'] }).createIssue;
+  if (typeof headFn !== 'function' || typeof createIssue !== 'function') return null;
+  return {
+    defaultBranchHead: () => headFn.call(forge),
+    createIssue: (input) => createIssue.call(forge, input),
+  };
+}
+
 async function resolveWorkspace(cwd: string, flag: string | undefined): Promise<string> {
   const workspace = resolve(cwd, flag ?? '.');
   try {
@@ -198,6 +255,9 @@ export async function buildProductionRunContext(
 
   const adapterSpawn = productionUsageSpawn(workspace, spawnFn);
 
+  const upgradeHooks = buildUpgradeHooks(workspace, spawnFn);
+  const upgradeForge = upgradeForgeFromClients(clients.forge);
+
   return {
     workspace,
     entryPath,
@@ -209,6 +269,8 @@ export async function buildProductionRunContext(
     spawn: adapterSpawn,
     usageSpawn: productionUsageSpawn(workspace, spawnFn),
     parentEnv: env,
+    upgradeHooks,
+    upgradeForge: upgradeForge ?? undefined,
   };
 }
 
@@ -233,6 +295,42 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
   const env = deps.env ?? process.env;
   const cwd = deps.cwd ?? process.cwd();
   const home = deps.home ?? homedir();
+
+  if (env[START_LIMIT_ROLLBACK_ENV] === '1' && argv[0] === 'run') {
+    const workspaceFlag = (() => {
+      try {
+        const parsed = parseArgs({
+          args: argv,
+          options: { workspace: { type: 'string' }, repo: { type: 'string' } },
+          allowPositionals: true,
+          strict: true,
+        });
+        return parsed.values.workspace ?? parsed.values.repo;
+      } catch {
+        return undefined;
+      }
+    })();
+    try {
+      const workspace = await resolveWorkspace(cwd, workspaceFlag);
+      const entryPath = deps.entryPath ?? fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
+      const releasesRoot = releasesRootForEntry(entryPath);
+      const failedSha = await resolvePinnedSha(entryPath, releasesRoot);
+      const clients = deps.forge && deps.git
+        ? { forge: deps.forge }
+        : await (deps.resolveProductionClients ?? resolveProductionClients)(workspace);
+      const upgradeForge = upgradeForgeFromClients(clients.forge);
+      if (upgradeForge) {
+        await runStartLimitRollback({
+          workspace,
+          releasesRoot,
+          failedSha,
+          forge: upgradeForge,
+        });
+      }
+    } catch {
+      /* rollback is best-effort before the supervised run */
+    }
+  }
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
   const entryPath = deps.entryPath ?? fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
