@@ -7,6 +7,7 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { INBOX_KIND } from './intake.ts';
 import { openInbox } from './inbox.ts';
 import type { GitClient } from './intake.ts';
 import {
@@ -498,7 +499,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
             const inbox = openInbox(workspace);
             inbox.append({
               id: `restart_budget:${failedSha}`,
-              kind: 'restart_budget_exhaustion',
+              kind: INBOX_KIND.restartBudgetExhaustion,
               body: { failedSha },
             });
             await runPinRollback({

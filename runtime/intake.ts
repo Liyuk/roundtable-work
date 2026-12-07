@@ -4,6 +4,20 @@ import { createHash } from 'node:crypto';
 import type { Settings } from './pipeline.ts';
 import { hasActiveClaim, openInbox, type InboxRow } from './inbox.ts';
 
+/** Inbox row kinds the v2 pipeline writes; exams and usage caps read these strings. */
+export const INBOX_KIND = {
+  implementerRun: 'implementer_run',
+  implementerFail: 'implementer_fail',
+  review: 'review',
+  restartBudgetExhaustion: 'restart_budget_exhaustion',
+} as const;
+
+const USAGE_INBOX_KINDS = new Set<string>([
+  INBOX_KIND.implementerRun,
+  INBOX_KIND.implementerFail,
+  INBOX_KIND.review,
+]);
+
 export type DefaultBranchCheck = {
   name: string;
   status: 'queued' | 'in_progress' | 'completed';
@@ -288,7 +302,7 @@ export function failureSignature(failures: readonly SuiteFailure[]): string {
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex').slice(0, 16);
 }
 
-function roleUsageTokens(body: Record<string, unknown>): number {
+export function roleUsageTokens(body: Record<string, unknown>): number {
   const usage = body.usage;
   if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return 0;
   const row = usage as Record<string, unknown>;
@@ -303,7 +317,7 @@ function roleUsageTokens(body: Record<string, unknown>): number {
 export function usageTokensSpent(rows: readonly InboxRow[]): number {
   let sum = 0;
   for (const row of rows) {
-    if (row.kind === 'implementer_run' || row.kind === 'review' || row.kind === 'fixer_run') {
+    if (USAGE_INBOX_KINDS.has(row.kind)) {
       sum += roleUsageTokens(row.body);
     }
   }

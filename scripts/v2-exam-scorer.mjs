@@ -3,19 +3,18 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { ACTION_KIND, ACTIONS_FILE } from '../runtime/completion.ts';
+import { INBOX_KIND, roleUsageTokens } from '../runtime/intake.ts';
 import { readJsonlJournal } from '../runtime/inbox.ts';
-import { ACTIONS_FILE } from '../runtime/completion.ts';
 
 const STATE = '.roundtable/state';
 const INBOX_FILE = 'inbox.jsonl';
 
-function roleUsageTokens(body) {
-  const usage = body?.usage;
-  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return 0;
-  if (usage.parseOk !== true) return 0;
-  if (typeof usage.input !== 'number' || typeof usage.output !== 'number') return 0;
-  return usage.input + usage.output;
-}
+const USAGE_INBOX_KINDS = new Set([
+  INBOX_KIND.implementerRun,
+  INBOX_KIND.implementerFail,
+  INBOX_KIND.review,
+]);
 
 function loadJournalRows(root, file, acceptType) {
   const path = join(root, STATE, file);
@@ -41,7 +40,7 @@ function requirementNumber(body) {
 
 /** Pure scoring from journal rows; formulas live only here. */
 export function scoreExamCounters({ inboxRows, actionRows }) {
-  const merges = actionRows.filter((row) => row.kind === 'merge');
+  const merges = actionRows.filter((row) => row.kind === ACTION_KIND.merge);
   const byDay = new Map();
   for (const row of merges) {
     const day = new Date(row.at).toISOString().slice(0, 10);
@@ -52,12 +51,12 @@ export function scoreExamCounters({ inboxRows, actionRows }) {
     .join(', ') || 'none';
 
   const rejectIssues = new Set();
-  const fixerIssues = new Set();
+  const failedImplementIssues = new Set();
   for (const row of inboxRows) {
     const issue = issueNumber(row.body);
     if (issue == null) continue;
-    if (row.kind === 'fixer_run') fixerIssues.add(issue);
-    if (row.kind === 'review' && row.body?.verdict === 'reject') rejectIssues.add(issue);
+    if (row.kind === INBOX_KIND.implementerFail) failedImplementIssues.add(issue);
+    if (row.kind === INBOX_KIND.review && row.body?.verdict === 'reject') rejectIssues.add(issue);
   }
 
   let firstPass = 0;
@@ -66,7 +65,7 @@ export function scoreExamCounters({ inboxRows, actionRows }) {
     const issue = issueNumber(row.body);
     if (issue == null) continue;
     mergeIssues.push({ issue, at: row.at });
-    if (!rejectIssues.has(issue) && !fixerIssues.has(issue)) firstPass += 1;
+    if (!rejectIssues.has(issue) && !failedImplementIssues.has(issue)) firstPass += 1;
   }
   const totalMerges = mergeIssues.length;
   const firstPassRate = totalMerges === 0
@@ -78,7 +77,7 @@ export function scoreExamCounters({ inboxRows, actionRows }) {
     let spent = 0;
     for (const row of inboxRows) {
       if (issueNumber(row.body) !== merge.issue) continue;
-      if (!['implementer_run', 'review', 'fixer_run'].includes(row.kind)) continue;
+      if (!USAGE_INBOX_KINDS.has(row.kind)) continue;
       if (row.at > merge.at) continue;
       spent += roleUsageTokens(row.body);
     }
@@ -86,11 +85,12 @@ export function scoreExamCounters({ inboxRows, actionRows }) {
   }
   const tokensPerMergedPr = totalMerges === 0 ? 'n/a' : String(Math.round(tokenSum / totalMerges));
 
-  const restartBudgetExhaustions = inboxRows.filter((row) => row.kind === 'restart_budget_exhaustion').length;
+  const restartBudgetExhaustions = inboxRows
+    .filter((row) => row.kind === INBOX_KIND.restartBudgetExhaustion).length;
 
   const roundsByReq = new Map();
   for (const row of actionRows) {
-    if (row.kind !== 'accept_round') continue;
+    if (row.kind !== ACTION_KIND.acceptRound) continue;
     const req = requirementNumber(row.body);
     const round = row.body?.round;
     if (req == null || typeof round !== 'number') continue;
