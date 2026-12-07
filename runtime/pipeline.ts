@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { delimiter, join, relative, resolve } from 'node:path';
 
-import { buildPrompt, poll, type ForgeClient, type GitClient, type PollContext } from './intake.ts';
+import { buildPrompt, poll, type ForgeClient, type ForgeIssue, type GitClient, type PollContext } from './intake.ts';
 import { openInbox, type InboxRow } from './inbox.ts';
 import type {
   AdapterNativeRunner,
@@ -383,6 +383,14 @@ export async function runImplementerPullRequest(ctx: RunContext, issueNumber: nu
         });
         return;
       }
+      const implementerRunRowId = `implementer:run:${issueNumber}`;
+      if (!inbox.row(implementerRunRowId)) {
+        inbox.append({
+          id: implementerRunRowId,
+          kind: 'implementer_run',
+          body: { issue: issueNumber, runId: result.runId, head: result.head },
+        });
+      }
       inbox.markApplied(implId);
     }
   }
@@ -400,6 +408,106 @@ export async function runImplementerPullRequest(ctx: RunContext, issueNumber: nu
       body: `Closes #${issueNumber}`,
     });
   });
+
+  await runReviewerPullRequest(ctx, issueNumber);
+}
+
+export function reviewJournalId(head: string): string {
+  return `review:${head}`;
+}
+
+export function reviewIsTerminal(row: InboxRow | undefined): boolean {
+  if (!row || row.kind !== 'review') return false;
+  const status = row.body.status;
+  if (status === 'timeout') return true;
+  if (status === 'ok' && row.body.verdict != null) return true;
+  return false;
+}
+
+export function implementerRunId(inbox: InboxHandle, issueNumber: number): string | null {
+  const runRow = inbox.row(`implementer:run:${issueNumber}`);
+  const runId = runRow?.body?.runId;
+  return typeof runId === 'string' && runId.length > 0 ? runId : null;
+}
+
+export function reviewPassesMergeGate(
+  row: InboxRow | undefined,
+  implementerId: string | null,
+  fixerId: string | null = null,
+): boolean {
+  if (!row || row.kind !== 'review') return false;
+  if (row.body.status !== 'ok' || row.body.verdict !== 'pass') return false;
+  const runId = row.body.runId;
+  if (typeof runId !== 'string' || runId.length === 0) return false;
+  if (implementerId && runId === implementerId) return false;
+  if (fixerId && runId === fixerId) return false;
+  return true;
+}
+
+function buildReviewPrompt(issue: ForgeIssue, input: { branch: string; head: string }): string {
+  return [
+    `Review the open pull request on branch ${input.branch} at head ${input.head}.`,
+    'Reply with a JSON RoleResult; set verdict to pass, reject, or block.',
+    buildPrompt(issue),
+  ].join('\n\n');
+}
+
+export async function runReviewerPullRequest(ctx: RunContext, issueNumber: number): Promise<void> {
+  const workspace = ctx.workspace;
+  const forge = ctx.forge as ForgeClient;
+  const git = ctx.git as GitClient;
+  const spawn = ctx.spawn as ProcessSpawn;
+  const native = ctx.native as AdapterNativeRunner;
+  if (!workspace) return;
+
+  const branch = issueBranchName(issueNumber);
+  const pr = await forge.findPullRequestForBranch(branch);
+  if (!pr) return;
+
+  const head = pr.headSha;
+  if (!head) return;
+
+  const inbox = openInbox(workspace);
+  const reviewId = reviewJournalId(head);
+  if (reviewIsTerminal(inbox.row(reviewId))) return;
+
+  const issue = await forge.getIssue(issueNumber);
+  if (!issue) return;
+
+  const settings = ctx.settings;
+  const adapter = createAdapter({
+    settings,
+    native,
+    spawn,
+    grokCommand: 'grok',
+    parentEnv: ctx.parentEnv,
+  });
+
+  const worktreePath = await git.ensureWorktree(issueNumber, branch);
+  await git.checkoutHead(worktreePath, head);
+  const result = await adapter.run({
+    role: 'reviewer',
+    prompt: buildReviewPrompt(issue, { branch, head }),
+    worktree: worktreePath,
+    timeoutMs: settings.limits.reviewTimeoutMs,
+    maxTurns: settings.limits.maxTurns,
+    write: false,
+  });
+
+  const body: Record<string, unknown> = {
+    issue: issueNumber,
+    branch,
+    head,
+    status: result.status,
+    verdict: result.verdict,
+    runId: result.runId,
+    implementerRunId: implementerRunId(inbox, issueNumber),
+  };
+
+  if (!reviewIsTerminal({ id: reviewId, kind: 'review', body } as InboxRow)) return;
+  if (!inbox.row(reviewId)) {
+    inbox.append({ id: reviewId, kind: 'review', body });
+  }
 }
 
 const SHIPPED_HARNESS = 'grok';
@@ -459,6 +567,10 @@ function bareError(runId = ''): RoleResult {
     evidence: [],
     usage: null,
   };
+}
+
+function withAdapterRunId(runId: string, result: RoleResult): RoleResult {
+  return { ...result, runId };
 }
 
 function isString(value: unknown): value is string {
@@ -590,6 +702,7 @@ async function grokDispatch(
   deps: CreateAdapterDeps,
   request: RoleRequest,
 ): Promise<RoleResult> {
+  const runId = randomUUID();
   const { model } = assertDispatchTarget(deps.settings, request.role);
   const command = deps.grokCommand ?? 'grok';
   const safetyPaths = deps.settings.merge?.safetyPaths ?? [];
@@ -629,29 +742,29 @@ async function grokDispatch(
     );
 
     if (outcome.timedOut) {
-      return { ...bareError(), status: 'timeout' };
+      return withAdapterRunId(runId, { ...bareError(), status: 'timeout' });
     }
 
     const merged = `${outcome.stdout}\n${outcome.stderr}`;
     if (outcome.code !== 0) {
       if (isWeeklyLimit(merged)) {
-        return { ...bareError(), status: 'budget' };
+        return withAdapterRunId(runId, { ...bareError(), status: 'budget' });
       }
-      return bareError();
+      return withAdapterRunId(runId, bareError());
     }
 
     let parsed: unknown;
     try {
       parsed = JSON.parse(outcome.stdout);
     } catch {
-      return bareError();
+      return withAdapterRunId(runId, bareError());
     }
 
     if (!validateRoleResult(parsed)) {
-      return bareError(isString((parsed as Record<string, unknown>)?.runId) ? String((parsed as Record<string, unknown>).runId) : '');
+      return withAdapterRunId(runId, bareError());
     }
 
-    return parsed;
+    return withAdapterRunId(runId, parsed);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }

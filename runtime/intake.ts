@@ -18,13 +18,14 @@ export interface ForgeClient {
   listOpenIssues(): Promise<ForgeIssue[]>;
   getIssue(number: number): Promise<ForgeIssue | null>;
   addComment(number: number, body: string): Promise<void>;
-  findPullRequestForBranch(branch: string): Promise<{ number: number } | null>;
+  findPullRequestForBranch(branch: string): Promise<{ number: number; headSha: string } | null>;
   createPullRequest(input: { branch: string; title: string; body: string }): Promise<{ number: number }>;
 }
 
 export interface GitClient {
   ensureWorktree(issue: number, branch: string): Promise<string>;
   pushBranch(branch: string, worktree: string): Promise<void>;
+  checkoutHead(worktree: string, head: string): Promise<void>;
 }
 
 export type PollContext = PollHook & {

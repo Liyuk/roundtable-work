@@ -145,8 +145,23 @@ test('schema-valid JSON yields ok', async () => {
   const adapter = createAdapter({ settings: BASE_SETTINGS, native: { run: async () => validResult() }, spawn, grokCommand: 'grok' });
   const result = await adapter.run(defaultRequest(worktree));
   assert.equal(result.status, 'ok');
-  assert.equal(result.runId, 'valid-run');
+  assert.notEqual(result.runId, 'valid-run');
   assert.equal(validateRoleResult(result), true);
+});
+
+test('each grok dispatch gets a parent runId even when the model echoes the same value', async () => {
+  const worktree = await makeWorktree();
+  const payload = validResult({ runId: 'same' });
+  const spawn = mockSpawn(async (ctx) => {
+    ctx.emitStdout(JSON.stringify(payload));
+    return { code: 0 };
+  });
+  const adapter = createAdapter({ settings: BASE_SETTINGS, native: { run: async () => validResult() }, spawn, grokCommand: 'grok' });
+  const first = await adapter.run(defaultRequest(worktree));
+  const second = await adapter.run(defaultRequest(worktree));
+  assert.notEqual(first.runId, 'same');
+  assert.notEqual(second.runId, 'same');
+  assert.notEqual(first.runId, second.runId);
 });
 
 test('invalid JSON on exit 0 yields error', async () => {
