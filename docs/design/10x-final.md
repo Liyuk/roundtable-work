@@ -36,8 +36,8 @@ Each row is one decision and the reason it was taken.
 | Role memory, reflect, the in-process supervisor, diagnose, the resource governor, the adaptive cap, and the generated site are deleted. | None of them is a stage. The site displays numbers and does not change them. |
 | The plan gate and the optional end-to-end stage inside the pipeline are deleted. | Both are off by default. The plan gate repeats admission. The end-to-end command repeats required CI. |
 | The scorer stays, mapped to completion. | It is the window check for the North Star. Copying its formulas into `completion.mjs` would make a second ruler. |
-| The per-issue token cap is the only spend limit: 100,000 tokens, or 400,000 when the one Opus spawn ran. | Wake caps and fix-round caps limit the same spend. A quota or provider error does not spend the cap, and it arms a timer. |
-| Implementation and ordinary review use a haiku model through pi. Decomposition, and the single spawn after a third identical failure, use an Opus model through pi. | That is the routing that keeps ordinary issues inside the token cap and spends a stronger model only on design and on a repeated failure. |
+| The per-issue token cap is the only spend limit: 100,000 tokens, or 400,000 when the one hard-failure run happened. | Wake caps and fix-round caps limit the same spend. A quota or provider error does not spend the cap, and it arms a timer. |
+| Roles (lead, implementer, reviewer, fixer) run behind one thin harness adapter. Default mode is native: the main-session harness runs them as its own subagents. Dispatch to another harness or model is opt-in per role in settings. A low-cost model for implementation and review and a strong model for the lead and a repeated failure are per-role defaults in settings, not hardcoded. | The adapter is the only place a harness is named. Roundtable builds no model switching and no aggregation. This is the existing positioning in `docs/15-single-harness-communication.md` and `docs/17-model-routing.md`. |
 | The child environment has no GitHub token. The outbox is the only caller of `gh` for comments, labels, merges, and issue edits. | A token in the child is a second writer. |
 | Worker cap defaults to 2. One running pipeline stage per issue, from inbox coalescing. | A higher cap does not change the per-issue path, and 14.5 merges an hour is not a target this machine can promise (section 7). |
 | No shadow run beside the host. Cutover is `#804`, then the 72-hour exam, then deletion. | A shadow diff keeps the host behavior this refactor is removing, and it needs a person to compare the two logs. |
@@ -54,16 +54,17 @@ These five rules come from the prior-art survey. They fold into existing F-items
 4. **Restart budget.** The unit allows 5 starts an hour. The sixth does not start. Exhaustion is a tracked metric, not a silent state. Folded into F1.
 5. **Metrics.** The 72-hour North Star is tracked next to six counters: unhealed red CI, leaks, merges per day, first-pass rate, tokens per merged pull request, and restart-budget exhaustions (section 7.3). Folded into F10.
 
-### 1.3 Target shape: human-driven requirements, issue-driven execution
+### 1.3 Target shape: harness-agnostic, human-driven requirements, issue-driven execution
 
-The target is the chat-driven studio flow, mapped onto the five stages. A person talks to an external chat assistant. That assistant works only through GitHub issues and comments. The repository gets no chat adapter, no IM adapter, and no chief process.
+Roundtable is a base that runs the whole studio flow without any one vendor's agent. The main-session harness the owner is talking to (Codex, Claude Code, pi, or another) is the lead. The repository gets no chat adapter, no IM adapter, and no resident chief process. The lead is a role definition, not a daemon.
 
-1. **Requirement issue (intake).** The assistant and the owner write one requirement issue: background, scenarios, user stories, MVP, and open questions. The owner owns the requirement. The loop never invents one.
-2. **Decomposition (pipeline, one Opus pass).** The requirement is split into behavior issues. Each child carries acceptance criteria and an e2e or acceptance test that must pass. A child with no such test fails admission. Folded into F3 and F4.
-3. **One approval.** The owner approves the split once, by setting `rt:go` on the children (or the one approval label on the requirement issue). Nothing is claimable before that. This is the only human step before a merge. Auto `rt:go` after decomposition is not used.
-4. **Unattended execution.** Implement with pi in a worktree, review in a separate process, then merge by the three tiers. Risky work (safety files, a changed acceptance test, anything the tier marks `approve-first`) waits for the owner to merge.
+1. **Requirement issue (intake).** The lead takes the owner's requirement and writes a requirement issue: background, scenarios, user stories, MVP, open questions. The owner owns the requirement. The loop never invents one.
+2. **Decomposition (pipeline).** The lead proposes the split and posts it as behavior issues. Each child carries acceptance criteria and an e2e or acceptance test that must pass. A child with no such test fails admission. Folded into F3 and F4.
+3. **One approval.** The owner approves the split once, by setting `rt:go` on the children (or one approval label on the requirement issue). Nothing is claimable before that. Auto `rt:go` after decomposition is not used. This resolves the approval-point question.
+4. **Unattended execution.** Implementer, reviewer, and fixer run as roles through the harness adapter (section 10), then merge by the three tiers. Risky work (safety files, a changed acceptance test, anything the tier marks `approve-first`) waits for the owner to merge.
 5. **The test is the verifier.** Acceptance tests run in required CI. For the auto tiers that green result, with the rules in section 1.2 rule 3, verifies the behavior. The coder may not edit a test file the issue's acceptance test depends on; a diff that does is `approve-first`. Folded into F5.
-6. **What "zero intervention" means.** The 72-hour North Star counts interventions between an approved issue and its merge. Writing requirements and approving the split are the owner's work and are never counted.
+6. **Drain until clean.** All approved leaves under a requirement are cleared unattended. When the last leaf closes, completion runs the requirement's acceptance command on a worktree of the default branch. Each failure becomes one new issue, linked to the requirement and de-duplicated by failure signature. The loop sets `rt:go` on it, because it fixes approved scope. The pass repeats until acceptance is green, then the requirement closes. After 3 acceptance rounds without green, or when the token budget is spent, the loop stops and posts one `rt:ask` to the owner. Folded into F8 and F9. F2 proves one fail-then-fix round.
+7. **What "zero intervention" means.** The 72-hour North Star counts interventions between an approved issue and its merge. Writing requirements and approving the split are the owner's work and are never counted.
 
 ## 2. Filed issues
 
@@ -94,8 +95,8 @@ flowchart LR
   pipe --> done["completion.mjs"]
   done --> out["outbox.mjs"]
   out --> gh["gh"]
-  pipe --> pi["pi, one fresh process"]
-  pi --> wt["git worktree"]
+  pipe --> adp["harness adapter"]
+  adp --> wt["git worktree"]
 ```
 
 The cycle is the architecture's cycle, with one call per stage:
@@ -114,7 +115,7 @@ A step result is data: the inbox records it and the cycle moves to the next issu
 | --- | --- | --- | --- |
 | `runtime/intake.mjs` | Intake | GitHub poll of issues, issue comments, and check runs. Builds one inbox event per fact with a stable `source_event_id`. Admission refuses a new body that has no goal, acceptance criteria, named acceptance test and command, out-of-scope note, dependencies, and size. | 350 |
 | `runtime/inbox.mjs` | Inbox | Append-only events, de-dup, claim, coalesce by issue, wake, and due timers. A timer is an event the inbox writes to itself when it is due. | 350 |
-| `runtime/pipeline.mjs` | Pipeline | The process. Doctor, cycle deadline, one worktree, one fresh pi process, changed-test review, one English verdict, decompose, token cap, accept of a verified-complete leaf. | 900 |
+| `runtime/pipeline.mjs` | Pipeline | The process. Doctor, cycle deadline, one worktree, the harness adapter, changed-test review, one English verdict, decompose, token cap, accept of a verified-complete leaf. | 900 |
 | `runtime/completion.mjs` | Completion | The three tiers, the action journal, the one squash, the red-default-branch revert, and the call that asks the scorer whether the window passed. | 650 |
 | `runtime/outbox.mjs` | Outbox | Enqueue, idempotent item id, GitHub provider, leak scan, backoff, dead-letter. | 400 |
 | **Sum** | | | **2,650, inside a 3,000 line check** |
@@ -204,15 +205,16 @@ Refused, because each one guards a failure already named above: `runtime/supervi
 
 The smallest proof is one test, `test/pipeline/prove.test.mjs`, landed in F2, before any deletion. Every later issue runs it and fails if it is not green.
 
-The test builds a scratch git repository. It puts a fake `gh` and a fake `pi` on `PATH`. The fake `gh` stores issues, pull requests, and check runs in that repository and speaks the same arguments the pipeline uses in production. The fake `pi` writes one real commit on the issue branch and prints a token count. The test then runs the process through all five stages for one issue:
+The test builds a scratch git repository. It puts a fake `gh` and a fake harness on `PATH`, behind the adapter. The fake `gh` stores issues, pull requests, and check runs in that repository and speaks the same arguments the pipeline uses in production. The fake harness writes one real commit on the issue branch and prints a token count. The test then runs the process through all five stages for one issue:
 
 1. Intake accepts the open issue.
 2. The inbox claims it once.
-3. The pipeline spawns the harness in a worktree and the commit exists on the branch.
+3. The pipeline runs the implementer role through the adapter in a worktree and the commit exists on the branch.
 4. The outbox opens one pull request whose body contains `Closes #<n>`.
 5. A green required check is recorded. The pipeline records one English `Verdict: pass` for that head.
 6. Completion squash-merges that head once.
 7. The issue is closed.
+8. One acceptance round: the requirement's last leaf closes, the acceptance command fails once against the default branch, one linked fix issue is filed and auto-approved, the fix merges, the acceptance command passes, and the requirement closes.
 
 Two kill drills use real signals:
 
@@ -272,7 +274,7 @@ Dimension scores at the snapshot: U 0, L 1, I 1, D 2, overall 0. The exit gate i
 | --- | --- | --- | --- | --- |
 | Merges per effective hour | 3.0 for 11-13 through 11-19; 1.45 for 11-20 through 11-22; 0 on 11-21 with 17 open `rt:go` issues and nothing claimable. | 1.45 times 10 is 14.5, one merge every 4 minutes. One worker's check chain is up to 600 seconds of changed tests plus 600 seconds of review, and the implementation turn is on top. Two workers at a 20-minute check chain, with a free implementation, are 6 an hour. The implementation is not free. 14.5 is not available on this machine. | At least 1.5 on every awake day that has claimable work, and no awake day with a claimable backlog and zero merges. The bench also publishes the slot time. A miss of 14.5 does not fail the 72-hour intervention row. | CI is a timer. One review. The finished leaf closes. Cap 2. |
 | First-pass merge rate | I5 is 186/188 = 0.989 over Pacific days 11-11 through 11-15. Thirteen merged pull requests had no gate evidence. The strict rate is unmeasured: lenient mode can merge after the review budget. The case record shows 51 fail verdicts and 38 fix rounds. | A rate cannot become 9.89. Ten times fewer misses than 2/188 is a miss rate of about 0.1 percent, and removing lenient mode will move the strict rate down, not up. | Strict rate at least 0.95 with n at least 20. A window under that stops any cap increase. Lenient reclassification is deleted, so the published rate is the strict rate. | One review. A reject is a miss. The tier cannot waive a red check. |
-| Tokens per completed issue | C1 is not measurable. The only corpus is 85 chief turns, 414.7 million input tokens and 2.0 million output tokens. pi and haiku wakes recorded nothing. The level-5 bar is at most 100,000. | There is no per-issue baseline to divide by ten. The chief-turn average is about 4.9 million input tokens, which is a different quantity. | At most 100,000 on the haiku path once usage rows parse, enforced by the cap. A row with no counts is `parseOk: false` and C1 stays not measurable. It is never stored as zero. | Fresh haiku process, short prompt, one Opus spawn only for decompose and for the third failure, token cap. |
+| Tokens per completed issue | C1 is not measurable. The only corpus is 85 chief turns, 414.7 million input tokens and 2.0 million output tokens. pi and haiku wakes recorded nothing. The level-5 bar is at most 100,000. | There is no per-issue baseline to divide by ten. The chief-turn average is about 4.9 million input tokens, which is a different quantity. | At most 100,000 on the low-cost default path once usage rows parse, enforced by the cap. A row with no counts is `parseOk: false` and C1 stays not measurable. It is never stored as zero. | Fresh role run, short prompt, the strong default only for the lead and for the third failure, token cap. |
 | Waste rate | Not measured. Related counts: 38 of 54 Gate 2 follow-ups closed as not planned, 14 reviews with no verdict, about 485 respawns, 34 unparsed decisions. | There is no rate to divide by ten. A ceiling of 0.05 would be a number with no measurement under it. | At most 0.10 of tokens once the rows exist, on a window of at least 20 completed issues. After the first measured window, the target becomes the lower of 0.10 and one tenth of that window. | No follow-up issue from a review note. One spawn per failed head for an escaped import. The daemon does not parse continuation words, so the unparsed-decision count has no text left to fail on. |
 
 Other `#645` rows the same process clears:
@@ -323,7 +325,7 @@ Counts are the current files. "Fold" means the behavior moves into the named mod
 | `runtime/lib/workers.mjs` | 144 | Pipeline. Dependency and touch-set only. |
 | `runtime/lib/touch-set.mjs` | 39 | Pipeline. File overlap. The series-key fallback is not moved. |
 | `runtime/lib/worktree.mjs` | 150 | Pipeline. |
-| `runtime/lib/harness.mjs` | 254 | Pipeline. One argv table for pi. |
+| `runtime/lib/harness.mjs` | 254 | Pipeline. The one harness adapter: native and dispatch. |
 | `runtime/lib/agent-adapter.mjs` | 95 | Pipeline. The child environment with no token. |
 | `runtime/lib/gates.mjs` | 258 | Pipeline for the changed-test command. The red-default-branch revert moves to completion. |
 | `runtime/lib/reviewer-session.mjs` | 50 | Pipeline. English verdict line only. |
@@ -365,7 +367,7 @@ The site: `scripts/build-site.mjs` (710) and `site/` (1,636). The check workflow
 
 `runtime/lib/` files not named in section 8.1 are deleted with the directory. That includes the webhook listener (120), the IM outbox (122), role memory (62), reflect (37), series key (6), diagnose (94), stall (99), the usage ledger file (76; the rows move to the inbox), and the front chief (108). `runtime/lib` is 12,384 lines across 148 files before this deletion.
 
-`docs/architecture.md` is edited in the pull request that moves a catalogued file, so the module-status block names the five modules and the issues still exist. Until the site is deleted, that pull request also regenerates `site/`. `docs/17-model-routing.md` is edited in the routing issue so the ordinary reviewer is haiku and decompose is Opus. `docs/project-contracts.md` drops the legacy verdict alias in the review issue.
+`docs/architecture.md` is edited in the pull request that moves a catalogued file, so the module-status block names the five modules and the issues still exist. Until the site is deleted, that pull request also regenerates `site/`. `docs/17-model-routing.md` is edited in the routing issue so model names are per-role settings defaults and the lead, implementer, reviewer, and fixer roles are portable. `docs/project-contracts.md` drops the legacy verdict alias in the review issue.
 
 ## 9. Merge-check design
 
@@ -386,7 +388,7 @@ Completion calls the merge function only when every row below is true, re-read i
 
 The pipeline's local half, before any review, is the changed test files plus `scripts/check.mjs`, killed at 600 seconds. When no test file changed, that half records a pass and required CI still runs the full suite. A hung command ends the step and frees the slot. That head is not merged.
 
-The review is a separate process, haiku through pi, killed at 600 seconds. The first line is `Verdict: pass`, `Verdict: reject`, or `Verdict: block`. Any other first line, including the legacy non-English alias, is unreviewed. The reviewer does not run the suite. A `reject` returns to execute while the token cap remains. It is not turned into a pass because a budget ran out.
+The review is the reviewer role, a separate run through the adapter on the settings default for review, killed at 600 seconds. The first line is `Verdict: pass`, `Verdict: reject`, or `Verdict: block`. Any other first line, including the legacy non-English alias, is unreviewed. The reviewer does not run the suite. A `reject` returns to execute while the token cap remains. It is not turned into a pass because a budget ran out.
 
 Required CI is an inbox timer. The worker count returns to the pre-claim value while checks are pending. Green checks are what allow completion to run the tier. Red checks take the failure row in section 3.3.
 
@@ -394,30 +396,27 @@ The slot time for a normal change is at most 600 seconds of changed tests plus 6
 
 ## 10. Model routing and the token cap
 
-Five configuration keys, written by `roundtable init`, with no real model id in the repository. Tests use obvious fakes.
+Roles are portable definitions and prompts kept in the repository: lead (the existing `chief` role), implementer (`developer`), reviewer, and fixer. They are not tied to any vendor agent. `roundtable init` writes the settings table of `docs/17-model-routing.md`: each role is `native` (the default) or `dispatch` with a named `harness` and `model`. The repository holds no real model id. Tests use obvious fakes.
 
-| Key | Value |
-| --- | --- |
-| `harness` | `pi` by default. `codex` or `claude` is the same fresh-process contract when that binary is the one on `PATH`. |
-| `implement` | Haiku model id. |
-| `review` | Haiku model id. |
-| `design` | Opus model id. Used for decomposition. |
-| `hard` | Opus model id. Used once, for a head whose same signature has failed three times. |
+**The adapter.** One thin function: spawn a role with a prompt and a worktree, return a structured result (status, artifacts, evidence, usage). Native mode is the main-session harness's own subagent. Dispatch mode starts a process on the declared harness and model. Roundtable never switches models by itself and never aggregates their output.
 
-Startup refuses to run when `implement` is empty, when `design` is a haiku id, or when `implement` is an Opus id. Prompts name no model id.
+- Dispatch is opt-in, declared per role. A dispatch to a harness or model the role does not declare is rejected.
+- Startup fails when a configured harness is not on `PATH`.
+- Per-role defaults, such as a low-cost model for implementer and reviewer and a strong model for lead and the one hard-failure spawn, live in settings and are not constants in code. Startup refuses an empty implementer model in dispatch mode.
+- Launching roundtable from Codex or Claude Code as the main session runs continuously. That is an acceptance condition (F11).
 
-| Work | Model | How often |
+| Work | Role | How often |
 | --- | --- | --- |
-| An admitted issue inside the size bound (at most 400 lines and 5 files) | Haiku, fresh process, write access to that worktree | Once, then further execute spawns only while the token cap remains |
-| An issue over that size, or a body that is a decomposition | Opus, and the prompt tells it to write child issues rather than edit code | Once |
-| The third identical failure on one head | Opus, write access | Once for that head |
-| Review | Haiku, read-only, 600 seconds | Once per head |
+| An admitted issue inside the size bound (at most 400 lines and 5 files) | Implementer, write access to that worktree | Once, then further execute runs only while the token cap remains |
+| An issue over that size, or a requirement | Lead, told to write child issues rather than edit code | Once |
+| The third identical failure on one head | Fixer, write access, strong default | Once for that head |
+| Review | Reviewer, read-only, 600 seconds | Once per head |
 
-The token cap is 100,000 input-plus-output tokens for an issue that has not used the Opus spawn, and 400,000 for an issue that has. Crossing the cap stops spawns and counts as a signature for the filer. A missing usage print cannot enforce the cap: the inbox row is `parseOk: false`, status says the cap is not enforceable, and no estimated number is written.
+The token cap is 100,000 input-plus-output tokens for an issue that has not used the hard-failure run, and 400,000 for an issue that has. Crossing the cap stops spawns and counts as a signature for the filer. A missing usage print cannot enforce the cap: the inbox row is `parseOk: false`, status says the cap is not enforceable, and no estimated number is written.
 
 Prompts are built from sanitized text only (section 1.2, rule 2). The language is TypeScript on Node.
 
-There is no chief process in the loop. Continuation words stay in the skill for a person at the keyboard. The pipeline does not parse them.
+There is no resident chief process in the loop. The lead is a role the main session plays. Continuation words stay in the skill for a person at the keyboard. The pipeline does not parse them.
 
 ## 11. Migration
 
@@ -441,7 +440,7 @@ Each phase merges on its own. `npm test` is green at the end of the phase. The h
 
 - The process list contains the pipeline module and does not contain `rt-sched.py` or `rt-work.sh`.
 - The parent of that process is launchd on one family and systemd on the other.
-- The spawned child is the harness with the haiku model id.
+- The role ran on the harness and model the settings table declares for it.
 - The running commit equals the default-branch commit.
 - After the operator kills the process, a new process appears without a hand start, and intake accepts only new GitHub ids.
 - The recorded text contains no host name, address, user name, home path, or secret.
@@ -453,7 +452,7 @@ Each phase merges on its own. `npm test` is green at the end of the phase. The h
 | Risk | What it does to the gate | What this plan does |
 | --- | --- | --- |
 | The cut happens before completion can merge. | The intervention rows go quiet and the merge row fails. | Phase D waits for the prove test and for `#804`. `host/` is still in that checkout. |
-| Haiku review lowers the strict first-pass rate once lenient mode is gone. | I5 can fall under 0.95. | A window under 0.95 does not raise the cap. The response is the token cap and one Opus spawn on the third failure, not a second review. |
+| A low-cost review model lowers the strict first-pass rate once lenient mode is gone. | I5 can fall under 0.95. | A window under 0.95 does not raise the cap. The response is the token cap and one strong-default run on the third failure, not a second review. |
 | In-flight host reviews still use the legacy verdict line. | They would look unreviewed if the new parser saw them. | They finish on the host before phase D. The pipeline parser never accepts the legacy line. |
 | A dangerous change is not in the safety-file set. | A bad merge, then a revert. | The default-branch check and the one revert are that failure's mechanism. Widening the set is a completion change, and it is `approve-first`. |
 | The filer opens junk. | L2 and the waste rate fall. | Caps of 3 a day and 5 open. A fourth occurrence comments on the open issue. There is no second filer that opens a daily metric issue. |
@@ -463,21 +462,21 @@ Each phase merges on its own. `npm test` is green at the end of the phase. The h
 
 ## 14. Ordered issues
 
-One behavior each. The acceptance is the command. Later issues also run `node --test test/pipeline/prove.test.mjs` and fail when it is not green. Size is a warning so one haiku worker can finish the issue in one run. Dependencies are earlier F numbers. Issues with no dependency between them can run together.
+One behavior each. The acceptance is the command. Later issues also run `node --test test/pipeline/prove.test.mjs` and fail when it is not green. Size is a warning so one low-cost worker can finish the issue in one run. Dependencies are earlier F numbers. Issues with no dependency between them can run together.
 
 | ID | Behavior | Acceptance | Depends | Warning |
 | --- | --- | --- | --- | --- |
 | F1 | A thrown cycle and a cycle deadline exit the pipeline process, the unit starts that process again, and a doctor failure stays down. | `node --test test/pipeline/restart.test.mjs` exits 0. The rendered unit has `Restart=on-failure` and a burst of 5. A doctor fixture exits 0 and the unit record shows no restart. A sixth start in an hour is refused and the next start records one `restart-budget` row. The five module files exist, and their non-test line count is at most 3,000. | — | About 800 lines if the modules start as re-exports plus the exit path. Do not add a watchdog in this issue. |
-| F2 | A scratch repository goes from an open issue through all five stages to one merged pull request and a closed issue, and a kill during open or merge does not double the write. | `node --test test/pipeline/prove.test.mjs` exits 0. | F1 | The vertical slice. About 700 lines. Do not add the heal ladder here. |
+| F2 | A scratch repository goes from an open issue through all five stages to one merged pull request and a closed issue, and a kill during open or merge does not double the write. The proof also covers one fail-then-fix acceptance round: the requirement's acceptance command fails once, one linked fix issue is filed and auto-approved, the fix merges, acceptance passes, and the requirement closes. The scratch run uses a fake harness behind the adapter. | `node --test test/pipeline/prove.test.mjs` exits 0. | F1 | The vertical slice. About 700 lines. Do not add the heal ladder here. |
 | F3 | Intake accepts each GitHub issue, comment, and check once, a restart does not accept them again, and a quota wait is one inbox timer. A child issue is admitted only with acceptance criteria and a named acceptance test, and an unapproved split is not claimable (the owner approves the split once). Text from issues and comments is sanitized before any prompt use: HTML comments and hidden instructions are stripped, and such text never changes labels, tools, or a merge decision. | `node --test test/pipeline/intake.test.mjs` exits 0 (including a body with a hidden HTML comment that tries to change a label), and the prove test exits 0. | F2 | About 400 lines across `runtime/intake.mjs` and `runtime/inbox.mjs`. Delete the webhook listener in this issue if the prove test still passes. |
-| F4 | One issue runs in its own worktree on haiku, with no GitHub token, changed tests only, and one English review of at most 600 seconds. A timeout or a non-English first line does not merge and is not reviewed again for that head. An issue over 400 lines or 5 files, or a requirement issue, spawns Opus once to file children, each with acceptance criteria and an acceptance test. The token cap stops further spawns. The prompt is built from sanitized text only. The language is TypeScript. | `node --test test/pipeline/review.test.mjs` exits 0, and the prove test exits 0. | F2 | About 900 lines in `runtime/pipeline.mjs`. If the diff exceeds 400 lines, keep one module and one test. Do not split out a second reviewer. |
+| F4 | One issue runs in its own worktree through the harness adapter (native by default, dispatch opt-in per role), on the settings default for the role, with no GitHub token, changed tests only, and one English review of at most 600 seconds. A timeout or a non-English first line does not merge and is not reviewed again for that head. An issue over 400 lines or 5 files, or a requirement issue, runs the lead role once to file children, each with acceptance criteria and an acceptance test. The token cap stops further spawns. The prompt is built from sanitized text only. An undeclared dispatch is rejected and a missing configured harness fails startup. The language is TypeScript. | `node --test test/pipeline/review.test.mjs` exits 0 (including an undeclared dispatch refused and a missing harness failing startup), and the prove test exits 0. | F2 | About 900 lines in `runtime/pipeline.mjs`. If the diff exceeds 400 lines, keep one module and one test. Do not split out a second reviewer. |
 | F5 | Completion merges a green head when the tier is `auto-silent` or `auto-notify`, and does not merge when the tier is `approve-first`. A second merge of the same head performs no second squash. A docs-only green pull request is `auto-silent`. A safety-file diff is `approve-first`. The auto tiers also require a path allowlist match, a clean secret scan, and the separate review verdict; the implementing model's own approval never counts. Acceptance tests run in required CI and are the verifier. A diff that edits a test file the issue's acceptance test depends on is `approve-first`. | `node --test test/pipeline/tier.test.mjs` exits 0 (a path outside the allowlist, a leaking diff, a missing verdict, and an edit to the acceptance test file each refuse), and the prove test exits 0. | F4 | About 650 lines in `runtime/completion.mjs`. The tier table in section 9 is the spec. |
 | F6 | A red default branch merges nothing else and enqueues one revert. | `node --test test/pipeline/revert.test.mjs` exits 0, and the prove test exits 0. | F5 | About 150 lines. |
 | F7 | The outbox sends each item once, and a leaking diff or comment is not written. The secret scan is the same one completion reads. | `node --test test/pipeline/outbox.test.mjs` exits 0, and the prove test exits 0. | F2 | About 400 lines in `runtime/outbox.mjs`. |
-| F8 | A verified-complete issue that needs no pull request closes, and an issue that depends on it becomes claimable. | `node --test test/pipeline/leaf.test.mjs` exits 0, and the prove test exits 0. The fixture is the `#645` shape: one finished leaf and dependents behind it. | F3 | About 200 lines. |
-| F9 | The third identical failure signature in 24 hours files one issue, and the fourth occurrence comments on it. One Opus spawn runs for that head and does not run a second time. | `node --test test/pipeline/file.test.mjs` exits 0, and the prove test exits 0. | F4 | About 200 lines. |
+| F8 | A verified-complete issue that needs no pull request closes, and an issue that depends on it becomes claimable. When the last leaf under a requirement closes, the requirement's acceptance command runs on a worktree of the default branch. Green closes the requirement. Failures go to F9. | `node --test test/pipeline/leaf.test.mjs` exits 0, and the prove test exits 0. The fixture is the `#645` shape: one finished leaf and dependents behind it, plus a requirement whose last leaf closes. | F3 | About 200 lines. |
+| F9 | The third identical failure signature in 24 hours files one issue, and the fourth occurrence comments on it. One strong-default fixer run happens for that head and does not run a second time. Each acceptance failure becomes one new issue linked to the requirement, de-duplicated by failure signature, and the loop sets `rt:go` on it (it fixes approved scope). After 3 acceptance rounds without green, or when the token budget is spent, the loop posts one `rt:ask` and stops filing. | `node --test test/pipeline/file.test.mjs` exits 0, and the prove test exits 0. | F4 | About 200 lines. |
 | F10 | `roundtable exit` prints the scorer's result for the 72-hour conditions and does not recompute a formula. A host-freeze interval does not extend the clock. The result includes the six counters of section 7.3. | `node --test test/pipeline/exit.test.mjs` exits 0 (the output names all six counters), and the prove test exits 0. | F3 | The adapter is in `scripts/rt-bench/`. The metric modules stay. About 200 lines. |
-| F11 | `roundtable run` execs the pipeline module and does not start tmux or `host/rt-sched.py`. `roundtable init` writes the five keys and copies no script. | `node --test test/pipeline/entrypoint.test.mjs` exits 0, and the prove test exits 0. | F1 | About 150 lines. The operator half is `#804`, run after this merges. |
+| F11 | `roundtable run` execs the pipeline module and does not start tmux or `host/rt-sched.py`. `roundtable init` writes the settings table and copies no script. Launching roundtable from Codex or Claude Code as the main session runs continuously. | `node --test test/pipeline/entrypoint.test.mjs` exits 0, and the prove test exits 0. | F1 | About 150 lines. The operator half is `#804`, run after this merges. |
 | F12 | The `host/` tree is absent and the prove test still passes. | `node --test test/pipeline/prove.test.mjs` exits 0, `node scripts/run-tests.mjs` exits 0, and the `host/` paths are gone. | F5, F6, F7, F8, F11, and the recorded `#804` run plus a passed 72-hour exam | Deletion only. If a KPI formula exists only in `host/bin/rt-kpi`, move that function into `scripts/rt-bench/` in this pull request, then delete the host file. Do not port host behavior. |
 | F13 | Every executable file that is not in the ledger is absent, the five modules are at most 3,000 non-test lines, and the prove test still passes. | `node scripts/run-tests.mjs` exits 0. The non-test line count of the five modules is at most 3,000. `node scripts/rt-bench.mjs` still runs. | F12, F10 | Deletion only. Inline the scorer's path constant. Point the skill installer at the skill tree. Delete `site/` and drop the site step from the check workflow in this same pull request. If a script cannot be saved without copying a subsystem into a sixth file, stop. |
 
