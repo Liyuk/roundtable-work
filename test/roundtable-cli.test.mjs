@@ -5,7 +5,10 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { IN_REPO_DIR } from '../runtime/lib/project-paths.mjs';
+
 const BIN = fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
+const LEGACY_CLI = fileURLToPath(new URL('../runtime/lib/cli.mjs', import.meta.url));
 
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
 
@@ -45,6 +48,7 @@ async function tree(dir) {
 }
 
 const roundtable = (env, args, cwd) => spawnSync(process.execPath, [BIN, ...args], { cwd, env, encoding: 'utf8' });
+const legacyCli = (env, args, cwd) => spawnSync(process.execPath, [LEGACY_CLI, ...args], { cwd, env, encoding: 'utf8' });
 
 test('a --repo that is not a git work tree is a usage error with no stack trace', async (t) => {
   const s = await sandbox(t);
@@ -63,11 +67,26 @@ test('paths --json prints one object with projectId and layout', async (t) => {
   assert.equal(paths.layout, 'external');
 });
 
-test('doctor refuses with exit 78 when settings are missing', async (t) => {
+test('doctor prints the layer, config, harness and state lines and writes nothing', async (t) => {
   const s = await sandbox(t);
-  const r = roundtable(s.env, ['doctor', '--repo', s.repo]);
-  assert.equal(r.status, 78, r.stderr);
-  assert.match(r.stderr, /missing \.roundtable\/settings\.json/);
+  await mkdir(join(s.base, 'cfg'), { recursive: true });
+  await writeFile(join(s.base, 'cfg', 'limits.json'), JSON.stringify({ maxConcurrentWorkers: 2 }));
+  await mkdir(join(s.repo, IN_REPO_DIR), { recursive: true });
+  await writeFile(join(s.repo, IN_REPO_DIR, 'limits.json'), JSON.stringify({ maxSessionMinutes: 99 }));
+  const before = await tree(s.base);
+  const r = legacyCli(s.env, ['doctor', '--repo', s.repo]);
+  assert.ok([0, 1].includes(r.status), r.stderr);
+  assert.match(r.stdout, /^LAYOUT external project=\S+ source=derived$/m);
+  assert.match(r.stdout, /^LAYERS defaults < global < project < overlay$/m);
+  assert.match(r.stdout, /^LAYER global present /m);
+  assert.match(r.stdout, /^LAYER project present /m);
+  assert.match(r.stdout, /^LAYER overlay absent /m);
+  assert.match(r.stdout, /^CONFIG maxConcurrentWorkers=2 \(global\)$/m);
+  assert.match(r.stdout, /^REJECTED maxSessionMinutes \(project\): looser than lower layer$/m);
+  assert.match(r.stdout, /^HARNESS table=shipped /m);
+  assert.match(r.stdout, /^STATE /m);
+  assert.doesNotMatch(r.stdout, /\b99\b/);
+  assert.deepEqual(await tree(s.base), before);
 });
 
 test('skill install writes only under --skill-root and uninstall removes exactly that', async (t) => {
@@ -93,21 +112,69 @@ test('an unknown command is a usage error', async (t) => {
   assert.match(unknown.stderr, /usage: roundtable/);
 });
 
-test('run does not launch the legacy rtd entry', async (t) => {
+test('run launches the rtd entry and exits with its code', async (t) => {
   const s = await sandbox(t);
-  const r = roundtable(s.env, ['run', '--repo', s.repo]);
-  assert.equal(r.status, 78, r.stderr);
-  assert.doesNotMatch(r.stderr, /rtd\.mjs/);
-  assert.doesNotMatch(r.stderr, /rt-sched\.py/);
+  // No --handler or --routing: runtime/rtd.mjs refuses with its own usage exit 2, which run must pass through.
+  const r = legacyCli(s.env, ['run', '--repo', s.repo]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /usage: rtd\.mjs --work-root/);
 });
 
-test('status prints the pinned version, journal tail, and counters', async (t) => {
+async function writeHeartbeatAt(s, text) {
+  const paths = JSON.parse(legacyCli(s.env, ['paths', '--json', '--repo', s.repo]).stdout);
+  await mkdir(join(paths.heartbeatFile, '..'), { recursive: true });
+  await writeFile(paths.heartbeatFile, text);
+}
+
+test('status prints the heartbeat summary and exits 0 for a valid heartbeat', async (t) => {
   const s = await sandbox(t);
-  await mkdir(join(s.repo, '.roundtable', 'state'), { recursive: true });
-  await writeFile(join(s.repo, '.roundtable', 'state', 'inbox.jsonl'), `${JSON.stringify({ type: 'row', id: 'poll:1', kind: 'poll', body: {}, at: 1 })}\n`);
-  const r = roundtable(s.env, ['status', '--repo', s.repo]);
+  const hb = {
+    schemaVersion: 1,
+    writtenAt: 1800000000000,
+    daemon: { pid: 1, lastCycleAt: 1800000000000, state: 'running' },
+    frontChief: { session: 'x', lastTurnAt: 1800000000000, state: 'idle' },
+    lastMaterialProgress: { kind: 'commit', ref: 'abc', at: 1800000000000 },
+  };
+  await writeHeartbeatAt(s, JSON.stringify(hb));
+  const r = legacyCli(s.env, ['status', '--repo', s.repo]);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^version: /m);
-  assert.match(r.stdout, /^lastJournal: poll poll:1/m);
-  assert.match(r.stdout, /^counters: /m);
+  assert.match(r.stdout, /^writtenAt: 2027-01-15T08:00:00\.000Z$/m);
+  assert.match(r.stdout, /^daemon state: running$/m);
+  assert.match(r.stdout, /^frontChief state: idle$/m);
+  assert.match(r.stdout, /^lastMaterialProgress: commit at 2027-01-15T08:00:00\.000Z$/m);
+});
+
+test('status with no heartbeat is a one-line stderr message and exit 1', async (t) => {
+  const s = await sandbox(t);
+  const r = legacyCli(s.env, ['status', '--repo', s.repo]);
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /^roundtable status: no heartbeat at \S+\n$/);
+  assert.doesNotMatch(r.stderr, /\n\s+at /);
+});
+
+test('status with an invalid heartbeat names the reason and exit 1', async (t) => {
+  const s = await sandbox(t);
+  await writeHeartbeatAt(s, JSON.stringify({ schemaVersion: 1, writtenAt: 'soon' }));
+  const r = legacyCli(s.env, ['status', '--repo', s.repo]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^roundtable status: invalid heartbeat at \S+: invalid-schema \(writtenAt\)\n$/);
+  assert.doesNotMatch(r.stderr, /\n\s+at /);
+});
+
+test('status with a heartbeat time outside the Date range names the field and exit 1', async (t) => {
+  const s = await sandbox(t);
+  const hb = {
+    schemaVersion: 1,
+    writtenAt: 1e20,
+    daemon: { pid: 1, lastCycleAt: 1800000000000, state: 'running' },
+    frontChief: { session: 'x', lastTurnAt: 1800000000000, state: 'idle' },
+    lastMaterialProgress: null,
+  };
+  await writeHeartbeatAt(s, JSON.stringify(hb));
+  const r = legacyCli(s.env, ['status', '--repo', s.repo]);
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /^roundtable status: invalid heartbeat at \S+: invalid-time \(writtenAt\)\n$/);
+  assert.doesNotMatch(r.stderr, /\n\s+at /);
 });

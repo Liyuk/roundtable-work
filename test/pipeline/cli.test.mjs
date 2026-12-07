@@ -15,6 +15,7 @@ import {
   loadUnitTemplate,
   main,
   productionUsageSpawn,
+  refusedMarkerPath,
   renderLaunchdPlist,
   renderSystemdUnit,
 } from '../../runtime/cli.ts';
@@ -73,11 +74,46 @@ test('rendered systemd unit uses on-failure restart, hourly burst of five, and s
   assert.match(unit, /^RestartPreventExitStatus=78$/m);
 });
 
-test('launchd plist keeps the daemon alive after abnormal exit', () => {
+test('launchd plist sets supervisor env, throttle 720, and keep-alive on failed exit', () => {
   const plist = renderLaunchdPlist({ workspace: '/ws', entry: '/pin/bin/roundtable' });
   assert.match(plist, /<key>KeepAlive<\/key>/);
   assert.match(plist, /<key>SuccessfulExit<\/key>\s*<false\/>/);
-  assert.match(plist, /<key>ThrottleInterval<\/key>\s*<integer>3600<\/integer>/);
+  assert.match(plist, /<key>ThrottleInterval<\/key>\s*<integer>720<\/integer>/);
+  assert.match(plist, /<key>ROUNDTABLE_SUPERVISOR<\/key>\s*<string>launchd<\/string>/);
+});
+
+test('launchd supervisor turns config refusal into exit 0 and a refused marker', async (t) => {
+  const layout = pinLayout(t);
+  const code = await main(['doctor', '--workspace', layout.workspace], {
+    entryPath: layout.entryPath,
+    env: {
+      ...process.env,
+      ROUNDTABLE_SUPERVISOR: 'launchd',
+      PATH: `${layout.pathEntries.join(':')}:${process.env.PATH}`,
+    },
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, 0);
+  const marker = readFileSync(refusedMarkerPath(layout.workspace), 'utf8');
+  assert.match(marker, /missing v2 forge client/);
+});
+
+test('doctor success removes a prior launchd refused marker', async (t) => {
+  const layout = pinLayout(t);
+  writeFileSync(refusedMarkerPath(layout.workspace), 'stale refusal\n');
+  const stubClients = async () => ({
+    forge: { listOpenIssues: async () => [], getIssue: async () => null, addComment: async () => {}, findPullRequestForBranch: async () => null, createPullRequest: async () => ({ number: 1 }) },
+    git: { ensureWorktree: async () => '/wt', pushBranch: async () => {}, checkoutHead: async () => {} },
+  });
+  const code = await main(['doctor', '--workspace', layout.workspace], {
+    entryPath: layout.entryPath,
+    env: { ...process.env, PATH: `${layout.pathEntries.join(':')}:${process.env.PATH}` },
+    resolveProductionClients: stubClients,
+    stdout: { write: () => {} },
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, 0);
+  assert.equal(existsSync(refusedMarkerPath(layout.workspace)), false);
 });
 
 test('init writes settings.json and an empty state directory', async (t) => {

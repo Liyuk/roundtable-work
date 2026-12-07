@@ -1,6 +1,6 @@
 /** v2 CLI: init, doctor, run, and status. */
 import { spawn } from 'node:child_process';
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
@@ -30,6 +30,9 @@ const USAGE = `usage: roundtable <command> [--workspace <path>]
   status [--workspace <path>] print the pinned version, the last journal record, and counters (starts no role)
 `;
 
+export const REFUSED_MARKER = 'refused';
+export const LAUNCHD_SUPERVISOR = 'launchd';
+
 const UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/roundtable.service', import.meta.url);
 const FORGE_MODULE = new URL('./forge-github.ts', import.meta.url);
 const GIT_MODULE = new URL('./git-github.ts', import.meta.url);
@@ -57,12 +60,7 @@ export const DEFAULT_SETTINGS: Settings = {
     autoPaths: [],
     silentPaths: [],
     testGlobs: ['test/**', '**/*.test.*', '**/*.spec.*'],
-    safetyPaths: [
-      'runtime/intake.ts', 'runtime/inbox.ts', 'runtime/pipeline.ts',
-      'runtime/completion.ts', 'runtime/outbox.ts', 'bin/roundtable.ts',
-      '.github/workflows/', 'scripts/rt-bench.mjs', 'scripts/rt-bench/',
-      'docs/autonomy-benchmark.md', 'docs/design/v2.md',
-    ],
+    safetyPaths: ['runtime/intake.ts', 'runtime/inbox.ts', 'runtime/pipeline.ts', 'runtime/completion.ts', 'runtime/outbox.ts', 'bin/roundtable.ts', '.github/workflows/', 'scripts/rt-bench.mjs', 'scripts/rt-bench/', 'docs/autonomy-benchmark.md', 'docs/design/v2.md'],
     requiredChecks: [],
   },
   upgrade: { follow: false },
@@ -106,9 +104,7 @@ export function renderLaunchdPlist(input: UnitInput): string {
   const esc = (value: string) => value.replace(/[<>&]/g, (c) => `&#${c.charCodeAt(0)};`);
   const row = (s: string) => `\t<string>${esc(s)}</string>`;
   return [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
-    '<plist version="1.0"><dict>',
+    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>',
     '\t<key>Label</key>', row('io.roundtable.drainer'),
     '\t<key>ProgramArguments</key>', '\t<array>',
     ...args.map((a) => `\t\t${row(a)}`),
@@ -117,29 +113,46 @@ export function renderLaunchdPlist(input: UnitInput): string {
     '\t<key>RunAtLoad</key>', '\t<true/>',
     '\t<key>KeepAlive</key>',
     '\t<dict><key>SuccessfulExit</key><false/></dict>',
-    '\t<key>ThrottleInterval</key>', '\t<integer>3600</integer>',
+    '\t<key>ThrottleInterval</key>', '\t<integer>720</integer>',
+    '\t<key>EnvironmentVariables</key>', '\t<dict>',
+    '\t\t<key>ROUNDTABLE_SUPERVISOR</key>', '\t\t<string>launchd</string>',
+    '\t</dict>',
     '</dict></plist>',
   ].join('\n') + '\n';
 }
 
-async function moduleExists(url: URL): Promise<boolean> {
+export function refusedMarkerPath(workspace: string): string {
+  return join(workspace, '.roundtable', 'state', REFUSED_MARKER);
+}
+
+export async function writeRefusedMarker(workspace: string, reason: string): Promise<void> {
+  const file = refusedMarkerPath(workspace);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, `${reason.trim()}\n`, 'utf8');
+}
+
+export async function clearRefusedMarker(workspace: string): Promise<void> {
   try {
-    await access(fileURLToPath(url), constants.F_OK);
-    return true;
-  } catch {
-    return false;
+    await rm(refusedMarkerPath(workspace));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
+}
+
+export async function finishConfigRefusal(workspace: string, env: NodeJS.ProcessEnv, reason: string): Promise<number> {
+  if (env.ROUNDTABLE_SUPERVISOR !== LAUNCHD_SUPERVISOR) return CONFIG_REFUSAL;
+  await writeRefusedMarker(workspace, reason);
+  return 0;
 }
 
 export async function resolveProductionClients(
   workspace: string,
 ): Promise<{ forge: NonNullable<RunContext['forge']>; git: GitClient }> {
-  if (!(await moduleExists(FORGE_MODULE))) {
-    throw new ConfigRefusal('missing v2 forge client (runtime/forge-github.ts)');
-  }
-  if (!(await moduleExists(GIT_MODULE))) {
-    throw new ConfigRefusal('missing v2 git client (runtime/git-github.ts)');
-  }
+  const exists = async (url: URL) => {
+    try { await access(fileURLToPath(url), constants.F_OK); return true; } catch { return false; }
+  };
+  if (!(await exists(FORGE_MODULE))) throw new ConfigRefusal('missing v2 forge client (runtime/forge-github.ts)');
+  if (!(await exists(GIT_MODULE))) throw new ConfigRefusal('missing v2 git client (runtime/git-github.ts)');
   const forgeMod = await import('./forge-github.ts');
   const gitMod = await import('./git-github.ts');
   return {
@@ -157,28 +170,13 @@ export function productionUsageSpawn(workspace: string, spawnFn: ProcessSpawn): 
   return (command, args, options = {}) => spawnFn(command, args, { ...options, cwd: workspace });
 }
 
-async function pinnedVersionLabel(entryPath: string): Promise<string> {
-  const installRoot = dirname(dirname(entryPath));
-  try {
-    const pkg = JSON.parse(await readFile(join(installRoot, 'package.json'), 'utf8'));
-    if (typeof pkg?.version === 'string') return pkg.version;
-  } catch {
-    /* fall through */
-  }
-  return 'unknown';
-}
-
-async function assertGitWorkspace(workspace: string): Promise<void> {
+async function resolveWorkspace(cwd: string, flag: string | undefined): Promise<string> {
+  const workspace = resolve(cwd, flag ?? '.');
   try {
     await access(join(workspace, '.git'), constants.F_OK);
   } catch {
     throw new Error('not a git work tree');
   }
-}
-
-async function resolveWorkspace(cwd: string, flag: string | undefined): Promise<string> {
-  const workspace = resolve(cwd, flag ?? '.');
-  await assertGitWorkspace(workspace);
   return workspace;
 }
 
@@ -192,11 +190,7 @@ export async function buildProductionRunContext(
   const spawnFn = childSpawn(deps.spawnFn, env);
   const pathEntries = (env.PATH ?? '').split(delimiter).filter(Boolean);
 
-  const native: NativeRunner = deps.native ?? {
-    run: async () => {
-      throw new ConfigRefusal('missing native runner for native role');
-    },
-  };
+  const native: NativeRunner = deps.native ?? { run: async () => { throw new ConfigRefusal('missing native runner'); } };
 
   const clients = deps.forge && deps.git
     ? { forge: deps.forge, git: deps.git }
@@ -222,7 +216,11 @@ async function printStatus(workspace: string, entryPath: string, stdout: NodeJS.
   const inbox = openInbox(workspace);
   const rows = inbox.rows();
   const last = rows.length ? rows[rows.length - 1] : null;
-  const version = await pinnedVersionLabel(entryPath);
+  let version = 'unknown';
+  try {
+    const pkg = JSON.parse(await readFile(join(dirname(dirname(entryPath)), 'package.json'), 'utf8'));
+    if (typeof pkg?.version === 'string') version = pkg.version;
+  } catch { /* unknown pin label */ }
   const pollCount = rows.filter((r) => r.kind === 'poll').length;
   const claimCount = rows.filter((r) => r.kind === 'claim').length;
   stdout.write(`version: ${version}\n`);
@@ -298,7 +296,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       try {
         const settings = await loadSettings(workspace);
         const pathEntries = (env.PATH ?? '').split(delimiter).filter(Boolean);
-        const native: NativeRunner = deps.native ?? { run: async () => { throw new ConfigRefusal('missing native runner for native role'); } };
+        const native: NativeRunner = deps.native ?? { run: async () => { throw new ConfigRefusal('missing native runner'); } };
         await pipelineDoctor({
           workspace,
           entryPath,
@@ -307,12 +305,13 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           native,
         });
         await (deps.resolveProductionClients ?? resolveProductionClients)(workspace);
+        await clearRefusedMarker(workspace);
         stdout.write(`roundtable doctor: ok (${settings.e2e.checkName})\n`);
         return 0;
       } catch (err) {
         if (err instanceof ConfigRefusal) {
           stderr.write(`roundtable doctor: ${err.message}\n`);
-          return CONFIG_REFUSAL;
+          return await finishConfigRefusal(workspace, env, err.message);
         }
         throw err;
       }
@@ -325,7 +324,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       } catch (err) {
         if (err instanceof ConfigRefusal) {
           stderr.write(`roundtable run: ${err.message}\n`);
-          return CONFIG_REFUSAL;
+          return await finishConfigRefusal(workspace, env, err.message);
         }
         throw err;
       }
@@ -345,7 +344,9 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       const delay = (ms: number) => new Promise<void>((resolveDelay) => { setTimeout(resolveDelay, ms); });
       for (;;) {
         const code = await runLoopFn({ ...ctx, spawn: guardSpawn, usageSpawn: ctx.usageSpawn });
-        if (code === CONFIG_REFUSAL) return CONFIG_REFUSAL;
+        if (code === CONFIG_REFUSAL) {
+          return await finishConfigRefusal(workspace, env, 'configuration refused');
+        }
         if (code !== 0) return code;
         if (deps.runOnce) return 0;
         await delay(ctx.settings.limits.pollMs);
@@ -356,11 +357,6 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       return printStatus(workspace, entryPath, stdout);
     },
   };
-
-  if (!Object.hasOwn(commands, cmd)) {
-    stderr.write(USAGE);
-    return 2;
-  }
 
   try {
     return await commands[cmd]();

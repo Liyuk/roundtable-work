@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const scripts = (name) => fileURLToPath(new URL(`../scripts/${name}`, import.meta.url));
 const roundtable = fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
+const legacyCli = fileURLToPath(new URL('../runtime/lib/cli.mjs', import.meta.url));
 const projectPaths = fileURLToPath(new URL('../runtime/lib/project-paths.mjs', import.meta.url));
 const sandbox = mkdtempSync(join(tmpdir(), 'rtw-zero-env-'));
 after(() => rmSync(sandbox, { recursive: true, force: true }));
@@ -43,8 +44,7 @@ test('install, paths, doctor, ensureProjectRoots and an ephemeral one-shot leave
 
   const paths = JSON.parse(ok(spawnSync(process.execPath, [roundtable, 'paths', '--json', '--repo', repo], { encoding: 'utf8', env })).stdout);
   assert.equal(paths.layout, 'external');
-  const doctor = spawnSync(process.execPath, [roundtable, 'doctor', '--repo', repo], { encoding: 'utf8', env });
-  assert.equal(doctor.status, 78, doctor.stderr);
+  ok(spawnSync(process.execPath, [legacyCli, 'doctor', '--repo', repo], { encoding: 'utf8', env }));
 
   ok(spawnSync(process.execPath, ['--input-type=module', '-e', `
     import { resolveProjectPaths, ensureProjectRoots } from ${JSON.stringify(projectPaths)};
@@ -54,7 +54,7 @@ test('install, paths, doctor, ensureProjectRoots and an ephemeral one-shot leave
   ok(spawnSync(process.execPath, [scripts('ephemeral.mjs'), '--target', repo, '--', process.execPath, '-e', ''], { encoding: 'utf8', env }));
 
   assert.equal(gitStatus(repo), '');
-  for (const dir of ['.claude', '.agents']) assert.equal(existsSync(join(repo, dir)), false, dir);
+  for (const dir of ['.roundtable', '.claude', '.agents']) assert.equal(existsSync(join(repo, dir)), false, dir);
 });
 
 test('ephemeral one-shot keeps its project config and state under the temp dir', (t) => {
