@@ -1,0 +1,239 @@
+/** Pin upgrade one-shot and rollback helpers — D14. */
+import { access, mkdir, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+
+import { openInbox, type InboxHandle } from './inbox.ts';
+import { runJournalStep, type Settings } from './pipeline.ts';
+
+export const PACKAGE_BIN = 'bin/roundtable.ts';
+export const CURRENT_LINK = 'current';
+export const UPGRADE_RESTART_EXIT = 75;
+export const STARTS_JOURNAL = 'starts.jsonl';
+export const START_LIMIT_HOUR_MS = 3_600_000;
+/** launchd has no StartLimitBurst; the 6th start within an hour triggers rollback. */
+export const LAUNCHD_START_BURST = 5;
+
+export function upgradeJournalId(sha: string): string {
+  return `upgrade:${sha}`;
+}
+
+export function rollbackJournalId(restoredSha: string): string {
+  return `upgrade:rollback:${restoredSha}`;
+}
+
+export function releasesRootForEntry(entryPath: string): string {
+  return dirname(dirname(dirname(entryPath)));
+}
+
+export function unitEntryPath(releasesRoot: string): string {
+  return join(releasesRoot, CURRENT_LINK, PACKAGE_BIN);
+}
+
+export function candidateInstallDir(releasesRoot: string, sha: string): string {
+  return join(releasesRoot, sha);
+}
+
+export function candidateEntryPath(releasesRoot: string, sha: string): string {
+  return join(candidateInstallDir(releasesRoot, sha), PACKAGE_BIN);
+}
+
+export async function readActiveSha(releasesRoot: string): Promise<string | null> {
+  try {
+    const text = (await readFile(join(releasesRoot, 'active'), 'utf8')).trim();
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function writeActiveSha(releasesRoot: string, sha: string): Promise<void> {
+  await mkdir(releasesRoot, { recursive: true });
+  await writeFile(join(releasesRoot, 'active'), `${sha}\n`, 'utf8');
+}
+
+export async function writePreviousSha(releasesRoot: string, sha: string): Promise<void> {
+  await mkdir(releasesRoot, { recursive: true });
+  await writeFile(join(releasesRoot, 'previous'), `${sha}\n`, 'utf8');
+}
+
+export async function readPreviousSha(releasesRoot: string): Promise<string | null> {
+  try {
+    const text = (await readFile(join(releasesRoot, 'previous'), 'utf8')).trim();
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolvePinnedSha(entryPath: string, releasesRoot: string): Promise<string> {
+  const active = await readActiveSha(releasesRoot);
+  if (active) return active;
+  const installName = basename(dirname(dirname(entryPath)));
+  if (installName !== CURRENT_LINK) return installName;
+  try {
+    const target = await readlink(join(releasesRoot, CURRENT_LINK));
+    return basename(target);
+  } catch {
+    return installName;
+  }
+}
+
+export async function swapCurrentSymlink(releasesRoot: string, sha: string): Promise<void> {
+  await mkdir(releasesRoot, { recursive: true });
+  const linkPath = join(releasesRoot, CURRENT_LINK);
+  const tmp = join(releasesRoot, `.current.tmp-${process.pid}`);
+  try {
+    await rm(tmp, { force: true });
+  } catch { /* absent temp link */ }
+  await symlink(sha, tmp);
+  try {
+    await rename(tmp, linkPath);
+  } catch (err) {
+    await rm(tmp, { force: true });
+    throw err;
+  }
+}
+
+async function installDirExists(dir: string): Promise<boolean> {
+  try {
+    await access(dir, constants.F_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export type UpgradeForge = {
+  defaultBranchHead(): Promise<string>;
+  createIssue(input: { title: string; body: string; labels: readonly string[] }): Promise<{ number: number }>;
+};
+
+export type UpgradeHooks = {
+  installCandidate(sha: string, destDir: string): Promise<void>;
+  runDoctor(entryPath: string, workspace: string): Promise<void>;
+  runSmoke(entryPath: string): Promise<void>;
+  removeCandidate(destDir: string): Promise<void>;
+};
+
+export type UpgradeRunDeps = {
+  workspace: string;
+  entryPath: string;
+  settings: Settings;
+  releasesRoot: string;
+  pinnedSha: string;
+  forge: UpgradeForge;
+  hooks: UpgradeHooks;
+  inbox?: InboxHandle;
+};
+
+function upgradeFailureBody(sha: string, step: string, detail: string): string {
+  return [
+    'Roundtable pin upgrade failed checks and the candidate was removed.',
+    `Candidate: ${sha}`,
+    `Step: ${step}`,
+    detail.trim(),
+  ].join('\n\n');
+}
+
+function failureStep(message: string): string {
+  if (message.startsWith('smoke:')) return 'smoke';
+  if (message.startsWith('doctor:')) return 'doctor';
+  if (message.startsWith('install:')) return 'install';
+  return 'install';
+}
+
+export async function runUpgradeOneShot(deps: UpgradeRunDeps): Promise<'upgraded' | 'skipped' | 'failed'> {
+  if (!deps.settings.upgrade.follow) return 'skipped';
+
+  let head: string;
+  try {
+    head = await deps.forge.defaultBranchHead();
+  } catch {
+    return 'skipped';
+  }
+  if (head === deps.pinnedSha) return 'skipped';
+
+  const inbox = deps.inbox ?? openInbox(deps.workspace);
+  const journalId = upgradeJournalId(head);
+  if (inbox.applied(journalId)) return 'skipped';
+
+  const destDir = candidateInstallDir(deps.releasesRoot, head);
+  const candidateEntry = candidateEntryPath(deps.releasesRoot, head);
+  let outcome: 'upgraded' | 'failed' = 'failed';
+
+  await runJournalStep(inbox, { id: journalId, kind: 'upgrade', body: { sha: head } }, async () => {
+    try {
+      await deps.hooks.installCandidate(head, destDir);
+      await deps.hooks.runDoctor(candidateEntry, deps.workspace);
+      await deps.hooks.runSmoke(candidateEntry);
+      await writePreviousSha(deps.releasesRoot, deps.pinnedSha);
+      await writeActiveSha(deps.releasesRoot, head);
+      await swapCurrentSymlink(deps.releasesRoot, head);
+      outcome = 'upgraded';
+    } catch (err) {
+      if (await installDirExists(destDir)) {
+        await deps.hooks.removeCandidate(destDir);
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      await deps.forge.createIssue({
+        title: 'Roundtable pin upgrade refused',
+        body: upgradeFailureBody(head, failureStep(message), message),
+        labels: ['type:bug', 'rt:self'],
+      });
+      outcome = 'failed';
+    }
+  });
+
+  return outcome;
+}
+
+export type RollbackDeps = {
+  workspace: string;
+  releasesRoot: string;
+  failedSha: string;
+  forge: UpgradeForge;
+  inbox?: InboxHandle;
+};
+
+export async function runPinRollback(deps: RollbackDeps): Promise<boolean> {
+  const previous = await readPreviousSha(deps.releasesRoot);
+  if (!previous) return false;
+
+  const inbox = deps.inbox ?? openInbox(deps.workspace);
+  const journalId = rollbackJournalId(previous);
+  if (inbox.applied(journalId)) return false;
+
+  await runJournalStep(inbox, { id: journalId, kind: 'upgrade_rollback', body: { previous, failedSha: deps.failedSha } }, async () => {
+    await writeActiveSha(deps.releasesRoot, previous);
+    await swapCurrentSymlink(deps.releasesRoot, previous);
+    await deps.forge.createIssue({
+      title: 'Roundtable pin rolled back after restart budget',
+      body: [
+        'The upgraded pin exhausted the unit start limit.',
+        `Failed pin: ${deps.failedSha}`,
+        `Active pin restored to: ${previous}`,
+      ].join('\n\n'),
+      labels: ['type:bug', 'rt:self'],
+    });
+  });
+  return true;
+}
+
+export async function recordSupervisedStart(workspace: string, now = Date.now()): Promise<number> {
+  const path = join(workspace, '.roundtable', 'state', STARTS_JOURNAL);
+  await mkdir(dirname(path), { recursive: true });
+  let prior: number[] = [];
+  try {
+    const text = await readFile(path, 'utf8');
+    prior = text.split(/\r?\n/).filter(Boolean).map((line) => Number(line)).filter((n) => !Number.isNaN(n));
+  } catch { /* first start */ }
+  const kept = prior.filter((at) => now - at < START_LIMIT_HOUR_MS);
+  kept.push(now);
+  await writeFile(path, kept.map((at) => `${at}\n`).join(''));
+  return kept.length;
+}
+
+export function supervisedStartLimitExceeded(startsInWindow: number): boolean {
+  return startsInWindow > LAUNCHD_START_BURST;
+}

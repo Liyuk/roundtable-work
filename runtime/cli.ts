@@ -20,20 +20,32 @@ import {
   type Settings,
 } from './pipeline.ts';
 import type { ProcessSpawn } from './types.ts';
+import {
+  recordSupervisedStart,
+  releasesRootForEntry,
+  resolvePinnedSha,
+  runPinRollback,
+  supervisedStartLimitExceeded,
+  UPGRADE_RESTART_EXIT,
+  type UpgradeForge,
+  type UpgradeHooks,
+} from './upgrade.ts';
 
-const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status']);
+const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback']);
 
 const USAGE = `usage: roundtable <command> [--workspace <path>]
-  init [--workspace <path>]   write .roundtable/settings.json and an empty state directory
-  doctor [--workspace <path>] validate settings, harness, and production dependencies (exit 78 on failure)
-  run [--workspace <path>]    doctor, then the queue-draining daemon
-  status [--workspace <path>] print the pinned version, the last journal record, and counters (starts no role)
+  init [--workspace <path>]       write .roundtable/settings.json and an empty state directory
+  doctor [--workspace <path>]     validate settings, harness, and production dependencies (exit 78 on failure)
+  run [--workspace <path>]        doctor, then the queue-draining daemon
+  rollback [--workspace <path>]   restore the previous pin after a failed upgrade (oneshot)
+  status [--workspace <path>]     print the pinned version, the last journal record, and counters (starts no role)
 `;
 
 export const REFUSED_MARKER = 'refused';
 export const LAUNCHD_SUPERVISOR = 'launchd';
 
 const UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/roundtable.service', import.meta.url);
+const ROLLBACK_UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/roundtable-rollback.service', import.meta.url);
 const FORGE_MODULE = new URL('./forge-github.ts', import.meta.url);
 const GIT_MODULE = new URL('./git-github.ts', import.meta.url);
 
@@ -97,6 +109,10 @@ export function renderSystemdUnit(input: UnitInput, template = ''): string {
 
 export async function loadUnitTemplate(): Promise<string> {
   return readFile(fileURLToPath(UNIT_TEMPLATE_URL), 'utf8');
+}
+
+export async function loadRollbackUnitTemplate(): Promise<string> {
+  return readFile(fileURLToPath(ROLLBACK_UNIT_TEMPLATE_URL), 'utf8');
 }
 
 export function renderLaunchdPlist(input: UnitInput): string {
@@ -170,6 +186,82 @@ export function productionUsageSpawn(workspace: string, spawnFn: ProcessSpawn): 
   return (command, args, options = {}) => spawnFn(command, args, { ...options, cwd: workspace });
 }
 
+const SMOKE_TEST = 'test/pipeline/prove.test.mjs';
+
+function spawnExit(spawnFn: ProcessSpawn, command: string, args: string[], options: Parameters<ProcessSpawn>[2] = {}) {
+  return new Promise<number>((resolveCode, reject) => {
+    const child = spawnFn(command, args, options);
+    child.on('error', reject);
+    child.on('exit', (code) => resolveCode(code ?? 1));
+  });
+}
+
+async function installPinFromGit(workspace: string, sha: string, destDir: string, spawnFn: ProcessSpawn): Promise<void> {
+  await rm(destDir, { recursive: true, force: true });
+  await mkdir(destDir, { recursive: true });
+  const gitBase = ['-C', workspace];
+  if (await spawnExit(spawnFn, 'git', [...gitBase, 'fetch', 'origin', sha]) !== 0) {
+    throw new Error(`install: git fetch exit nonzero for ${sha}`);
+  }
+  const tar = spawnFn('tar', ['-x', '-C', destDir], { stdio: ['pipe', 'inherit', 'inherit'] });
+  const git = spawnFn('git', [...gitBase, 'archive', sha], { stdio: ['ignore', 'pipe', 'inherit'] });
+  git.stdout?.pipe(tar.stdin!);
+  const codes = await new Promise<{ git: number; tar: number }>((resolveCodes, reject) => {
+    let gitCode: number | null = null;
+    let tarCode: number | null = null;
+    const finish = () => {
+      if (gitCode === null || tarCode === null) return;
+      resolveCodes({ git: gitCode, tar: tarCode });
+    };
+    git.on('error', reject);
+    tar.on('error', reject);
+    git.on('close', (c) => { gitCode = c ?? 1; finish(); });
+    tar.on('close', (c) => { tarCode = c ?? 1; finish(); });
+  });
+  if (codes.git !== 0) throw new Error(`install: git archive exit ${codes.git}`);
+  if (codes.tar !== 0) throw new Error(`install: tar exit ${codes.tar}`);
+}
+
+export function buildUpgradeHooks(workspace: string, spawnFn: ProcessSpawn): UpgradeHooks {
+  return {
+    async installCandidate(sha, destDir) {
+      await installPinFromGit(workspace, sha, destDir, spawnFn);
+    },
+    async runDoctor(entryPath, ws) {
+      const code = await new Promise<number>((resolveCode) => {
+        spawn(process.execPath, [entryPath, 'doctor', '--workspace', ws], { stdio: 'inherit' })
+          .on('exit', (c) => resolveCode(c ?? 1));
+      });
+      if (code === CONFIG_REFUSAL || code !== 0) {
+        throw new Error(`doctor: exit ${code}`);
+      }
+    },
+    async runSmoke(entryPath) {
+      const installRoot = dirname(dirname(entryPath));
+      const code = await new Promise<number>((resolveCode) => {
+        spawn(process.execPath, ['--test', SMOKE_TEST], { cwd: installRoot, stdio: 'inherit' })
+          .on('exit', (c) => resolveCode(c ?? 1));
+      });
+      if (code !== 0) throw new Error(`smoke: exit ${code}`);
+    },
+    async removeCandidate(destDir) {
+      await rm(destDir, { recursive: true, force: true });
+    },
+  };
+}
+
+function upgradeForgeFromClients(
+  forge: NonNullable<RunContext['forge']>,
+): UpgradeForge | null {
+  const headFn = (forge as UpgradeForge).defaultBranchHead;
+  const createIssue = (forge as { createIssue?: UpgradeForge['createIssue'] }).createIssue;
+  if (typeof headFn !== 'function' || typeof createIssue !== 'function') return null;
+  return {
+    defaultBranchHead: () => headFn.call(forge),
+    createIssue: (input) => createIssue.call(forge, input),
+  };
+}
+
 async function resolveWorkspace(cwd: string, flag: string | undefined): Promise<string> {
   const workspace = resolve(cwd, flag ?? '.');
   try {
@@ -198,6 +290,9 @@ export async function buildProductionRunContext(
 
   const adapterSpawn = productionUsageSpawn(workspace, spawnFn);
 
+  const upgradeHooks = buildUpgradeHooks(workspace, spawnFn);
+  const upgradeForge = upgradeForgeFromClients(clients.forge);
+
   return {
     workspace,
     entryPath,
@@ -209,6 +304,8 @@ export async function buildProductionRunContext(
     spawn: adapterSpawn,
     usageSpawn: productionUsageSpawn(workspace, spawnFn),
     parentEnv: env,
+    upgradeHooks,
+    upgradeForge: upgradeForge ?? undefined,
   };
 }
 
@@ -316,8 +413,53 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         throw err;
       }
     },
+    async rollback() {
+      const workspace = await resolveWorkspace(cwd, workspaceFlag);
+      const releasesRoot = releasesRootForEntry(entryPath);
+      const failedSha = await resolvePinnedSha(entryPath, releasesRoot);
+      const clients = deps.forge && deps.git
+        ? { forge: deps.forge }
+        : await (deps.resolveProductionClients ?? resolveProductionClients)(workspace);
+      const upgradeForge = upgradeForgeFromClients(clients.forge);
+      if (!upgradeForge) {
+        stderr.write('roundtable rollback: missing forge client\n');
+        return 1;
+      }
+      const ok = await runPinRollback({
+        workspace,
+        releasesRoot,
+        failedSha,
+        forge: upgradeForge,
+      });
+      if (!ok) {
+        stderr.write('roundtable rollback: no previous pin to restore\n');
+        return 1;
+      }
+      stdout.write('roundtable rollback: restored previous pin\n');
+      return 0;
+    },
     async run() {
       const workspace = await resolveWorkspace(cwd, workspaceFlag);
+      if (env.ROUNDTABLE_SUPERVISOR === LAUNCHD_SUPERVISOR) {
+        const starts = await recordSupervisedStart(workspace);
+        if (supervisedStartLimitExceeded(starts)) {
+          const releasesRoot = releasesRootForEntry(entryPath);
+          const failedSha = await resolvePinnedSha(entryPath, releasesRoot);
+          const clients = deps.forge && deps.git
+            ? { forge: deps.forge }
+            : await (deps.resolveProductionClients ?? resolveProductionClients)(workspace);
+          const upgradeForge = upgradeForgeFromClients(clients.forge);
+          if (upgradeForge) {
+            await runPinRollback({
+              workspace,
+              releasesRoot,
+              failedSha,
+              forge: upgradeForge,
+            });
+          }
+          return UPGRADE_RESTART_EXIT;
+        }
+      }
       let ctx: RunContext;
       try {
         ctx = await buildProductionRunContext(workspace, entryPath, { ...deps, spawnFn });
@@ -347,6 +489,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         if (code === CONFIG_REFUSAL) {
           return await finishConfigRefusal(workspace, env, 'configuration refused');
         }
+        if (code === UPGRADE_RESTART_EXIT) return code;
         if (code !== 0) return code;
         if (deps.runOnce) return 0;
         await delay(ctx.settings.limits.pollMs);

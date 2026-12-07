@@ -5,6 +5,14 @@ import { tmpdir } from 'node:os';
 import { delimiter, join, relative, resolve } from 'node:path';
 
 import { buildPrompt, poll, type ForgeClient, type ForgeIssue, type GitClient, type PollContext } from './intake.ts';
+import {
+  releasesRootForEntry,
+  resolvePinnedSha,
+  runUpgradeOneShot,
+  UPGRADE_RESTART_EXIT,
+  type UpgradeForge,
+  type UpgradeHooks,
+} from './upgrade.ts';
 import { openInbox, type InboxRow } from './inbox.ts';
 import type {
   AdapterNativeRunner,
@@ -65,6 +73,8 @@ export interface DoctorDeps {
 }
 
 export type RunContext = DoctorDeps & PollContext & {
+  upgradeHooks?: UpgradeHooks;
+  upgradeForge?: UpgradeForge;
   usagePercent?: () => Promise<number | null>;
   /** Test hook: fixed pause-window key instead of parsing usage JSON or the ISO week. */
   usagePauseWindowKey?: string;
@@ -401,6 +411,27 @@ export async function runLoop(ctx: RunContext): Promise<number> {
   } catch (err) {
     if (err instanceof ConfigRefusal) return CONFIG_REFUSAL;
     throw err;
+  }
+
+  if (
+    ctx.settings.upgrade.follow
+    && ctx.workspace
+    && ctx.upgradeHooks
+    && ctx.upgradeForge
+    && ctx.entryPath
+  ) {
+    const releasesRoot = releasesRootForEntry(ctx.entryPath);
+    const pinnedSha = await resolvePinnedSha(ctx.entryPath, releasesRoot);
+    const upgradeOutcome = await runUpgradeOneShot({
+      workspace: ctx.workspace,
+      entryPath: ctx.entryPath,
+      settings: ctx.settings,
+      releasesRoot,
+      pinnedSha,
+      forge: ctx.upgradeForge,
+      hooks: ctx.upgradeHooks,
+    });
+    if (upgradeOutcome === 'upgraded') return UPGRADE_RESTART_EXIT;
   }
 
   const usage = await readWeeklyUsage(ctx);
