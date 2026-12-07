@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CONFIG_REFUSAL, runLoop } from '../../runtime/pipeline.ts';
+import { CONFIG_REFUSAL, doctor, runLoop } from '../../runtime/pipeline.ts';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -139,6 +139,26 @@ test('doctor pass enters the loop once and polls', async (t) => {
   const { code, polled } = await runWith(layout, validSettings());
   assert.equal(code, 0);
   assert.equal(polled.value, true);
+});
+
+test('doctor with dispatch grok roles never invokes the native runner', async (t) => {
+  const layout = layoutFor(t);
+  const settings = validSettings();
+  let nativeCalled = false;
+  const native = {
+    run: async () => {
+      nativeCalled = true;
+      throw new Error('native stub must not run for dispatch roles');
+    },
+  };
+  await doctor({
+    workspace: layout.workspace,
+    entryPath: layout.entryPath,
+    settings,
+    pathEntries: layout.pathEntries,
+    native,
+  });
+  assert.equal(nativeCalled, false);
 });
 
 function layoutFor(t) {
