@@ -2,6 +2,7 @@
 import {
   closeSync,
   existsSync,
+  ftruncateSync,
   fsyncSync,
   mkdirSync,
   openSync,
@@ -39,7 +40,7 @@ export function openInbox(root: string, { stateDir = defaultStateDir(root) } = {
   const rows = new Map<string, StoredRow>();
   const applied = new Set<string>();
 
-  for (const line of loadLines(file)) {
+  for (const line of recoverJournal(file)) {
     if (line.type === 'row') {
       rows.set(line.id, { id: line.id, kind: line.kind, body: line.body, at: line.at });
     } else {
@@ -107,22 +108,53 @@ export function openInbox(root: string, { stateDir = defaultStateDir(root) } = {
   };
 }
 
-function loadLines(file: string): Line[] {
+function recoverJournal(file: string): Line[] {
   if (!existsSync(file)) return [];
-  const chunks = readFileSync(file, 'utf8').split('\n').filter((line) => line.length > 0);
+  const buf = readFileSync(file);
+  if (buf.length === 0) return [];
+
   const out: Line[] = [];
-  for (let i = 0; i < chunks.length; i++) {
-    let line: Line;
-    try {
-      line = JSON.parse(chunks[i]) as Line;
-    } catch (error) {
-      if (i === chunks.length - 1) continue;
-      throw error;
+  let start = 0;
+  let validEnd = 0;
+
+  while (start < buf.length) {
+    const newline = buf.indexOf(0x0a, start);
+    if (newline === -1) break;
+    const slice = buf.subarray(start, newline);
+    start = newline + 1;
+    if (slice.length === 0) {
+      validEnd = start;
+      continue;
     }
-    if (line.type !== 'row' && line.type !== 'applied') {
-      throw new TypeError(`unknown inbox record type: ${(line as { type?: string }).type}`);
-    }
-    out.push(line);
+    out.push(parseLine(slice));
+    validEnd = start;
+  }
+
+  if (validEnd < buf.length) {
+    truncateJournal(file, validEnd);
   }
   return out;
+}
+
+function parseLine(slice: Buffer): Line {
+  let line: Line;
+  try {
+    line = JSON.parse(slice.toString('utf8')) as Line;
+  } catch (error) {
+    throw error;
+  }
+  if (line.type !== 'row' && line.type !== 'applied') {
+    throw new TypeError(`unknown inbox record type: ${(line as { type?: string }).type}`);
+  }
+  return line;
+}
+
+function truncateJournal(file: string, length: number) {
+  const fd = openSync(file, 'r+');
+  try {
+    ftruncateSync(fd, length);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }

@@ -70,12 +70,16 @@ test('a kill between append and effect applies the effect once on replay', async
 test('a torn final line from a crash mid-write is ignored on restart', () => {
   const root = mkdtempSync(join(tmpdir(), 'rt-v2-journal-'));
   const row = { id: 'pr:feature-branch', kind: 'pr', body: { branch: 'feature-branch' } };
+  const timer = { id: 'timer:due:2', kind: 'timer', body: {} };
+  const after = { id: 'fix:req:1', kind: 'fix', body: { signature: 'suite-fail' } };
   const inbox = openInbox(root);
   assert.equal(inbox.append(row), true);
   appendFileSync(inbox.path, '{"type":"row","id":"timer:due:2","kind":"timer","body":{},');
   const reopened = openInbox(root);
   assert.deepEqual(reopened.rows(), [row]);
-  assert.equal(reopened.append({ id: 'timer:due:2', kind: 'timer', body: {} }), true);
+  assert.equal(reopened.append(timer), true);
+  assert.equal(reopened.append(after), true);
+  assert.deepEqual(openInbox(root).rows(), [row, timer, after]);
 });
 
 test('a corrupt line in the middle of the journal still fails closed', () => {
