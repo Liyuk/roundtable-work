@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkCodex, checkDisk, checkGhAuth, checkPi, exitsZero, runHostChecks } from '../runtime/lib/host-checks.mjs';
 
-const BIN = fileURLToPath(new URL('../bin/roundtable', import.meta.url));
+const BIN = fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
 const GIB = 1024 ** 3;
 const PI_SMOKE = 'pi -p --no-session --no-tools Reply with OK';
 
