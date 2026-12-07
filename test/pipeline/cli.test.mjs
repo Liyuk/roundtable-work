@@ -259,10 +259,10 @@ test('production usage spawn passes the project root as cwd', () => {
     return { on: () => {}, kill() {}, stdout: { on: () => {} } };
   };
   const wrapped = productionUsageSpawn('/project/root', base);
-  wrapped('grok', ['usage', '--output-format', 'json'], {});
+  wrapped('grok', ['usage', '--json'], {});
   assert.equal(calls.length, 1);
   assert.equal(calls[0].options.cwd, '/project/root');
-  assert.deepEqual(calls[0].args, ['usage', '--output-format', 'json']);
+  assert.deepEqual(calls[0].args, ['usage', '--json']);
 });
 
 test('run does not start the host scheduler or legacy rtd entry', async (t) => {

@@ -93,6 +93,11 @@ export interface GitClient {
   checkoutHead(worktree: string, head: string): Promise<void>;
 }
 
+export type PollCycleStats = {
+  eligibleCount: number;
+  claimedIssue: number | null;
+};
+
 export type PollContext = PollHook & {
   workspace?: string;
   settings?: Settings;
@@ -143,9 +148,10 @@ export function isAdmittedChild(issue: ForgeIssue, parent: ForgeIssue | null): b
   return issueHasLabel(parent, 'rt:requirement');
 }
 
-export async function poll(ctx: PollContext = {}): Promise<void> {
+export async function poll(ctx: PollContext = {}): Promise<PollCycleStats> {
+  const stats: PollCycleStats = { eligibleCount: 0, claimedIssue: null };
   if (ctx.polled) ctx.polled.value = true;
-  if (!ctx.forge || !ctx.workspace) return;
+  if (!ctx.forge || !ctx.workspace) return stats;
 
   const inbox = openInbox(ctx.workspace);
   const issues = [...(await ctx.forge.listOpenIssues())].sort((a, b) => a.number - b.number);
@@ -175,13 +181,14 @@ export async function poll(ctx: PollContext = {}): Promise<void> {
         await ctx.forge.listDefaultBranchCheckRuns(),
         pollMergeRequiredCheckNames(ctx.settings),
       );
-      if (phase === 'red') return;
+      if (phase === 'red') return stats;
     }
 
     const reqNum = parseRequirementNumber(body);
     const parent = reqNum == null ? null : await ctx.forge.getIssue(reqNum);
     if (!isAdmittedChild(issue, parent)) continue;
-    if (hasActiveClaim(inbox)) return;
+    stats.eligibleCount += 1;
+    if (hasActiveClaim(inbox)) return stats;
 
     const claimId = `claim:issue:${issue.number}`;
     if (
@@ -191,10 +198,12 @@ export async function poll(ctx: PollContext = {}): Promise<void> {
         body: { issue: issue.number },
       })
     ) {
+      stats.claimedIssue = issue.number;
       if (ctx.claimIssue) ctx.claimIssue.value = issue.number;
-      return;
+      return stats;
     }
   }
+  return stats;
 }
 
 export type MergeTier = "auto-silent" | "approve-first";

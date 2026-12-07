@@ -1,6 +1,6 @@
 /**
  * D12 scratch proof: Discussion-derived queue through D11 plus D7/D9 kill drills.
- * grok usage JSON shape: { plan: { weeklyLimit: { percent: number } } } } (raw object, not RoleResult).
+ * grok usage JSON: grok 2.0.13 uses { usedPercent, plan: string }; legacy tests use nested plan.weeklyLimit.percent.
  */
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -375,7 +375,7 @@ test('grok usage spawn uses the workspace as cwd and raw plan JSON', async (t) =
   const percent = await readWeeklyUsagePercent(runCtx(layout, world));
   assert.equal(percent, 44);
   assert.equal(world.state.usageSpawnCalls.length, 1);
-  assert.deepEqual(world.state.usageSpawnCalls[0].args, ['usage', '--output-format', 'json']);
+  assert.deepEqual(world.state.usageSpawnCalls[0].args, ['usage', '--json']);
   assert.equal(world.state.usageSpawnCalls[0].cwd, layout.workspace);
 });
 
