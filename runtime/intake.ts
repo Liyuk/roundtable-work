@@ -20,6 +20,7 @@ export interface ForgeClient {
   addComment(number: number, body: string): Promise<void>;
   findPullRequestForBranch(branch: string): Promise<{ number: number; headSha: string } | null>;
   createPullRequest(input: { branch: string; title: string; body: string }): Promise<{ number: number }>;
+  isDefaultBranchGreen?(): Promise<boolean>;
 }
 
 export interface GitClient {
@@ -95,6 +96,9 @@ export async function poll(ctx: PollContext = {}): Promise<void> {
     }
 
     if (ctx.usagePaused?.value) continue;
+    if (typeof ctx.forge.isDefaultBranchGreen === 'function' && !(await ctx.forge.isDefaultBranchGreen())) {
+      return;
+    }
 
     const reqNum = parseRequirementNumber(body);
     const parent = reqNum == null ? null : await ctx.forge.getIssue(reqNum);
