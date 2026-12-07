@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path';
 
 import { openInbox, type InboxHandle } from './inbox.ts';
 import { runJournalStep, type Settings } from './pipeline.ts';
+import type { ProcessSpawn } from './types.ts';
 
 export const PACKAGE_BIN = 'bin/roundtable.ts';
 export const CURRENT_LINK = 'current';
@@ -24,6 +25,11 @@ export function rollbackJournalId(restoredSha: string): string {
 
 export function releasesRootForEntry(entryPath: string): string {
   return dirname(dirname(dirname(entryPath)));
+}
+
+/** Default `<parent-of-checkout>/releases` — same layout as `<releases>/current/bin/roundtable.ts`. */
+export function defaultReleasesRoot(repoRoot: string): string {
+  return join(dirname(repoRoot), 'releases');
 }
 
 export function unitEntryPath(releasesRoot: string): string {
@@ -102,6 +108,56 @@ async function installDirExists(dir: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+async function currentSymlinkSha(releasesRoot: string): Promise<string | null> {
+  try {
+    const target = await readlink(join(releasesRoot, CURRENT_LINK));
+    return basename(target);
+  } catch {
+    return null;
+  }
+}
+
+export async function pinInstallIsCurrent(releasesRoot: string, sha: string): Promise<boolean> {
+  if ((await readActiveSha(releasesRoot)) !== sha) return false;
+  if (!(await installDirExists(join(candidateInstallDir(releasesRoot, sha), PACKAGE_BIN)))) return false;
+  return (await currentSymlinkSha(releasesRoot)) === sha;
+}
+
+export async function activateInstalledPin(releasesRoot: string, sha: string): Promise<void> {
+  const prior = await readActiveSha(releasesRoot);
+  if (prior && prior !== sha) await writePreviousSha(releasesRoot, prior);
+  await writeActiveSha(releasesRoot, sha);
+  await swapCurrentSymlink(releasesRoot, sha);
+}
+
+export async function extractPinFromGitArchive(
+  repoRoot: string,
+  sha: string,
+  destDir: string,
+  spawnFn: ProcessSpawn,
+): Promise<void> {
+  await rm(destDir, { recursive: true, force: true });
+  await mkdir(destDir, { recursive: true });
+  const gitBase = ['-C', repoRoot];
+  const tar = spawnFn('tar', ['-x', '-C', destDir], { stdio: ['pipe', 'inherit', 'inherit'] });
+  const git = spawnFn('git', [...gitBase, 'archive', sha], { stdio: ['ignore', 'pipe', 'inherit'] });
+  git.stdout?.pipe(tar.stdin!);
+  const codes = await new Promise<{ git: number; tar: number }>((resolveCodes, reject) => {
+    let gitCode: number | null = null;
+    let tarCode: number | null = null;
+    const finish = () => {
+      if (gitCode === null || tarCode === null) return;
+      resolveCodes({ git: gitCode, tar: tarCode });
+    };
+    git.on('error', reject);
+    tar.on('error', reject);
+    git.on('close', (c) => { gitCode = c ?? 1; finish(); });
+    tar.on('close', (c) => { tarCode = c ?? 1; finish(); });
+  });
+  if (codes.git !== 0) throw new Error(`install: git archive exit ${codes.git}`);
+  if (codes.tar !== 0) throw new Error(`install: tar exit ${codes.tar}`);
 }
 
 export type UpgradeForge = {

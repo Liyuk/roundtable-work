@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,6 +19,12 @@ import {
   renderLaunchdPlist,
   renderSystemdUnit,
 } from '../../runtime/cli.ts';
+import {
+  CURRENT_LINK,
+  PACKAGE_BIN,
+  readActiveSha,
+  readPreviousSha,
+} from '../../runtime/upgrade.ts';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 const BIN = join(repoRoot, 'bin/roundtable.ts');
@@ -74,15 +80,25 @@ test('rendered systemd unit uses on-failure restart, hourly burst of five, and s
   assert.match(unit, /^RestartPreventExitStatus=78$/m);
 });
 
-test('launchd plist sets supervisor env, throttle 720, and keep-alive on failed exit', () => {
-  const plist = renderLaunchdPlist({ workspace: '/ws', entry: '/pin/bin/roundtable' });
+test('launchd plist starts with node, sets PATH, logs, supervisor env, and keep-alive', () => {
+  const nodePath = process.execPath;
+  const releases = '/opt/pins';
+  const workspace = '/ws';
+  const plist = renderLaunchdPlist({ workspace, releasesRoot: releases, nodePath });
+  const entry = `${releases}/current/${PACKAGE_BIN}`;
+  const argsBlock = plist.split('<key>ProgramArguments</key>')[1].split('</array>')[0];
+  assert.ok(argsBlock.includes(`<string>${nodePath}</string>`));
+  assert.ok(argsBlock.includes(`<string>${entry}</string>`));
+  assert.match(plist, /<key>PATH<\/key>\s*<string>[^<]+\/usr\/bin:\/bin:\/usr\/sbin:\/sbin<\/string>/);
+  assert.match(plist, /<key>StandardOutPath<\/key>\s*<string>\/ws\/\.roundtable\/state\/roundtable\.out\.log<\/string>/);
+  assert.match(plist, /<key>StandardErrorPath<\/key>\s*<string>\/ws\/\.roundtable\/state\/roundtable\.err\.log<\/string>/);
   assert.match(plist, /<key>KeepAlive<\/key>/);
   assert.match(plist, /<key>SuccessfulExit<\/key>\s*<false\/>/);
   assert.match(plist, /<key>ThrottleInterval<\/key>\s*<integer>720<\/integer>/);
   assert.match(plist, /<key>ROUNDTABLE_SUPERVISOR<\/key>\s*<string>launchd<\/string>/);
 });
 
-test('launchd supervisor turns config refusal into exit 0 and a refused marker', async (t) => {
+test('launchd supervisor turns config refusal into exit 78 and a refused marker', async (t) => {
   const layout = pinLayout(t);
   writeFileSync(
     join(layout.workspace, '.roundtable', 'settings.json'),
@@ -97,9 +113,73 @@ test('launchd supervisor turns config refusal into exit 0 and a refused marker',
     },
     stderr: { write: () => {} },
   });
-  assert.equal(code, 0);
+  assert.equal(code, CONFIG_REFUSAL);
   const marker = readFileSync(refusedMarkerPath(layout.workspace), 'utf8');
   assert.match(marker, /empty end-to-end command/);
+});
+
+test('install extracts a pin, updates active previous and current, and repeat is a no-op', async (t) => {
+  const repo = mkdtempSync(join(tmpdir(), 'rt-install-repo-'));
+  const releases = mkdtempSync(join(tmpdir(), 'rt-install-rel-'));
+  gitInit(repo);
+  writeFileSync(join(repo, 'marker.txt'), 'v1\n');
+  execFileSync('git', ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'add', 'marker.txt'], { cwd: repo });
+  execFileSync('git', ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-q', '-m', 'add marker'], { cwd: repo });
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  writeFileSync(join(repo, 'marker.txt'), 'v2\n');
+  execFileSync('git', ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'add', 'marker.txt'], { cwd: repo });
+  execFileSync('git', ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-q', '-m', 'v2'], { cwd: repo });
+  const sha2 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  t.after(() => {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(releases, { recursive: true, force: true });
+  });
+  const stdout = { write: () => {} };
+  assert.equal(await main(['install', '--sha', sha, '--repo', repo, '--releases', releases], { stdout }), 0);
+  assert.equal(readFileSync(join(releases, sha, 'marker.txt'), 'utf8'), 'v1\n');
+  assert.equal(await readActiveSha(releases), sha);
+  assert.equal(readlinkSync(join(releases, CURRENT_LINK)), sha);
+  assert.equal(await main(['install', '--sha', sha2, '--repo', repo, '--releases', releases], { stdout }), 0);
+  assert.equal(await readActiveSha(releases), sha2);
+  assert.equal(await readPreviousSha(releases), sha);
+  assert.equal(readlinkSync(join(releases, CURRENT_LINK)), sha2);
+  assert.equal(await main(['install', '--sha', sha2, '--repo', repo, '--releases', releases], { stdout }), 0);
+});
+
+test('init flags seed e2e command and required checks', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'rt-cli-init-flags-'));
+  gitInit(workspace);
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const code = await main([
+    'init',
+    '--workspace', workspace,
+    '--e2e-command', 'node scripts/run-tests.mjs',
+    '--required-check', 'ci',
+    '--required-check', 'e2e',
+  ], { stdout: { write: () => {} } });
+  assert.equal(code, 0);
+  const settings = JSON.parse(readFileSync(join(workspace, '.roundtable', 'settings.json'), 'utf8'));
+  assert.equal(settings.e2e.command, 'node scripts/run-tests.mjs');
+  assert.deepEqual(settings.merge.requiredChecks, ['ci', 'e2e']);
+});
+
+test('launchd run refusal exits non-zero and does not count toward start budget', async (t) => {
+  const layout = pinLayout(t);
+  writeFileSync(
+    join(layout.workspace, '.roundtable', 'settings.json'),
+    JSON.stringify({ ...VALID_SETTINGS, e2e: { command: '', timeoutMs: 600000, checkName: 'e2e' } }),
+  );
+  const code = await main(['run', '--workspace', layout.workspace], {
+    entryPath: layout.entryPath,
+    env: {
+      ...process.env,
+      ROUNDTABLE_SUPERVISOR: 'launchd',
+      PATH: `${layout.pathEntries.join(':')}:${process.env.PATH}`,
+    },
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, CONFIG_REFUSAL);
+  assert.equal(existsSync(join(layout.workspace, '.roundtable', 'state', 'starts.jsonl')), false);
 });
 
 test('doctor success removes a prior launchd refused marker', async (t) => {

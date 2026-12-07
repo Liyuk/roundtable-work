@@ -22,21 +22,32 @@ import {
 } from './pipeline.ts';
 import type { ProcessSpawn } from './types.ts';
 import {
+  activateInstalledPin,
+  candidateInstallDir,
+  defaultReleasesRoot,
+  extractPinFromGitArchive,
+  pinInstallIsCurrent,
   recordSupervisedStart,
   releasesRootForEntry,
   resetSupervisedStarts,
   resolvePinnedSha,
   runPinRollback,
   supervisedStartLimitExceeded,
+  unitEntryPath,
   UPGRADE_RESTART_EXIT,
   type UpgradeForge,
   type UpgradeHooks,
 } from './upgrade.ts';
 
-const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback']);
+const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist']);
 
 const USAGE = `usage: roundtable <command> [--workspace <path>]
-  init [--workspace <path>]       write .roundtable/settings.json and an empty state directory
+  init [--workspace <path>] [--e2e-command <cmd>] [--required-check <name>]...
+                                  write .roundtable/settings.json and an empty state directory
+  install --sha <sha> --repo <checkout> [--releases <dir>]
+                                  extract a pin and point current/active at it (idempotent)
+  launchd-plist --workspace <ws> [--releases <dir>]
+                                  print a LaunchAgent plist to stdout (does not call launchctl)
   doctor [--workspace <path>]     validate settings, harness, and production dependencies (exit 78 on failure)
   run [--workspace <path>]        doctor, then the queue-draining daemon
   rollback [--workspace <path>]   restore the previous pin after a failed upgrade (oneshot)
@@ -101,6 +112,8 @@ export type CliDeps = {
 
 type UnitInput = { workspace: string; entry: string };
 
+export type LaunchdPlistInput = { workspace: string; releasesRoot: string; nodePath?: string };
+
 export function renderSystemdUnit(input: UnitInput, template = ''): string {
   const body = template || '';
   const content = body
@@ -119,8 +132,12 @@ export async function loadRollbackUnitTemplate(): Promise<string> {
   return readFile(fileURLToPath(ROLLBACK_UNIT_TEMPLATE_URL), 'utf8');
 }
 
-export function renderLaunchdPlist(input: UnitInput): string {
-  const args = [input.entry, 'run', '--workspace', input.workspace];
+export function renderLaunchdPlist(input: LaunchdPlistInput): string {
+  const nodePath = input.nodePath ?? process.execPath;
+  const entry = unitEntryPath(input.releasesRoot);
+  const args = [nodePath, entry, 'run', '--workspace', input.workspace];
+  const pathValue = `${dirname(nodePath)}:/usr/bin:/bin:/usr/sbin:/sbin`;
+  const logDir = join(input.workspace, '.roundtable', 'state');
   const esc = (value: string) => value.replace(/[<>&]/g, (c) => `&#${c.charCodeAt(0)};`);
   const row = (s: string) => `\t<string>${esc(s)}</string>`;
   return [
@@ -130,12 +147,15 @@ export function renderLaunchdPlist(input: UnitInput): string {
     ...args.map((a) => `\t\t${row(a)}`),
     '\t</array>',
     '\t<key>WorkingDirectory</key>', `\t${row(input.workspace)}`,
+    '\t<key>StandardOutPath</key>', `\t${row(join(logDir, 'roundtable.out.log'))}`,
+    '\t<key>StandardErrorPath</key>', `\t${row(join(logDir, 'roundtable.err.log'))}`,
     '\t<key>RunAtLoad</key>', '\t<true/>',
     '\t<key>KeepAlive</key>',
     '\t<dict><key>SuccessfulExit</key><false/></dict>',
     '\t<key>ThrottleInterval</key>', '\t<integer>720</integer>',
     '\t<key>EnvironmentVariables</key>', '\t<dict>',
     '\t\t<key>ROUNDTABLE_SUPERVISOR</key>', '\t\t<string>launchd</string>',
+    '\t\t<key>PATH</key>', `\t\t${row(pathValue)}`,
     '\t</dict>',
     '</dict></plist>',
   ].join('\n') + '\n';
@@ -160,9 +180,10 @@ export async function clearRefusedMarker(workspace: string): Promise<void> {
 }
 
 export async function finishConfigRefusal(workspace: string, env: NodeJS.ProcessEnv, reason: string): Promise<number> {
-  if (env.ROUNDTABLE_SUPERVISOR !== LAUNCHD_SUPERVISOR) return CONFIG_REFUSAL;
-  await writeRefusedMarker(workspace, reason);
-  return 0;
+  if (env.ROUNDTABLE_SUPERVISOR === LAUNCHD_SUPERVISOR) {
+    await writeRefusedMarker(workspace, reason);
+  }
+  return CONFIG_REFUSAL;
 }
 
 export async function resolveProductionClients(
@@ -407,7 +428,14 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
   try {
     parsed = parseArgs({
       args: argv,
-      options: { workspace: { type: 'string' }, repo: { type: 'string' } },
+      options: {
+        workspace: { type: 'string' },
+        repo: { type: 'string' },
+        releases: { type: 'string' },
+        sha: { type: 'string' },
+        'e2e-command': { type: 'string' },
+        'required-check': { type: 'string', multiple: true },
+      },
       allowPositionals: true,
       strict: true,
     });
@@ -429,9 +457,55 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         stderr.write('roundtable init: settings already exist\n');
         return 1;
       } catch {
-        await writeFile(settingsPath, `${JSON.stringify(DEFAULT_SETTINGS, null, 2)}\n`);
+        const settings = structuredClone(DEFAULT_SETTINGS);
+        const e2eCommand = parsed.values['e2e-command'];
+        if (typeof e2eCommand === 'string' && e2eCommand.trim()) {
+          settings.e2e.command = e2eCommand;
+        }
+        const required = parsed.values['required-check'];
+        const checks = Array.isArray(required) ? required.filter((n) => typeof n === 'string' && n.trim()) : [];
+        if (checks.length) settings.merge.requiredChecks = checks;
+        await writeFile(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
       }
       stdout.write(`wrote ${settingsPath.replaceAll(home, '~')}\n`);
+      return 0;
+    },
+    async install() {
+      const sha = parsed.values.sha?.trim();
+      if (!sha) {
+        stderr.write('roundtable install: --sha is required\n');
+        return 2;
+      }
+      const repoRoot = resolve(cwd, parsed.values.repo ?? '.');
+      try {
+        await access(join(repoRoot, '.git'), constants.F_OK);
+      } catch {
+        stderr.write('roundtable install: not a git work tree\n');
+        return 2;
+      }
+      const releasesRoot = resolve(parsed.values.releases ?? defaultReleasesRoot(repoRoot));
+      if (await pinInstallIsCurrent(releasesRoot, sha)) {
+        stdout.write(`roundtable install: ${sha} already active\n`);
+        return 0;
+      }
+      const destDir = candidateInstallDir(releasesRoot, sha);
+      await extractPinFromGitArchive(repoRoot, sha, destDir, spawnFn);
+      await activateInstalledPin(releasesRoot, sha);
+      stdout.write(`roundtable install: active pin ${sha}\n`);
+      return 0;
+    },
+    async 'launchd-plist'() {
+      if (!workspaceFlag) {
+        stderr.write('roundtable launchd-plist: --workspace is required\n');
+        return 2;
+      }
+      const workspace = await resolveWorkspace(cwd, workspaceFlag);
+      const releasesRoot = resolve(parsed.values.releases ?? defaultReleasesRoot(workspace));
+      stdout.write(renderLaunchdPlist({
+        workspace,
+        releasesRoot,
+        nodePath: process.execPath,
+      }));
       return 0;
     },
     async doctor() {
@@ -486,6 +560,33 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     },
     async run() {
       const workspace = await resolveWorkspace(cwd, workspaceFlag);
+      let ctx: RunContext;
+      try {
+        ctx = await buildProductionRunContext(workspace, entryPath, { ...deps, spawnFn });
+      } catch (err) {
+        if (err instanceof ConfigRefusal) {
+          stderr.write(`roundtable run: ${err.message}\n`);
+          return await finishConfigRefusal(workspace, env, err.message);
+        }
+        throw err;
+      }
+      try {
+        const pathEntries = (env.PATH ?? '').split(delimiter).filter(Boolean);
+        const native: NativeRunner = deps.native ?? { run: async () => { throw new ConfigRefusal('missing native runner'); } };
+        await pipelineDoctor({
+          workspace,
+          entryPath,
+          settings: ctx.settings,
+          pathEntries,
+          native,
+        });
+      } catch (err) {
+        if (err instanceof ConfigRefusal) {
+          stderr.write(`roundtable run: ${err.message}\n`);
+          return await finishConfigRefusal(workspace, env, err.message);
+        }
+        throw err;
+      }
       if (env.ROUNDTABLE_SUPERVISOR === LAUNCHD_SUPERVISOR) {
         const starts = await recordSupervisedStart(workspace);
         if (supervisedStartLimitExceeded(starts)) {
@@ -512,16 +613,6 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           }
           return UPGRADE_RESTART_EXIT;
         }
-      }
-      let ctx: RunContext;
-      try {
-        ctx = await buildProductionRunContext(workspace, entryPath, { ...deps, spawnFn });
-      } catch (err) {
-        if (err instanceof ConfigRefusal) {
-          stderr.write(`roundtable run: ${err.message}\n`);
-          return await finishConfigRefusal(workspace, env, err.message);
-        }
-        throw err;
       }
       const blocked = ['rt-sched.py', 'rt-work.sh', 'runtime/rtd.mjs', 'runtime/lib/cli.mjs'];
       const guardSpawn: ProcessSpawn = (command, args, options) => {
