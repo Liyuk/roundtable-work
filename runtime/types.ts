@@ -56,5 +56,4 @@ export interface CreateAdapterDeps {
   native: AdapterNativeRunner;
   spawn: ProcessSpawn;
   grokCommand?: string;
-  packageRoot?: string;
 }

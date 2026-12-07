@@ -1,8 +1,8 @@
-import { access, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { delimiter, dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
+import { delimiter, join, relative, resolve } from 'node:path';
 
 import { poll, type PollHook } from './intake.ts';
 import type {
@@ -21,8 +21,6 @@ export interface RoleRow {
   mode: 'dispatch' | 'native';
   harness?: string;
   model?: string;
-  reasoningEffort?: string;
-  rules?: string;
 }
 
 export interface Settings {
@@ -211,7 +209,13 @@ const ROLE_PROMPTS: Record<RoleName, string> = {
   fixer: 'You are the fixer for Roundtable v2.',
 };
 
-const pkgRoot = dirname(fileURLToPath(import.meta.url));
+const CAPTURE_LIMIT_BYTES = 1024 * 1024;
+
+export function appendCaptured(current: string, chunk: Buffer): string {
+  const next = current + chunk.toString();
+  if (next.length <= CAPTURE_LIMIT_BYTES) return next;
+  return next.slice(-CAPTURE_LIMIT_BYTES);
+}
 
 function isWeeklyLimit(text: string): boolean {
   return /weekly[- ]limit|weekly limit/i.test(text);
@@ -291,10 +295,7 @@ function buildGrokArgs(input: {
   model: string;
   maxTurns: number;
   role: RoleName;
-  write: boolean;
   safetyPaths: string[];
-  row: RoleRow;
-  rulesFile: string | null;
 }): string[] {
   const args = [
     '--prompt-file', input.promptFile,
@@ -309,16 +310,10 @@ function buildGrokArgs(input: {
 
   if (input.role === 'reviewer') {
     args.push('--permission-mode', 'dontAsk', '--sandbox');
-    if (!input.write) args.push('--deny', 'write');
   } else {
     args.push('--permission-mode', 'acceptEdits');
     for (const p of input.safetyPaths) args.push('--deny', p);
   }
-
-  if (input.row.reasoningEffort) {
-    args.push('--reasoning-effort', input.row.reasoningEffort);
-  }
-  if (input.rulesFile) args.push('--rules', input.rulesFile);
 
   return args;
 }
@@ -341,8 +336,8 @@ async function runGrokProcess(
     }, timeoutMs);
 
     child = spawn(command, args, { cwd });
-    child.stdout?.on('data', (chunk) => { stdout += chunk.toString(); });
-    child.stderr?.on('data', (chunk) => { stderr += chunk.toString(); });
+    child.stdout?.on('data', (chunk) => { stdout = appendCaptured(stdout, chunk); });
+    child.stderr?.on('data', (chunk) => { stderr = appendCaptured(stderr, chunk); });
     child.on('error', (err) => {
       clearTimeout(timer);
       reject(err);
@@ -358,27 +353,14 @@ async function grokDispatch(
   deps: CreateAdapterDeps,
   request: RoleRequest,
 ): Promise<RoleResult> {
-  const row = resolveRoleRow(deps.settings, request.role);
   const { model } = assertDispatchTarget(deps.settings, request.role);
   const command = deps.grokCommand ?? 'grok';
   const safetyPaths = deps.settings.merge?.safetyPaths ?? [];
-  const tmpDir = join(request.worktree, '.roundtable', 'adapter-tmp', randomUUID());
-  await mkdir(tmpDir, { recursive: true });
+  const tmpDir = await mkdtemp(join(tmpdir(), 'rt-adapter-'));
 
   const promptFile = join(tmpDir, 'prompt.txt');
   const systemPromptFile = join(tmpDir, 'system-prompt.txt');
   const schemaFile = join(tmpDir, 'role-result.schema.json');
-
-  let rulesFile: string | null = null;
-  if (row.rules) {
-    const path = join(deps.packageRoot ?? pkgRoot, row.rules);
-    rulesFile = path;
-    try {
-      await readFile(path);
-    } catch {
-      throw new Error(`missing rules file: ${row.rules}`);
-    }
-  }
 
   try {
     await writeFile(promptFile, request.prompt, 'utf8');
@@ -393,10 +375,7 @@ async function grokDispatch(
       model,
       maxTurns: request.maxTurns,
       role: request.role,
-      write: request.write,
       safetyPaths,
-      row,
-      rulesFile,
     });
 
     if (args.some((a) => a === '--worktree' || a === '--worktree-ref')) {

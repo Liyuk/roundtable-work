@@ -4,7 +4,7 @@ import { mkdtemp, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { assertDispatchTarget, createAdapter, validateRoleResult } from '../../runtime/pipeline.ts';
+import { assertDispatchTarget, appendCaptured, createAdapter, validateRoleResult } from '../../runtime/pipeline.ts';
 
 const BASE_SETTINGS = {
   version: 1,
@@ -105,7 +105,34 @@ test('grok dispatch passes required argv and omits --worktree', async () => {
   assert.ok(!captured.args.includes('--worktree'));
   assert.ok(!captured.args.includes('--worktree-ref'));
   assert.ok(!captured.args.includes('-p'));
+  assert.ok(!captured.args.includes('--reasoning-effort'));
+  assert.ok(!captured.args.includes('--rules'));
   assert.equal(captured.options.cwd, worktree);
+  const promptIdx = captured.args.indexOf('--prompt-file');
+  const promptPath = captured.args[promptIdx + 1];
+  assert.ok(promptPath, 'prompt file path recorded');
+  assert.ok(!promptPath.startsWith(worktree), 'prompt files are outside the worktree');
+});
+
+test('appendCaptured keeps at most the last 1 MiB', () => {
+  const chunk = Buffer.alloc(512 * 1024, 'a');
+  let s = '';
+  s = appendCaptured(s, chunk);
+  s = appendCaptured(s, chunk);
+  s = appendCaptured(s, chunk);
+  assert.equal(s.length, 1024 * 1024);
+  assert.ok(s.endsWith('a'.repeat(1024)));
+});
+
+test('chatty stderr is capped and weekly-limit text at the tail still yields budget', async () => {
+  const worktree = await makeWorktree();
+  const spawn = mockSpawn(async (ctx) => {
+    ctx.emitStderr(`${'n'.repeat(2 * 1024 * 1024)}plan weekly-limit reached`);
+    return { code: 2 };
+  });
+  const adapter = createAdapter({ settings: BASE_SETTINGS, native: { run: async () => validResult() }, spawn, grokCommand: 'grok' });
+  const result = await adapter.run(defaultRequest(worktree));
+  assert.equal(result.status, 'budget');
 });
 
 test('schema-valid JSON yields ok', async () => {
@@ -235,4 +262,20 @@ test('implementer argv uses acceptEdits and safety deny paths', async () => {
   await adapter.run(defaultRequest(worktree));
   assert.ok(args.includes('acceptEdits'));
   assert.ok(args.includes('docs/design/v2.md'));
+});
+
+test('reviewer argv uses dontAsk and sandbox without deny write', async () => {
+  const worktree = await makeWorktree();
+  let args;
+  const spawn = mockSpawn(async (ctx) => {
+    args = ctx.args;
+    ctx.emitStdout(JSON.stringify(validResult()));
+    return { code: 0 };
+  });
+  const adapter = createAdapter({ settings: BASE_SETTINGS, native: { run: async () => validResult() }, spawn, grokCommand: 'grok' });
+  await adapter.run(defaultRequest(worktree, { role: 'reviewer', write: false }));
+  assert.ok(args.includes('dontAsk'));
+  assert.ok(args.includes('--sandbox'));
+  const writeDeny = args.indexOf('--deny');
+  assert.equal(writeDeny, -1, 'reviewer does not pass --deny');
 });
