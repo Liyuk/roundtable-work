@@ -11,6 +11,7 @@ import type {
   HarnessAdapter,
   RoleRequest,
   RoleResult,
+  ProcessSpawn,
   SpawnHandle,
 } from './types.ts';
 
@@ -57,6 +58,7 @@ export interface DoctorDeps {
 
 export type RunContext = DoctorDeps & PollContext & {
   usagePercent?: () => Promise<number | null>;
+  usageSpawn?: ProcessSpawn;
 };
 
 export const USAGE_PAUSE_ROW_ID = 'usage_pause:weekly';
@@ -76,9 +78,35 @@ export function usageShouldPause(percent: number | null, threshold: number): boo
   return percent === null || percent >= threshold;
 }
 
+async function readGrokUsageStdout(spawn: ProcessSpawn, grokCommand: string): Promise<string> {
+  return new Promise((resolve) => {
+    let stdout = '';
+    const child = spawn(grokCommand, ['usage', '--output-format', 'json'], { cwd: '' });
+    child.stdout?.on('data', (chunk) => { stdout += chunk.toString(); });
+    child.on('error', () => resolve(''));
+    child.on('close', (code) => resolve(code === 0 ? stdout : ''));
+  });
+}
+
 export async function readWeeklyUsagePercent(ctx: RunContext): Promise<number | null> {
   if (ctx.usagePercent) return ctx.usagePercent();
-  return null;
+  const spawn = ctx.usageSpawn;
+  if (!spawn) return null;
+  const pathDirs = ctx.pathEntries ?? splitPath(process.env.PATH);
+  if (!(await executableOnPath('grok', pathDirs))) return null;
+  let stdout = '';
+  try {
+    stdout = await readGrokUsageStdout(spawn, 'grok');
+  } catch {
+    return null;
+  }
+  if (!stdout.trim()) return null;
+  try {
+    // JSON field path verified in test/pipeline/prove.test.mjs (D12 scratch proof).
+    return parseWeeklyUsagePercent(JSON.parse(stdout));
+  } catch {
+    return null;
+  }
 }
 
 function recordUsagePause(workspace: string, percent: number | null): void {

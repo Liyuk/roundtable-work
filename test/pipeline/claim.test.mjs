@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { openInbox } from '../../runtime/inbox.ts';
+import { poll } from '../../runtime/intake.ts';
 import { parseWeeklyUsagePercent, runLoop } from '../../runtime/pipeline.ts';
 
 const SETTINGS = {
@@ -132,4 +133,33 @@ test('an admitted issue is claimed when usage is under the pause threshold', asy
   assert.equal(claimIssue.value, 16);
   assert.equal(forge.state.roleRuns, 0);
   assert.ok(openInbox(layout.workspace).row('claim:issue:16'));
+});
+
+test('after a claim is marked applied, the next poll claims another issue', async (t) => {
+  const layout = pinLayout(t);
+  const forge = makeForge([
+    { number: 20, body: admittedBody(20, 19), labels: ['rt:go'] },
+    { number: 21, body: admittedBody(21, 19), labels: ['rt:go'] },
+    { number: 19, body: 'Requirement root', labels: ['rt:requirement'] },
+  ]);
+  const usagePaused = { value: false };
+  const first = { value: null };
+  await poll({
+    workspace: layout.workspace,
+    forge: forge.client,
+    usagePaused,
+    claimIssue: first,
+  });
+  assert.equal(first.value, 20);
+  const inbox = openInbox(layout.workspace);
+  inbox.markApplied('claim:issue:20');
+  assert.equal(inbox.applied('claim:issue:20'), true);
+  const second = { value: null };
+  await poll({
+    workspace: layout.workspace,
+    forge: forge.client,
+    usagePaused,
+    claimIssue: second,
+  });
+  assert.equal(second.value, 21);
 });
