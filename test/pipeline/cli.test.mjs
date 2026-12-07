@@ -84,6 +84,10 @@ test('launchd plist sets supervisor env, throttle 720, and keep-alive on failed 
 
 test('launchd supervisor turns config refusal into exit 0 and a refused marker', async (t) => {
   const layout = pinLayout(t);
+  writeFileSync(
+    join(layout.workspace, '.roundtable', 'settings.json'),
+    JSON.stringify({ ...VALID_SETTINGS, e2e: { command: '', timeoutMs: 600000, checkName: 'e2e' } }),
+  );
   const code = await main(['doctor', '--workspace', layout.workspace], {
     entryPath: layout.entryPath,
     env: {
@@ -95,7 +99,7 @@ test('launchd supervisor turns config refusal into exit 0 and a refused marker',
   });
   assert.equal(code, 0);
   const marker = readFileSync(refusedMarkerPath(layout.workspace), 'utf8');
-  assert.match(marker, /missing v2 forge client/);
+  assert.match(marker, /empty end-to-end command/);
 });
 
 test('doctor success removes a prior launchd refused marker', async (t) => {
@@ -129,17 +133,22 @@ test('init writes settings.json and an empty state directory', async (t) => {
   assert.ok(existsSync(join(workspace, '.roundtable', 'state')));
 });
 
-test('doctor exits 78 when production forge and git clients are missing', async (t) => {
+test('doctor no longer refuses for missing production client modules', async (t) => {
   const layout = pinLayout(t);
   const stderr = { write: (text) => { lines.push(text); } };
   const lines = [];
+  const stubClients = async () => ({
+    forge: { listOpenIssues: async () => [], getIssue: async () => null, addComment: async () => {}, findPullRequestForBranch: async () => null, createPullRequest: async () => ({ number: 1 }) },
+    git: { ensureWorktree: async () => '/wt', pushBranch: async () => {}, checkoutHead: async () => {} },
+  });
   const code = await main(['doctor', '--workspace', layout.workspace], {
     entryPath: layout.entryPath,
     env: { ...process.env, PATH: `${layout.pathEntries.join(':')}:${process.env.PATH}` },
+    resolveProductionClients: stubClients,
     stderr,
   });
-  assert.equal(code, CONFIG_REFUSAL);
-  assert.match(lines.join(''), /missing v2 forge client/);
+  assert.equal(code, 0);
+  assert.doesNotMatch(lines.join(''), /missing v2 (forge|git) client/);
 });
 
 test('production usage spawn passes the project root as cwd', () => {

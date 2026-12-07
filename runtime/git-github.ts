@@ -1,0 +1,99 @@
+/** Production git client: issue worktrees live under the project state directory. */
+import { execFile as execFileCb } from 'node:child_process';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+import type { GitClient } from './intake.ts';
+
+const execFile = promisify(execFileCb);
+const BUF = 16 * 1024 * 1024;
+
+export type GitGitHubOptions = {
+  workspace: string;
+  env?: NodeJS.ProcessEnv;
+};
+
+async function git(args: string[], opts: GitGitHubOptions, cwd?: string): Promise<string> {
+  const { stdout } = await execFile('git', args, {
+    cwd: cwd ?? opts.workspace,
+    env: opts.env ?? process.env,
+    maxBuffer: BUF,
+  });
+  return stdout;
+}
+
+async function defaultBranch(opts: GitGitHubOptions): Promise<string> {
+  const ref = await git(['symbolic-ref', 'refs/remotes/origin/HEAD'], opts);
+  const name = ref.trim().split('/').pop();
+  if (!name) throw new Error('cannot resolve default branch');
+  return name;
+}
+
+async function listWorktreePaths(opts: GitGitHubOptions): Promise<Set<string>> {
+  const out = await git(['worktree', 'list', '--porcelain'], opts);
+  const paths = new Set<string>();
+  for (const line of out.split(/\r?\n/)) {
+    if (line.startsWith('worktree ')) paths.add(line.slice(9).trim());
+  }
+  return paths;
+}
+
+async function branchExists(opts: GitGitHubOptions, branch: string): Promise<boolean> {
+  try {
+    await git(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], opts);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function remoteBranchExists(opts: GitGitHubOptions, branch: string): Promise<boolean> {
+  try {
+    await git(['show-ref', '--verify', '--quiet', `refs/remotes/origin/${branch}`], opts);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function createGitClient(opts: GitGitHubOptions): Promise<GitClient> {
+  const stateDir = join(opts.workspace, '.roundtable', 'state');
+  const worktreesRoot = join(stateDir, 'worktrees');
+  await mkdir(worktreesRoot, { recursive: true });
+
+  return {
+    async ensureWorktree(issue: number, branch: string) {
+      const path = join(worktreesRoot, String(issue));
+      const existing = await listWorktreePaths(opts);
+      if (existing.has(path)) return path;
+      const base = await defaultBranch(opts);
+      const remote = `origin/${branch}`;
+      if (await remoteBranchExists(opts, branch)) {
+        await git(['worktree', 'add', path, remote], opts);
+      } else if (await branchExists(opts, branch)) {
+        await git(['worktree', 'add', path, branch], opts);
+      } else {
+        await git(['worktree', 'add', '-b', branch, path, `origin/${base}`], opts);
+      }
+      return path;
+    },
+
+    async pushBranch(branch: string, worktree: string) {
+      const base = await defaultBranch(opts);
+      const args = ['-C', worktree, 'push', 'origin', branch];
+      if (base !== branch) {
+        args.splice(3, 0, '-u');
+      }
+      await execFile('git', args, {
+        cwd: opts.workspace,
+        env: opts.env ?? process.env,
+        maxBuffer: BUF,
+      });
+    },
+
+    async checkoutHead(worktree: string, head: string) {
+      await git(['-C', worktree, 'checkout', '--detach', head], opts);
+    },
+  };
+}
