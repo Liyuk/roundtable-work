@@ -1,8 +1,17 @@
-import { access, readFile, realpath } from 'node:fs/promises';
+import { access, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { delimiter, join, relative, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { delimiter, dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { poll, type PollHook } from './intake.ts';
+import type {
+  CreateAdapterDeps,
+  HarnessAdapter,
+  RoleRequest,
+  RoleResult,
+  SpawnHandle,
+} from './types.ts';
 
 export const CONFIG_REFUSAL = 78;
 
@@ -12,6 +21,8 @@ export interface RoleRow {
   mode: 'dispatch' | 'native';
   harness?: string;
   model?: string;
+  reasoningEffort?: string;
+  rules?: string;
 }
 
 export interface Settings {
@@ -164,3 +175,283 @@ export async function runLoop(ctx: RunContext): Promise<number> {
   await poll(ctx);
   return 0;
 }
+
+const SHIPPED_HARNESS = 'grok';
+
+const ROLE_RESULT_SCHEMA = {
+  type: 'object',
+  required: ['runId', 'status', 'verdict', 'head', 'artifacts', 'evidence', 'usage'],
+  properties: {
+    runId: { type: 'string' },
+    status: { enum: ['ok', 'timeout', 'error', 'budget'] },
+    verdict: { anyOf: [{ enum: ['pass', 'reject', 'block'] }, { type: 'null' }] },
+    head: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    artifacts: { type: 'array', items: { type: 'string' } },
+    evidence: { type: 'array', items: { type: 'string' } },
+    usage: {
+      anyOf: [
+        { type: 'null' },
+        {
+          type: 'object',
+          required: ['input', 'output', 'parseOk'],
+          properties: {
+            input: { type: 'number' },
+            output: { type: 'number' },
+            parseOk: { type: 'boolean' },
+          },
+        },
+      ],
+    },
+  },
+};
+
+const ROLE_PROMPTS: Record<RoleName, string> = {
+  implementer: 'You are the implementer for Roundtable v2.',
+  reviewer: 'You are the reviewer for Roundtable v2.',
+  fixer: 'You are the fixer for Roundtable v2.',
+};
+
+const pkgRoot = dirname(fileURLToPath(import.meta.url));
+
+function isWeeklyLimit(text: string): boolean {
+  return /weekly[- ]limit|weekly limit/i.test(text);
+}
+
+function bareError(runId = ''): RoleResult {
+  return {
+    runId: runId || randomUUID(),
+    status: 'error',
+    verdict: null,
+    head: null,
+    artifacts: [],
+    evidence: [],
+    usage: null,
+  };
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string';
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((v) => typeof v === 'string');
+}
+
+function isRoleUsage(value: unknown): value is NonNullable<RoleResult['usage']> {
+  if (!value || typeof value !== 'object') return false;
+  const u = value as Record<string, unknown>;
+  return typeof u.input === 'number' && typeof u.output === 'number' && typeof u.parseOk === 'boolean';
+}
+
+export function validateRoleResult(value: unknown): value is RoleResult {
+  if (!value || typeof value !== 'object') return false;
+  const r = value as Record<string, unknown>;
+  if (!isString(r.runId)) return false;
+  if (!['ok', 'timeout', 'error', 'budget'].includes(String(r.status))) return false;
+  if (r.verdict !== null && !['pass', 'reject', 'block'].includes(String(r.verdict))) return false;
+  if (r.head !== null && !isString(r.head)) return false;
+  if (!isStringArray(r.artifacts) || !isStringArray(r.evidence)) return false;
+  if (r.usage !== null && !isRoleUsage(r.usage)) return false;
+  return true;
+}
+
+function resolveRoleRow(settings: Settings, role: RoleName): RoleRow {
+  const row = settings.roles[role];
+  if (!row) throw new Error(`unknown role: ${role}`);
+  return row;
+}
+
+export function assertDispatchTarget(
+  settings: Settings,
+  role: RoleName,
+  attempt: { harness?: string; model?: string } = {},
+): { harness: string; model: string } {
+  const row = resolveRoleRow(settings, role);
+  if (row.mode !== 'dispatch') throw new Error(`role "${role}" is not dispatch`);
+  const harness = row.harness ?? '';
+  const model = row.model ?? '';
+  if (attempt.harness !== undefined && attempt.harness !== harness) {
+    throw new Error(`role "${role}" is dispatched to harness "${harness}"; refusing "${attempt.harness}"`);
+  }
+  if (attempt.model !== undefined && attempt.model !== model) {
+    throw new Error(`role "${role}" is dispatched to model "${model}"; refusing "${attempt.model}"`);
+  }
+  if (harness !== SHIPPED_HARNESS) {
+    throw new Error(`unsupported harness: ${harness}`);
+  }
+  if (!model) throw new Error('dispatch row requires a model');
+  return { harness, model };
+}
+
+function buildGrokArgs(input: {
+  promptFile: string;
+  systemPromptFile: string;
+  schemaFile: string;
+  cwd: string;
+  model: string;
+  maxTurns: number;
+  role: RoleName;
+  write: boolean;
+  safetyPaths: string[];
+  row: RoleRow;
+  rulesFile: string | null;
+}): string[] {
+  const args = [
+    '--prompt-file', input.promptFile,
+    '--system-prompt-file', input.systemPromptFile,
+    '--cwd', input.cwd,
+    '--output-format', 'json',
+    '--json-schema', input.schemaFile,
+    '-m', input.model,
+    '--max-turns', String(input.maxTurns),
+    '--no-memory',
+  ];
+
+  if (input.role === 'reviewer') {
+    args.push('--permission-mode', 'dontAsk', '--sandbox');
+    if (!input.write) args.push('--deny', 'write');
+  } else {
+    args.push('--permission-mode', 'acceptEdits');
+    for (const p of input.safetyPaths) args.push('--deny', p);
+  }
+
+  if (input.row.reasoningEffort) {
+    args.push('--reasoning-effort', input.row.reasoningEffort);
+  }
+  if (input.rulesFile) args.push('--rules', input.rulesFile);
+
+  return args;
+}
+
+async function runGrokProcess(
+  spawn: CreateAdapterDeps['spawn'],
+  command: string,
+  args: string[],
+  cwd: string,
+  timeoutMs: number,
+): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+  return new Promise((resolve, reject) => {
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let child: SpawnHandle | null = null;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child?.kill('SIGTERM');
+    }, timeoutMs);
+
+    child = spawn(command, args, { cwd });
+    child.stdout?.on('data', (chunk) => { stdout += chunk.toString(); });
+    child.stderr?.on('data', (chunk) => { stderr += chunk.toString(); });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr, timedOut });
+    });
+  });
+}
+
+async function grokDispatch(
+  deps: CreateAdapterDeps,
+  request: RoleRequest,
+): Promise<RoleResult> {
+  const row = resolveRoleRow(deps.settings, request.role);
+  const { model } = assertDispatchTarget(deps.settings, request.role);
+  const command = deps.grokCommand ?? 'grok';
+  const safetyPaths = deps.settings.merge?.safetyPaths ?? [];
+  const tmpDir = join(request.worktree, '.roundtable', 'adapter-tmp', randomUUID());
+  await mkdir(tmpDir, { recursive: true });
+
+  const promptFile = join(tmpDir, 'prompt.txt');
+  const systemPromptFile = join(tmpDir, 'system-prompt.txt');
+  const schemaFile = join(tmpDir, 'role-result.schema.json');
+
+  let rulesFile: string | null = null;
+  if (row.rules) {
+    const path = join(deps.packageRoot ?? pkgRoot, row.rules);
+    rulesFile = path;
+    try {
+      await readFile(path);
+    } catch {
+      throw new Error(`missing rules file: ${row.rules}`);
+    }
+  }
+
+  try {
+    await writeFile(promptFile, request.prompt, 'utf8');
+    await writeFile(systemPromptFile, ROLE_PROMPTS[request.role], 'utf8');
+    await writeFile(schemaFile, `${JSON.stringify(ROLE_RESULT_SCHEMA)}\n`, 'utf8');
+
+    const args = buildGrokArgs({
+      promptFile,
+      systemPromptFile,
+      schemaFile,
+      cwd: request.worktree,
+      model,
+      maxTurns: request.maxTurns,
+      role: request.role,
+      write: request.write,
+      safetyPaths,
+      row,
+      rulesFile,
+    });
+
+    if (args.some((a) => a === '--worktree' || a === '--worktree-ref')) {
+      throw new Error('worktree flags are not allowed');
+    }
+
+    const outcome = await runGrokProcess(deps.spawn, command, args, request.worktree, request.timeoutMs);
+
+    if (outcome.timedOut) {
+      return { ...bareError(), status: 'timeout' };
+    }
+
+    const merged = `${outcome.stdout}\n${outcome.stderr}`;
+    if (outcome.code !== 0) {
+      if (isWeeklyLimit(merged)) {
+        return { ...bareError(), status: 'budget' };
+      }
+      return bareError();
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(outcome.stdout);
+    } catch {
+      return bareError();
+    }
+
+    if (!validateRoleResult(parsed)) {
+      return bareError(isString((parsed as Record<string, unknown>)?.runId) ? String((parsed as Record<string, unknown>).runId) : '');
+    }
+
+    return parsed;
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+}
+
+export function createAdapter(deps: CreateAdapterDeps): HarnessAdapter {
+  if (!deps.spawn) throw new Error('createAdapter requires spawn');
+  if (!deps.settings) throw new Error('createAdapter requires settings');
+  if (!deps.native) throw new Error('createAdapter requires native');
+
+  return {
+    async run(request: RoleRequest): Promise<RoleResult> {
+      const row = resolveRoleRow(deps.settings, request.role);
+      if (row.mode === 'native') {
+        return deps.native.run(request);
+      }
+      return grokDispatch(deps, request);
+    },
+  };
+}
+
+export function roleResultSchema() {
+  return ROLE_RESULT_SCHEMA;
+}
+
+export { SHIPPED_HARNESS, ROLE_PROMPTS };
