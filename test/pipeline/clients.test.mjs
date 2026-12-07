@@ -153,7 +153,7 @@ if (args[0] === 'repo' && args[1] === 'view') {
 }
 if (args[0] === 'api') {
   const p = args[1];
-  if (p.includes('/git/ref/')) { writeFileSync(1, JSON.stringify({ object: { oid: 'sha1' } })); process.exit(0); }
+  if (p.includes('/git/ref/')) { writeFileSync(1, JSON.stringify({ object: { oid: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' } })); process.exit(0); }
   if (p.includes('/status')) { writeFileSync(1, JSON.stringify({ state: 'pending' })); process.exit(0); }
   if (p.includes('/check-runs')) {
     writeFileSync(1, JSON.stringify({ check_runs: [
@@ -168,6 +168,39 @@ process.exit(1);
   const { workspace, parentEnv, ghPath } = await workspaceWithBareRemote(t, { ghBody });
   const forge = await createForgeClient({ workspace, gh: ghPath, env: parentEnv });
   assert.equal(await forge.isDefaultBranchGreen(), true);
+});
+
+test('defaultBranchHead and listDefaultBranchCheckRuns read REST object.sha', async (t) => {
+  const sha = '0123456789abcdef0123456789abcdef01234567';
+  const ghBody = `#!/usr/bin/env node
+import { appendFileSync, writeFileSync } from 'node:fs';
+const log = process.env.FAKE_GH_LOG;
+const args = process.argv.slice(2);
+appendFileSync(log, JSON.stringify(args) + '\\n');
+if (args[0] === 'repo' && args[1] === 'view') {
+  writeFileSync(1, JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }));
+  process.exit(0);
+}
+if (args[0] === 'api') {
+  const p = args[1];
+  if (p.includes('/git/ref/')) {
+    writeFileSync(1, JSON.stringify({ ref: 'refs/heads/main', object: { sha: '${sha}', type: 'commit' } }));
+    process.exit(0);
+  }
+  if (p.includes('/check-runs')) {
+    writeFileSync(1, JSON.stringify({ check_runs: [] }));
+    process.exit(0);
+  }
+}
+process.exit(1);
+`;
+  const { workspace, ghLog, parentEnv, ghPath } = await workspaceWithBareRemote(t, { ghBody });
+  const forge = await createForgeClient({ workspace, gh: ghPath, env: parentEnv });
+  assert.equal(await forge.defaultBranchHead(), sha);
+  await forge.listDefaultBranchCheckRuns();
+  const checks = readLog(ghLog).filter((row) => row[0] === 'api' && String(row[1]).includes('check-runs'));
+  assert.equal(checks.length >= 1, true);
+  assert.match(checks[0][1], new RegExp(`commits/${sha}/check-runs`));
 });
 
 test('listCheckRuns paginates and keeps the newest run per check name', async (t) => {
