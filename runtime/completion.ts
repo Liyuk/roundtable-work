@@ -20,6 +20,7 @@ import {
   failureSignature,
   issueHasLabel,
   mergeTier,
+  pathMatches,
   parseRequirementNumber,
   parseTestField,
   stripHtmlComments,
@@ -191,7 +192,13 @@ export async function completionTier(
     if (!testGlobMatches(filePath, settings.merge.testGlobs)) continue;
     if (await existsOnBase(filePath)) return 'approve-first';
   }
-  return 'auto-silent';
+  const silentPaths = settings.merge.silentPaths?.length
+    ? settings.merge.silentPaths
+    : ['docs/**'];
+  const allSilent = changedPaths.every((filePath) => (
+    silentPaths.some((pattern) => pathMatches(pattern, filePath))
+  ));
+  return allSilent ? 'auto-silent' : 'auto-notify';
 }
 
 function closesIssue(body: string, issueNumber: number): boolean {
@@ -520,6 +527,7 @@ async function findLatestAttributedMerge(
       continue;
     }
     if (!(await forge.defaultBranchContains(mergeSha))) continue;
+    if (actions.state(revertJournalId(mergeSha)) === 'settled') continue;
     const mergeRow = actions.row(mergeJournalId(head));
     const issue = mergeRow?.body?.issue;
     if (typeof issue !== 'number') continue;
