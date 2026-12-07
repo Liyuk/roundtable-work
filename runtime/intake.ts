@@ -102,8 +102,8 @@ export async function poll(ctx: PollContext = {}): Promise<void> {
       })
     ) {
       if (ctx.claimIssue) ctx.claimIssue.value = issue.number;
+      return;
     }
-    return;
   }
 }
 
