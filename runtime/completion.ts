@@ -232,6 +232,51 @@ export function rerunJournalId(runId: string): string {
   return `rerun:${runId}`;
 }
 
+export function redIncidentId(mergeSha: string): string {
+  return `red_incident:${mergeSha}`;
+}
+
+function settleOpenRedIncidents(actions: ReturnType<typeof openActions>): void {
+  for (const row of actions.rows()) {
+    if (row.kind !== 'red_incident') continue;
+    if (actions.state(row.id) === 'settled') continue;
+    actions.setState(row.id, 'settled');
+  }
+}
+
+function openRedIncident(
+  actions: ReturnType<typeof openActions>,
+  mergeSha: string,
+): void {
+  const id = redIncidentId(mergeSha);
+  if (!actions.row(id)) {
+    actions.append({ id, kind: 'red_incident', body: { mergeSha } });
+  }
+}
+
+async function unhealedIncidentQuestion(
+  deps: CompletionDeps,
+  actions: ReturnType<typeof openActions>,
+  phase: 'green' | 'pending' | 'red',
+): Promise<RedBranchOutcome | null> {
+  if (phase !== 'red') return null;
+  for (const row of actions.rows()) {
+    if (row.kind !== 'red_incident' || actions.state(row.id) === 'settled') continue;
+    const mergeSha = row.body.mergeSha;
+    if (typeof mergeSha !== 'string') continue;
+    const revId = revertJournalId(mergeSha);
+    if (actions.state(revId) !== 'settled') continue;
+    await postQuestionOnce(
+      deps,
+      'question:red-default-after-revert',
+      'revert_did_not_heal',
+      QUESTION_REVERT_UNHEALED,
+    );
+    return 'question';
+  }
+  return null;
+}
+
 const QUESTION_RED_DEFAULT =
   'Roundtable: the default branch is red and no squash commit recorded by this process is on the branch. Owner input is required.';
 
@@ -427,17 +472,19 @@ async function findLatestAttributedMerge(
   actions: ReturnType<typeof openActions>,
   forge: CompletionForge,
 ): Promise<AttributedMerge | null> {
-  const merges = actions.rows().filter((row) => row.kind === 'merge');
-  for (let i = merges.length - 1; i >= 0; i -= 1) {
-    const row = merges[i];
-    const head = row.body.head;
-    const issue = row.body.issue;
-    if (typeof head !== 'string' || typeof issue !== 'number') continue;
-    const shaRow = actions.row(mergeShaJournalId(head));
-    const mergeSha = shaRow?.body?.mergeSha;
-    const pull = shaRow?.body?.pull;
-    if (typeof mergeSha !== 'string' || typeof pull !== 'number') continue;
+  const shaRows = actions.rows().filter((row) => row.kind === 'merge_sha');
+  for (let i = shaRows.length - 1; i >= 0; i -= 1) {
+    const shaRow = shaRows[i];
+    const head = shaRow.body.head;
+    const mergeSha = shaRow.body.mergeSha;
+    const pull = shaRow.body.pull;
+    if (typeof head !== 'string' || typeof mergeSha !== 'string' || typeof pull !== 'number') {
+      continue;
+    }
     if (!(await forge.defaultBranchContains(mergeSha))) continue;
+    const mergeRow = actions.row(mergeJournalId(head));
+    const issue = mergeRow?.body?.issue;
+    if (typeof issue !== 'number') continue;
     return { head, mergeSha, pull, issue };
   }
   return null;
@@ -478,6 +525,7 @@ async function finishAfterRevertMerge(
   if (actions.state(revId) !== 'settled') actions.setState(revId, 'settled');
   const phase = intakeDefaultBranchPhase(await deps.forge.listDefaultBranchCheckRuns(), required);
   if (phase === 'green') {
+    settleOpenRedIncidents(actions);
     releaseRevertClaims(deps.workspace);
     return 'green';
   }
@@ -500,23 +548,13 @@ export async function runRedDefaultBranchRevert(deps: CompletionDeps): Promise<R
   const actions = openActions(deps.workspace);
 
   if (phase === 'green') {
+    settleOpenRedIncidents(actions);
     releaseRevertClaims(deps.workspace);
     return 'green';
   }
 
-  for (const row of actions.rows()) {
-    if (row.kind !== 'revert' || actions.state(row.id) !== 'settled') continue;
-    if (phase === 'red') {
-      await postQuestionOnce(
-        deps,
-        'question:red-default-after-revert',
-        'revert_did_not_heal',
-        QUESTION_REVERT_UNHEALED,
-      );
-      return 'question';
-    }
-    return 'pending';
-  }
+  const unhealed = await unhealedIncidentQuestion(deps, actions, phase);
+  if (unhealed) return unhealed;
 
   if (phase === 'pending') {
     if (isCancelledOnlyRed(defaultChecks, required)) {
@@ -539,6 +577,7 @@ export async function runRedDefaultBranchRevert(deps: CompletionDeps): Promise<R
   }
 
   const { mergeSha } = attributed;
+  openRedIncident(actions, mergeSha);
   const revId = revertJournalId(mergeSha);
   const inbox = openInbox(deps.workspace);
   const revertClaim = `claim:revert:${mergeSha}`;
@@ -547,11 +586,7 @@ export async function runRedDefaultBranchRevert(deps: CompletionDeps): Promise<R
   }
 
   const expectedBranch = `rt/revert-${mergeSha.slice(0, 7)}`;
-  const prepared = await deps.forge.prepareRevertBranch(mergeSha);
-  if (prepared.branch !== expectedBranch) {
-    throw new Error('prepareRevertBranch returned unexpected branch name');
-  }
-  let revertPr = await deps.forge.findPullRequestForBranch(prepared.branch);
+  let revertPr = await deps.forge.findPullRequestForBranch(expectedBranch);
   const journalBeforeOpen = actions.row(revId);
 
   if (!revertPr) {
@@ -562,12 +597,16 @@ export async function runRedDefaultBranchRevert(deps: CompletionDeps): Promise<R
         body: { mergeSha, mergeHead: attributed.head, issue: attributed.issue },
       });
     }
+    const prepared = await deps.forge.prepareRevertBranch(mergeSha);
+    if (prepared.branch !== expectedBranch) {
+      throw new Error('prepareRevertBranch returned unexpected branch name');
+    }
     await deps.forge.createPullRequest({
       branch: prepared.branch,
       title: `Revert ${mergeSha.slice(0, 7)} after red default branch`,
       body: `Reverts recorded merge commit ${mergeSha}.`,
     });
-    revertPr = await deps.forge.findPullRequestForBranch(prepared.branch);
+    revertPr = await deps.forge.findPullRequestForBranch(expectedBranch);
   } else if (!journalBeforeOpen) {
     actions.append({
       id: revId,

@@ -10,6 +10,7 @@ import {
   mergeShaJournalId,
   openActions,
   rerunJournalId,
+  redIncidentId,
   revertJournalId,
   runCompletionMerge,
   runRedDefaultBranchRevert,
@@ -25,6 +26,9 @@ const BRANCH = issueBranchName(ISSUE);
 const MERGE_HEAD = 'aa11bb22cc33dd44ee55ff6677889900aa11bb22';
 const MERGE_SHA = 'feedfacefeedfacefeedfacefeedfacefeedface';
 const REVERT_HEAD = 'revert00revert00revert00revert00revert00re';
+const MERGE_HEAD2 = 'bb22cc33dd44ee55ff6677889900aa11bb22cc33';
+const MERGE_SHA2 = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+const REVERT_HEAD2 = '2222222222222222222222222222222222222222';
 
 const SETTINGS = {
   version: 1,
@@ -126,11 +130,19 @@ function makeForge(t, init = {}) {
     revertHead: REVERT_HEAD,
     reruns: [],
     prCreates: 0,
+    prepareCalls: 0,
     comments: [],
+    activeMergeSha: MERGE_SHA,
+    revertHead: REVERT_HEAD,
+    openRevertBranches: new Set(),
+    mergedRevertBranches: new Set(),
     ...init,
   };
 
-  const revertBranch = `rt/revert-${MERGE_SHA.slice(0, 7)}`;
+  if (init.revertHead) state.revertHead = init.revertHead;
+  if (init.activeMergeSha) state.activeMergeSha = init.activeMergeSha;
+
+  const revertBranchFor = (mergeSha) => `rt/revert-${mergeSha.slice(0, 7)}`;
 
   const forge = {
     listOpenIssues: async () => [],
@@ -140,15 +152,22 @@ function makeForge(t, init = {}) {
       if (branch === BRANCH) {
         return { number: 9002, headSha: MERGE_HEAD };
       }
-      if (branch === revertBranch && state.revertPrOpen) {
+      if (state.revertPrOpen && branch === revertBranchFor(MERGE_SHA)) {
         return { number: 9100, headSha: state.revertHead };
+      }
+      if (state.openRevertBranches.has(branch)) {
+        return {
+          number: branch === revertBranchFor(MERGE_SHA) ? 9100 : 9200,
+          headSha: branch === revertBranchFor(MERGE_SHA2) ? REVERT_HEAD2 : state.revertHead,
+        };
       }
       return null;
     },
-    createPullRequest: async () => {
+    createPullRequest: async ({ branch }) => {
       state.prCreates += 1;
-      state.revertPrOpen = true;
-      return { number: 9100 };
+      state.openRevertBranches.add(branch);
+      if (branch === revertBranchFor(MERGE_SHA)) state.revertPrOpen = true;
+      return { number: branch === revertBranchFor(MERGE_SHA2) ? 9200 : 9100 };
     },
     getPullRequest: async (number) => {
       if (number === 9002) {
@@ -165,10 +184,20 @@ function makeForge(t, init = {}) {
         return {
           number: 9100,
           headSha: state.revertHead,
-          headRef: revertBranch,
+          headRef: revertBranchFor(MERGE_SHA),
           draft: false,
-          merged: state.revertMerged,
+          merged: state.revertMerged || state.mergedRevertBranches.has(revertBranchFor(MERGE_SHA)),
           body: 'Revert PR',
+        };
+      }
+      if (number === 9200) {
+        return {
+          number: 9200,
+          headSha: REVERT_HEAD2,
+          headRef: revertBranchFor(MERGE_SHA2),
+          draft: false,
+          merged: state.mergedRevertBranches.has(revertBranchFor(MERGE_SHA2)),
+          body: 'Revert PR 2',
         };
       }
       return null;
@@ -180,23 +209,36 @@ function makeForge(t, init = {}) {
     ),
     listDefaultBranchCheckRuns: async () => [...state.defaultChecks],
     isDefaultBranchGreen: async () => state.defaultGreen,
-    isPullRequestMerged: async (n) => (n === 9100 ? state.revertMerged : true),
+    isPullRequestMerged: async (n) => {
+      if (n === 9100) {
+        return state.revertMerged || state.mergedRevertBranches.has(revertBranchFor(MERGE_SHA));
+      }
+      if (n === 9200) return state.mergedRevertBranches.has(revertBranchFor(MERGE_SHA2));
+      return true;
+    },
     fileExistsOnDefaultBranch: async () => false,
     defaultBranchContains: async (sha) => state.onDefault.has(sha),
     getSquashCommitSha: async () => MERGE_SHA,
-    prepareRevertBranch: async () => ({ branch: revertBranch, headSha: state.revertHead }),
+    prepareRevertBranch: async (mergeSha) => {
+      state.prepareCalls += 1;
+      const branch = revertBranchFor(mergeSha);
+      const headSha = mergeSha === MERGE_SHA2 ? REVERT_HEAD2 : state.revertHead;
+      return { branch, headSha };
+    },
     rerunWorkflowRun: async (id) => { state.reruns.push(id); },
     squashMerge: async (number, expectedHead) => {
       if (number === 9002) {
         state.workSquashCount += 1;
         return;
       }
-      if (number === 9100) {
-        assert.equal(expectedHead, state.revertHead);
+      if (number === 9100 || number === 9200) {
+        const branch = number === 9200 ? revertBranchFor(MERGE_SHA2) : revertBranchFor(MERGE_SHA);
         state.revertSquashCount += 1;
-        state.revertMerged = true;
+        state.mergedRevertBranches.add(branch);
+        if (number === 9100) state.revertMerged = true;
         state.defaultGreen = true;
         state.defaultChecks = greenChecks();
+        state.onDefault.delete(state.activeMergeSha);
         return;
       }
       throw new Error(`unexpected squash ${number}`);
@@ -291,7 +333,31 @@ test('restart reuses the revert pull request and does not open a second one', as
   const d = deps(workspace, forge);
   await runRedDefaultBranchRevert(d);
   assert.equal(state.prCreates, 0);
+  assert.equal(state.prepareCalls, 0);
   assert.equal(state.revertSquashCount, 1);
+});
+
+test('a second pass with an open revert PR does not call prepareRevertBranch', async (t) => {
+  const workspace = pinWorkspace(t);
+  primeMergeJournal(workspace);
+  const redChecks = [
+    { name: 'ci', status: 'completed', conclusion: 'failure' },
+    { name: E2E, status: 'completed', conclusion: 'failure' },
+  ];
+  const { forge, state } = makeForge(t, { defaultChecks: redChecks, revertPrOpen: true });
+  openActions(workspace).append({
+    id: revertJournalId(MERGE_SHA),
+    kind: 'revert',
+    body: { mergeSha: MERGE_SHA, mergeHead: MERGE_HEAD, issue: ISSUE, pull: 9100 },
+  });
+  state.openRevertBranches.add(`rt/revert-${MERGE_SHA.slice(0, 7)}`);
+  const d = deps(workspace, forge);
+  state.prepareCalls = 0;
+  await runRedDefaultBranchRevert(d);
+  assert.equal(state.prepareCalls, 0);
+  assert.equal(state.prCreates, 0);
+  await runRedDefaultBranchRevert(d);
+  assert.equal(state.prepareCalls, 0);
 });
 
 test('pending default-branch checks do not start a revert', async (t) => {
@@ -313,6 +379,11 @@ test('after a settled revert while still red, one question and no further revert
   primeMergeJournal(workspace);
   const actions = openActions(workspace);
   const revId = revertJournalId(MERGE_SHA);
+  actions.append({
+    id: redIncidentId(MERGE_SHA),
+    kind: 'red_incident',
+    body: { mergeSha: MERGE_SHA },
+  });
   actions.append({
     id: revId,
     kind: 'revert',
@@ -394,4 +465,46 @@ test('pending default branch does not block new claims', async (t) => {
     claimIssue,
   });
   assert.equal(claimIssue.value, 52);
+});
+
+test('after heal, a later red on a new merge reverts that merge', async (t) => {
+  const workspace = pinWorkspace(t);
+  const redChecks = [
+    { name: 'ci', status: 'completed', conclusion: 'failure' },
+    { name: E2E, status: 'completed', conclusion: 'failure' },
+  ];
+  primeMergeJournal(workspace);
+  const { forge, state } = makeForge(t, { defaultChecks: redChecks });
+  const d = deps(workspace, forge);
+  assert.equal(await runRedDefaultBranchRevert(d), 'green');
+  const actions = openActions(workspace);
+  assert.equal(actions.state(redIncidentId(MERGE_SHA)), 'settled');
+
+  actions.append({
+    id: mergeJournalId(MERGE_HEAD2),
+    kind: 'merge',
+    body: { issue: ISSUE + 1, head: MERGE_HEAD2, pull: 7002, tier: 'auto-silent' },
+  });
+  actions.append({
+    id: mergeShaJournalId(MERGE_HEAD2),
+    kind: 'merge_sha',
+    body: { head: MERGE_HEAD2, mergeSha: MERGE_SHA2, pull: 7002 },
+  });
+  state.onDefault = new Set([MERGE_SHA2]);
+  state.defaultGreen = false;
+  state.defaultChecks = redChecks;
+  state.revertMerged = false;
+  state.mergedRevertBranches.clear();
+  state.revertPrOpen = false;
+  state.openRevertBranches.clear();
+  state.prepareCalls = 0;
+  state.activeMergeSha = MERGE_SHA2;
+
+  forge.defaultBranchContains = async (sha) => state.onDefault.has(sha);
+
+  assert.equal(await runRedDefaultBranchRevert(d), 'green');
+  assert.equal(state.prepareCalls, 1);
+  const after = openActions(workspace);
+  assert.ok(after.row(revertJournalId(MERGE_SHA2)));
+  assert.equal(after.state(redIncidentId(MERGE_SHA2)), 'settled');
 });
