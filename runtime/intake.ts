@@ -2,6 +2,54 @@
 import type { Settings } from './pipeline.ts';
 import { hasActiveClaim, openInbox } from './inbox.ts';
 
+export type DefaultBranchCheck = {
+  name: string;
+  status: 'queued' | 'in_progress' | 'completed';
+  conclusion: 'success' | 'failure' | 'cancelled' | 'skipped' | 'timed_out' | null;
+  runId?: string;
+};
+
+export function pollMergeRequiredCheckNames(settings: Settings): string[] {
+  const names = [...settings.merge.requiredChecks];
+  const e2e = settings.e2e.checkName;
+  if (!names.includes(e2e)) names.push(e2e);
+  return names;
+}
+
+function requiredChecksAllGreen(checks: DefaultBranchCheck[], required: readonly string[]): boolean {
+  const byName = new Map(checks.map((c) => [c.name, c]));
+  for (const name of required) {
+    const run = byName.get(name);
+    if (!run || run.status !== 'completed' || run.conclusion !== 'success') return false;
+  }
+  for (const run of checks) {
+    if (required.includes(run.name)) continue;
+    if (run.status === 'completed' && run.conclusion === 'failure') return false;
+  }
+  return true;
+}
+
+export type DefaultBranchPhase = 'green' | 'pending' | 'red';
+
+export function defaultBranchPhase(
+  checks: DefaultBranchCheck[],
+  required: readonly string[],
+): DefaultBranchPhase {
+  if (requiredChecksAllGreen(checks, required)) return 'green';
+  const byName = new Map(checks.map((c) => [c.name, c]));
+  for (const name of required) {
+    const run = byName.get(name);
+    if (!run) return 'pending';
+    if (run.status === 'queued' || run.status === 'in_progress') return 'pending';
+    if (run.status !== 'completed') return 'pending';
+  }
+  for (const name of required) {
+    const run = byName.get(name)!;
+    if (run.conclusion === 'failure' || run.conclusion === 'timed_out') return 'red';
+  }
+  return 'pending';
+}
+
 export interface PollHook {
   polled?: { value: boolean };
   usagePaused?: { value: boolean };
@@ -20,6 +68,7 @@ export interface ForgeClient {
   addComment(number: number, body: string): Promise<void>;
   findPullRequestForBranch(branch: string): Promise<{ number: number; headSha: string } | null>;
   createPullRequest(input: { branch: string; title: string; body: string }): Promise<{ number: number }>;
+  listDefaultBranchCheckRuns?(): Promise<DefaultBranchCheck[]>;
 }
 
 export interface GitClient {
@@ -95,6 +144,14 @@ export async function poll(ctx: PollContext = {}): Promise<void> {
     }
 
     if (ctx.usagePaused?.value) continue;
+    // Claims pause only while the default branch phase is red; pending CI does not block claims.
+    if (ctx.settings && typeof ctx.forge.listDefaultBranchCheckRuns === 'function') {
+      const phase = defaultBranchPhase(
+        await ctx.forge.listDefaultBranchCheckRuns(),
+        pollMergeRequiredCheckNames(ctx.settings),
+      );
+      if (phase === 'red') return;
+    }
 
     const reqNum = parseRequirementNumber(body);
     const parent = reqNum == null ? null : await ctx.forge.getIssue(reqNum);

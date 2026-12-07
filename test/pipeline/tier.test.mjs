@@ -144,6 +144,11 @@ function makeForge(t, overrides = {}) {
       state.merged = true;
       if (state.killOnSquash) throw new Error('kill during squash');
     },
+    listDefaultBranchCheckRuns: async () => [],
+    defaultBranchContains: async () => true,
+    getSquashCommitSha: async () => 'feedfacefeedfacefeedfacefeedfacefeedface',
+    prepareRevertBranch: async () => ({ branch: 'rt/revert-feedfac', headSha: 'reverthead' }),
+    rerunWorkflowRun: async () => {},
   };
 
   return { forge, state };
