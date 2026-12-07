@@ -6,7 +6,12 @@ import test from 'node:test';
 
 import { openInbox } from '../../runtime/inbox.ts';
 import { poll } from '../../runtime/intake.ts';
-import { parseWeeklyUsagePercent, runLoop, USAGE_PAUSE_ROW_ID } from '../../runtime/pipeline.ts';
+import {
+  parseWeeklyUsagePercent,
+  runLoop,
+  usagePauseJournalId,
+  weeklyUsagePauseWindowKey,
+} from '../../runtime/pipeline.ts';
 
 const SETTINGS = {
   version: 1,
@@ -67,7 +72,12 @@ function pinLayout(t) {
   return { workspace, entryPath, pathEntries: [grokBin] };
 }
 
-async function cycle(layout, forge, { usagePercent = 10, polled, claimIssue } = {}) {
+async function cycle(layout, forge, {
+  usagePercent = 10,
+  polled,
+  claimIssue,
+  usagePauseWindowKey,
+} = {}) {
   const polledHook = polled ?? { value: false };
   await runLoop({
     ...layout,
@@ -76,6 +86,7 @@ async function cycle(layout, forge, { usagePercent = 10, polled, claimIssue } = 
     polled: polledHook,
     claimIssue,
     usagePercent: async () => usagePercent,
+    usagePauseWindowKey,
     native: forge.native,
   });
   return polledHook;
@@ -107,14 +118,38 @@ test('an empty queue polls once and starts no role', async (t) => {
   assert.equal(claimIssue.value, null);
 });
 
-test('usage pause journals once per weekly pause episode', async (t) => {
+test('usage pause keys reset windows and dedupes within a window', async (t) => {
+  assert.equal(
+    weeklyUsagePauseWindowKey({ plan: { weeklyLimit: { resetAt: '2026-01-07' } } }),
+    '2026-01-07',
+  );
   const layout = pinLayout(t);
   const forge = makeForge([]);
-  await cycle(layout, forge, { usagePercent: 92 });
-  const inbox = openInbox(layout.workspace);
-  assert.ok(inbox.row(USAGE_PAUSE_ROW_ID));
-  await cycle(layout, forge, { usagePercent: 93 });
-  assert.equal(inbox.rows().filter((row) => row.id === USAGE_PAUSE_ROW_ID).length, 1);
+  const winA = '2026-01-07';
+  const winB = '2026-12-08';
+  const loopBase = {
+    ...layout,
+    settings: structuredClone(SETTINGS),
+    forge: forge.client,
+    native: forge.native,
+  };
+  const runPaused = (usagePercent, usagePauseWindowKey) => runLoop({
+    ...loopBase,
+    usagePercent: async () => usagePercent,
+    usagePauseWindowKey,
+  });
+  await runPaused(92, winA);
+  assert.ok(openInbox(layout.workspace).row(usagePauseJournalId(winA)));
+  await runPaused(93, winA);
+  assert.equal(
+    openInbox(layout.workspace).rows().filter((row) => row.kind === 'usage_pause').length,
+    1,
+  );
+  await runPaused(94, winB);
+  assert.equal(
+    openInbox(layout.workspace).rows().filter((row) => row.kind === 'usage_pause').length,
+    2,
+  );
 });
 
 test('usage at/above the pause point or missing claims nothing and starts no role', async (t) => {

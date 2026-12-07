@@ -117,7 +117,9 @@ export function parseTestField(body: string): string | null {
 export function isAdmittedChild(issue: ForgeIssue, parent: ForgeIssue | null): boolean {
   const body = stripHtmlComments(issue.body);
   if (!issueHasLabel(issue, 'rt:go')) return false;
-  if (issueHasLabel(issue, 'rt:hold') || issueHasLabel(issue, 'rt:ask')) return false;
+  if (issueHasLabel(issue, 'rt:hold') || issueHasLabel(issue, 'rt:ask') || issueHasLabel(issue, 'rt:blocked')) {
+    return false;
+  }
   if (!bodyHasField(body, 'Requirement:') || !bodyHasField(body, 'Expected:') || !bodyHasField(body, 'Test:')) {
     return false;
   }
@@ -136,6 +138,7 @@ export async function poll(ctx: PollContext = {}): Promise<void> {
 
   for (const issue of issues) {
     if (!issueHasLabel(issue, 'rt:go')) continue;
+    if (issueHasLabel(issue, 'rt:blocked')) continue;
     const body = stripHtmlComments(issue.body);
     if (!bodyHasField(body, 'Test:')) {
       const refuseId = `refuse:issue:${issue.number}:missing-test`;

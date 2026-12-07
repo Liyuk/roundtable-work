@@ -125,7 +125,17 @@ function makeHarness(layout, issueNumber, parentNumber) {
   const forge = {
     listOpenIssues: async () => [...state.issues.values()],
     getIssue: async (n) => state.issues.get(n) ?? null,
-    addComment: async () => {},
+    addComment: async (n, body) => {
+      const issue = state.issues.get(n);
+      if (issue) issue.comments = [...(issue.comments ?? []), body];
+    },
+    addLabels: async (n, labels) => {
+      const issue = state.issues.get(n);
+      if (!issue) return;
+      for (const label of labels) {
+        if (!issue.labels.includes(label)) issue.labels.push(label);
+      }
+    },
     findPullRequestForBranch: async (headRef) => {
       const hit = state.pullRequests.find((pr) => pr.branch === headRef);
       return hit ? { number: hit.number, headSha: hit.headSha } : null;
@@ -382,13 +392,53 @@ test('an implementer error journals the outcome and does not push or open a PR',
   assert.equal(harness.state.pushes, 0);
   assert.equal(harness.state.pullRequests.length, 0);
   const inbox = openInbox(layout.workspace);
-  assert.equal(inbox.applied('implementer:issue:70'), true);
+  assert.equal(inbox.applied('implementer:issue:70'), false);
   assert.ok(inbox.rows().some((row) => row.kind === 'implementer_fail' && row.body.issue === 70));
   assert.equal(
     inbox.rows().find((row) => row.kind === 'implementer_fail' && row.body.issue === 70).body.status,
     'error',
   );
   assert.equal(inbox.row(`push:${harness.branch}`), undefined);
+});
+
+test('implementer failure retries until cap, then blocks and releases the claim', async (t) => {
+  const layout = pinLayout(t);
+  const harness = makeHarnessWithSpawn(layout, 72, 69, async (ctx) => {
+    ctx.emitStdout('not-json');
+    return { code: 0 };
+  });
+  const settings = structuredClone(SETTINGS);
+  settings.limits.implementerAttempts = 2;
+  await primeClaim(layout.workspace, 72);
+  const ctx = {
+    ...layout,
+    settings,
+    forge: harness.forge,
+    git: harness.git,
+    spawn: harness.spawn,
+    native: { run: async () => validResult },
+    parentEnv: harness.parentEnv,
+    usagePercent: async () => 0,
+  };
+
+  await runLoop(ctx);
+  assert.equal(harness.state.pushes, 0);
+  assert.equal(harness.state.pullRequests.length, 0);
+  let inbox = openInbox(layout.workspace);
+  assert.equal(inbox.applied('claim:issue:72'), false);
+  assert.equal(inbox.applied('implementer:issue:72'), false);
+  assert.equal(harness.state.issues.get(72).labels.includes('rt:blocked'), false);
+
+  await runImplementerPullRequest(ctx, 72);
+  assert.equal(harness.state.pushes, 0);
+  inbox = openInbox(layout.workspace);
+  assert.equal(
+    inbox.rows().filter((row) => row.kind === 'implementer_fail' && row.body.issue === 72).length,
+    2,
+  );
+  assert.equal(inbox.applied('claim:issue:72'), true);
+  assert.ok(inbox.row('block:implementer:72'));
+  assert.equal(harness.state.issues.get(72).labels.includes('rt:blocked'), true);
 });
 
 test('budget leaves the implementer step unapplied so a later start retries', async (t) => {

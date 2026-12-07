@@ -39,9 +39,11 @@ export interface Settings {
     cycleDeadlineMs: number;
     maxTurns: number;
     usagePausePercent: number;
+    implementerAttempts: number;
   };
   merge: {
     autoPaths: string[];
+    silentPaths: string[];
     testGlobs: string[];
     safetyPaths: string[];
     requiredChecks: string[];
@@ -64,6 +66,10 @@ export interface DoctorDeps {
 
 export type RunContext = DoctorDeps & PollContext & {
   usagePercent?: () => Promise<number | null>;
+  /** Test hook: fixed pause-window key instead of parsing usage JSON or the ISO week. */
+  usagePauseWindowKey?: string;
+  /** Test hook: clock for ISO-week pause keys when usage JSON has no reset date. */
+  usagePauseAt?: Date;
   usageSpawn?: ProcessSpawn;
   spawn?: ProcessSpawn;
   git?: GitClient;
@@ -133,7 +139,38 @@ export async function runJournalStep(
   if (!inbox.applied(row.id)) inbox.markApplied(row.id);
 }
 
-export const USAGE_PAUSE_ROW_ID = 'usage_pause:weekly';
+export function usagePauseJournalId(windowKey: string): string {
+  return `usage_pause:${windowKey}`;
+}
+
+export function isoWeekKey(at: Date): string {
+  const d = new Date(Date.UTC(at.getFullYear(), at.getMonth(), at.getDate()));
+  const dayNum = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil((((d.getTime() - yearStart.getTime()) / 86_400_000) + 1) / 7);
+  return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export function weeklyUsagePauseWindowKey(usageValue: unknown, at = new Date()): string {
+  const reset = parseWeeklyUsageResetKey(usageValue);
+  if (reset) return reset;
+  return isoWeekKey(at);
+}
+
+export function parseWeeklyUsageResetKey(value: unknown): string | null {
+  if (!value || typeof value !== 'object') return null;
+  const plan = (value as Record<string, unknown>).plan;
+  if (!plan || typeof plan !== 'object') return null;
+  const weeklyLimit = (plan as Record<string, unknown>).weeklyLimit;
+  if (!weeklyLimit || typeof weeklyLimit !== 'object') return null;
+  const wl = weeklyLimit as Record<string, unknown>;
+  for (const key of ['resetAt', 'resetDate', 'weeklyReset', 'reset']) {
+    const candidate = wl[key];
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+  }
+  return null;
+}
 
 export function parseWeeklyUsagePercent(value: unknown): number | null {
   if (!value || typeof value !== 'object') return null;
@@ -160,34 +197,72 @@ async function readGrokUsageStdout(spawn: ProcessSpawn, grokCommand: string): Pr
   });
 }
 
-export async function readWeeklyUsagePercent(ctx: RunContext): Promise<number | null> {
-  if (ctx.usagePercent) return ctx.usagePercent();
+export type WeeklyUsageSnapshot = { percent: number | null; windowKey: string };
+
+export async function readWeeklyUsage(ctx: RunContext): Promise<WeeklyUsageSnapshot> {
+  const at = ctx.usagePauseAt ?? new Date();
+  if (ctx.usagePercent) {
+    return {
+      percent: await ctx.usagePercent(),
+      windowKey: ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(null, at),
+    };
+  }
   const spawn = ctx.usageSpawn;
-  if (!spawn) return null;
+  if (!spawn) {
+    return {
+      percent: null,
+      windowKey: ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(null, at),
+    };
+  }
   const pathDirs = ctx.pathEntries ?? splitPath(process.env.PATH);
-  if (!(await executableOnPath('grok', pathDirs))) return null;
+  if (!(await executableOnPath('grok', pathDirs))) {
+    return {
+      percent: null,
+      windowKey: ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(null, at),
+    };
+  }
   let stdout = '';
   try {
     stdout = await readGrokUsageStdout(spawn, 'grok');
   } catch {
-    return null;
+    return {
+      percent: null,
+      windowKey: ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(null, at),
+    };
   }
-  if (!stdout.trim()) return null;
+  if (!stdout.trim()) {
+    return {
+      percent: null,
+      windowKey: ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(null, at),
+    };
+  }
   try {
-    // JSON field path verified in test/pipeline/prove.test.mjs (D12 scratch proof).
-    return parseWeeklyUsagePercent(JSON.parse(stdout));
+    const parsed = JSON.parse(stdout);
+    return {
+      // JSON field path verified in test/pipeline/prove.test.mjs (D12 scratch proof).
+      percent: parseWeeklyUsagePercent(parsed),
+      windowKey: ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(parsed, at),
+    };
   } catch {
-    return null;
+    return {
+      percent: null,
+      windowKey: ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(null, at),
+    };
   }
 }
 
-function recordUsagePause(workspace: string, percent: number | null): void {
+export async function readWeeklyUsagePercent(ctx: RunContext): Promise<number | null> {
+  return (await readWeeklyUsage(ctx)).percent;
+}
+
+function recordUsagePause(workspace: string, windowKey: string, percent: number | null): void {
   const inbox = openInbox(workspace);
-  if (inbox.row(USAGE_PAUSE_ROW_ID)) return;
+  const id = usagePauseJournalId(windowKey);
+  if (inbox.row(id)) return;
   inbox.append({
-    id: USAGE_PAUSE_ROW_ID,
+    id,
     kind: 'usage_pause',
-    body: { percent },
+    body: { percent, window: windowKey },
   });
 }
 
@@ -219,7 +294,20 @@ export async function loadSettings(workspace: string): Promise<Settings> {
   } catch {
     refuse('invalid .roundtable/settings.json');
   }
-  return parsed as Settings;
+  return normalizeSettings(parsed as Settings);
+}
+
+const DEFAULT_SILENT_PATHS = ['docs/**'];
+const DEFAULT_IMPLEMENTER_ATTEMPTS = 3;
+
+export function normalizeSettings(settings: Settings): Settings {
+  if (!settings.merge.silentPaths?.length) {
+    settings.merge.silentPaths = [...DEFAULT_SILENT_PATHS];
+  }
+  if (settings.limits.implementerAttempts == null) {
+    settings.limits.implementerAttempts = DEFAULT_IMPLEMENTER_ATTEMPTS;
+  }
+  return settings;
 }
 
 function pathInside(child: string, root: string): boolean {
@@ -250,6 +338,7 @@ function splitPath(pathEnv: string | undefined): string[] {
 }
 
 export async function doctor(deps: DoctorDeps): Promise<void> {
+  normalizeSettings(deps.settings);
   const { settings, workspace, entryPath } = deps;
   const realpathFn = deps.realpathFn ?? realpath;
 
@@ -263,6 +352,9 @@ export async function doctor(deps: DoctorDeps): Promise<void> {
   }
   if (limits.acceptanceRounds < 1) refuse('acceptanceRounds below 1');
   if (limits.maxTurns < 1) refuse('maxTurns below 1');
+  if (limits.implementerAttempts == null || limits.implementerAttempts < 1) {
+    refuse('implementerAttempts below 1');
+  }
   const pause = limits.usagePausePercent;
   if (pause < 1 || pause > 99) refuse('usagePausePercent outside 1–99');
 
@@ -307,13 +399,13 @@ export async function runLoop(ctx: RunContext): Promise<number> {
     throw err;
   }
 
-  const usagePercent = await readWeeklyUsagePercent(ctx);
-  const paused = usageShouldPause(usagePercent, ctx.settings.limits.usagePausePercent);
+  const usage = await readWeeklyUsage(ctx);
+  const paused = usageShouldPause(usage.percent, ctx.settings.limits.usagePausePercent);
   const usagePaused = ctx.usagePaused ?? { value: false };
   usagePaused.value = paused;
   ctx.usagePaused = usagePaused;
   if (paused && ctx.workspace) {
-    recordUsagePause(ctx.workspace, usagePercent);
+    recordUsagePause(ctx.workspace, usage.windowKey, usage.percent);
   }
 
   await poll(ctx);
@@ -330,6 +422,45 @@ export async function runLoop(ctx: RunContext): Promise<number> {
   }
 
   return 0;
+}
+
+const IMPLEMENTER_BLOCK_COMMENT =
+  'Roundtable: the implementer failed repeatedly. This issue is rt:blocked until owner intervention.';
+
+function implementerFailCount(inbox: InboxHandle, issueNumber: number): number {
+  return inbox.rows().filter(
+    (row) => row.kind === 'implementer_fail' && row.body.issue === issueNumber,
+  ).length;
+}
+
+function releaseIssueClaim(inbox: InboxHandle, issueNumber: number): void {
+  const claimId = `claim:issue:${issueNumber}`;
+  if (inbox.row(claimId) && !inbox.applied(claimId)) inbox.markApplied(claimId);
+}
+
+async function blockImplementerAtCap(
+  ctx: RunContext,
+  issueNumber: number,
+  cap: number,
+): Promise<void> {
+  const forge = ctx.forge as ForgeClient & {
+    addLabels?(number: number, labels: string[]): Promise<void>;
+  };
+  const workspace = ctx.workspace as string;
+  const inbox = openInbox(workspace);
+  const blockId = `block:implementer:${issueNumber}`;
+  if (!inbox.row(blockId)) {
+    inbox.append({
+      id: blockId,
+      kind: 'implementer_blocked',
+      body: { issue: issueNumber, cap },
+    });
+    await forge.addComment(issueNumber, IMPLEMENTER_BLOCK_COMMENT);
+    if (forge.addLabels) await forge.addLabels(issueNumber, ['rt:blocked']);
+  }
+  const implId = `implementer:issue:${issueNumber}`;
+  inbox.markApplied(implId);
+  releaseIssueClaim(inbox, issueNumber);
 }
 
 export async function runImplementerPullRequest(ctx: RunContext, issueNumber: number): Promise<void> {
@@ -357,10 +488,19 @@ export async function runImplementerPullRequest(ctx: RunContext, issueNumber: nu
     worktreePath = await git.ensureWorktree(issueNumber, branch);
   }
 
+  const settings = ctx.settings;
+  const cap = settings.limits.implementerAttempts ?? DEFAULT_IMPLEMENTER_ATTEMPTS;
+  const implId = `implementer:issue:${issueNumber}`;
+
   if (!skipImplementer) {
+    const failsBeforeRun = implementerFailCount(inbox, issueNumber);
+    if (failsBeforeRun >= cap) {
+      await blockImplementerAtCap(ctx, issueNumber, cap);
+      return;
+    }
+
     const issue = await forge.getIssue(issueNumber);
     if (!issue) return;
-    const settings = ctx.settings;
     const adapter = createAdapter({
       settings,
       native,
@@ -369,7 +509,6 @@ export async function runImplementerPullRequest(ctx: RunContext, issueNumber: nu
       parentEnv: ctx.parentEnv,
     });
 
-    const implId = `implementer:issue:${issueNumber}`;
     if (!inbox.applied(implId)) {
       if (!inbox.row(implId)) {
         inbox.append({ id: implId, kind: 'implementer', body: { issue: issueNumber, branch } });
@@ -383,21 +522,15 @@ export async function runImplementerPullRequest(ctx: RunContext, issueNumber: nu
         write: true,
       });
       if (result.status !== 'ok') {
-        const failCount = inbox.rows().filter(
-          (row) => row.kind === 'implementer_fail' && row.body.issue === issueNumber,
-        ).length;
+        const priorFails = implementerFailCount(inbox, issueNumber);
         inbox.append({
-          id: `implementer:fail:${issueNumber}:${failCount + 1}`,
+          id: `implementer:fail:${issueNumber}:${priorFails + 1}`,
           kind: 'implementer_fail',
           body: { issue: issueNumber, status: result.status, runId: result.runId },
         });
-        if (result.status === 'budget') {
-          if (failCount + 1 >= settings.limits.maxTurns) {
-            inbox.markApplied(implId);
-          }
-          return;
+        if (priorFails + 1 >= cap) {
+          await blockImplementerAtCap(ctx, issueNumber, cap);
         }
-        inbox.markApplied(implId);
         return;
       }
       const implementerRunRowId = `implementer:run:${issueNumber}`;
@@ -411,6 +544,8 @@ export async function runImplementerPullRequest(ctx: RunContext, issueNumber: nu
       inbox.markApplied(implId);
     }
   }
+
+  if (!inbox.applied(implId)) return;
 
   await runJournalStep(inbox, { id: pushId, kind: 'push', body: { branch, issue: issueNumber } }, async () => {
     await git.pushBranch(branch, worktreePath);

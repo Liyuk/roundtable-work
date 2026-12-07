@@ -192,8 +192,13 @@ export async function completionTier(
     if (!testGlobMatches(filePath, settings.merge.testGlobs)) continue;
     if (await existsOnBase(filePath)) return 'approve-first';
   }
-  const allDocs = changedPaths.every((filePath) => pathMatches('docs/**', filePath));
-  return allDocs ? 'auto-silent' : 'auto-notify';
+  const silentPaths = settings.merge.silentPaths?.length
+    ? settings.merge.silentPaths
+    : ['docs/**'];
+  const allSilent = changedPaths.every((filePath) => (
+    silentPaths.some((pattern) => pathMatches(pattern, filePath))
+  ));
+  return allSilent ? 'auto-silent' : 'auto-notify';
 }
 
 function closesIssue(body: string, issueNumber: number): boolean {
