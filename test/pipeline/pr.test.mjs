@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { INBOX_KIND } from '../../runtime/intake.ts';
 import { openInbox } from '../../runtime/inbox.ts';
 import { issueBranchName, runImplementerPullRequest, runLoop, spawnChildEnv } from '../../runtime/pipeline.ts';
 
@@ -292,6 +293,9 @@ test('one implementer cycle opens one pull request', async (t) => {
     assert.ok(inbox.row(id), id);
     assert.equal(inbox.applied(id), true, id);
   }
+  const runRow = inbox.row('implementer:run:44');
+  assert.equal(runRow.kind, INBOX_KIND.implementerRun);
+  assert.deepEqual(runRow.body.usage, validResult.usage);
 });
 
 test('grok spawn receives a scrubbed child environment', async (t) => {
@@ -394,10 +398,9 @@ test('an implementer error journals the outcome and does not push or open a PR',
   const inbox = openInbox(layout.workspace);
   assert.equal(inbox.applied('implementer:issue:70'), false);
   assert.ok(inbox.rows().some((row) => row.kind === 'implementer_fail' && row.body.issue === 70));
-  assert.equal(
-    inbox.rows().find((row) => row.kind === 'implementer_fail' && row.body.issue === 70).body.status,
-    'error',
-  );
+  const failRow = inbox.rows().find((row) => row.kind === INBOX_KIND.implementerFail && row.body.issue === 70);
+  assert.equal(failRow.body.status, 'error');
+  assert.equal(failRow.body.usage, null);
   assert.equal(inbox.row(`push:${harness.branch}`), undefined);
 });
 

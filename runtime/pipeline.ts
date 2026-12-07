@@ -4,7 +4,15 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { delimiter, join, relative, resolve } from 'node:path';
 
-import { buildPrompt, poll, type ForgeClient, type ForgeIssue, type GitClient, type PollContext } from './intake.ts';
+import {
+  buildPrompt,
+  INBOX_KIND,
+  poll,
+  type ForgeClient,
+  type ForgeIssue,
+  type GitClient,
+  type PollContext,
+} from './intake.ts';
 import {
   releasesRootForEntry,
   resolvePinnedSha,
@@ -464,7 +472,7 @@ const IMPLEMENTER_BLOCK_COMMENT =
 
 function implementerFailCount(inbox: InboxHandle, issueNumber: number): number {
   return inbox.rows().filter(
-    (row) => row.kind === 'implementer_fail' && row.body.issue === issueNumber,
+    (row) => row.kind === INBOX_KIND.implementerFail && row.body.issue === issueNumber,
   ).length;
 }
 
@@ -560,8 +568,8 @@ export async function runImplementerPullRequest(ctx: RunContext, issueNumber: nu
         const priorFails = implementerFailCount(inbox, issueNumber);
         inbox.append({
           id: `implementer:fail:${issueNumber}:${priorFails + 1}`,
-          kind: 'implementer_fail',
-          body: { issue: issueNumber, status: result.status, runId: result.runId },
+          kind: INBOX_KIND.implementerFail,
+          body: implementerFailBody(issueNumber, result),
         });
         if (priorFails + 1 >= cap) {
           await blockImplementerAtCap(ctx, issueNumber, cap);
@@ -572,8 +580,8 @@ export async function runImplementerPullRequest(ctx: RunContext, issueNumber: nu
       if (!inbox.row(implementerRunRowId)) {
         inbox.append({
           id: implementerRunRowId,
-          kind: 'implementer_run',
-          body: { issue: issueNumber, runId: result.runId, head: result.head },
+          kind: INBOX_KIND.implementerRun,
+          body: implementerRunBody(issueNumber, result),
         });
       }
       inbox.markApplied(implId);
@@ -603,8 +611,44 @@ export function reviewJournalId(head: string): string {
   return `review:${head}`;
 }
 
+export function implementerRunBody(issueNumber: number, result: RoleResult): Record<string, unknown> {
+  return {
+    issue: issueNumber,
+    runId: result.runId,
+    head: result.head,
+    usage: result.usage,
+  };
+}
+
+export function implementerFailBody(issueNumber: number, result: RoleResult): Record<string, unknown> {
+  return {
+    issue: issueNumber,
+    status: result.status,
+    runId: result.runId,
+    usage: result.usage,
+  };
+}
+
+export function reviewJournalBody(
+  issueNumber: number,
+  input: { branch: string; head: string },
+  result: RoleResult,
+  implementerRunIdValue: string | null,
+): Record<string, unknown> {
+  return {
+    issue: issueNumber,
+    branch: input.branch,
+    head: input.head,
+    status: result.status,
+    verdict: result.verdict,
+    runId: result.runId,
+    implementerRunId: implementerRunIdValue,
+    usage: result.usage,
+  };
+}
+
 export function reviewIsTerminal(row: InboxRow | undefined): boolean {
-  if (!row || row.kind !== 'review') return false;
+  if (!row || row.kind !== INBOX_KIND.review) return false;
   const status = row.body.status;
   if (status === 'timeout') return true;
   if (status === 'ok' && row.body.verdict != null) return true;
@@ -622,7 +666,7 @@ export function reviewPassesMergeGate(
   implementerId: string | null,
   fixerId: string | null = null,
 ): boolean {
-  if (!row || row.kind !== 'review') return false;
+  if (!row || row.kind !== INBOX_KIND.review) return false;
   if (row.body.status !== 'ok' || row.body.verdict !== 'pass') return false;
   const runId = row.body.runId;
   if (typeof runId !== 'string' || runId.length === 0) return false;
@@ -681,19 +725,16 @@ export async function runReviewerPullRequest(ctx: RunContext, issueNumber: numbe
     write: false,
   });
 
-  const body: Record<string, unknown> = {
-    issue: issueNumber,
-    branch,
-    head,
-    status: result.status,
-    verdict: result.verdict,
-    runId: result.runId,
-    implementerRunId: implementerRunId(inbox, issueNumber),
-  };
+  const body = reviewJournalBody(
+    issueNumber,
+    { branch, head },
+    result,
+    implementerRunId(inbox, issueNumber),
+  );
 
-  if (!reviewIsTerminal({ id: reviewId, kind: 'review', body } as InboxRow)) return;
+  if (!reviewIsTerminal({ id: reviewId, kind: INBOX_KIND.review, body } as InboxRow)) return;
   if (!inbox.row(reviewId)) {
-    inbox.append({ id: reviewId, kind: 'review', body });
+    inbox.append({ id: reviewId, kind: INBOX_KIND.review, body });
   }
 }
 

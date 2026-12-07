@@ -220,8 +220,12 @@ export async function runPinRollback(deps: RollbackDeps): Promise<boolean> {
   return true;
 }
 
+export function supervisedStartsPath(workspace: string): string {
+  return join(workspace, '.roundtable', 'state', STARTS_JOURNAL);
+}
+
 export async function recordSupervisedStart(workspace: string, now = Date.now()): Promise<number> {
-  const path = join(workspace, '.roundtable', 'state', STARTS_JOURNAL);
+  const path = supervisedStartsPath(workspace);
   await mkdir(dirname(path), { recursive: true });
   let prior: number[] = [];
   try {
@@ -232,6 +236,13 @@ export async function recordSupervisedStart(workspace: string, now = Date.now())
   kept.push(now);
   await writeFile(path, kept.map((at) => `${at}\n`).join(''));
   return kept.length;
+}
+
+/** Clears the rolling hour window so a restored pin can start after a restart-budget rollback. */
+export async function resetSupervisedStarts(workspace: string): Promise<void> {
+  try {
+    await rm(supervisedStartsPath(workspace), { force: true });
+  } catch { /* absent */ }
 }
 
 export function supervisedStartLimitExceeded(startsInWindow: number): boolean {

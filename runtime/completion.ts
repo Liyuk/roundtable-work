@@ -33,6 +33,19 @@ import { runJournalStep, usageShouldPause } from './pipeline.ts';
 
 export const ACTIONS_FILE = 'actions.jsonl';
 
+export const ACTION_KIND = {
+  merge: 'merge',
+  acceptRound: 'accept_round',
+} as const;
+
+export function mergeActionBody(issue: number, pull: number): Record<string, unknown> {
+  return { issue, pull };
+}
+
+export function acceptRoundActionBody(requirement: number, round: number): Record<string, unknown> {
+  return { requirement, round };
+}
+
 export type MergeTierName = 'auto-silent' | 'auto-notify' | 'approve-first';
 
 export interface ForgePullRequest {
