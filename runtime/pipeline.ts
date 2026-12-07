@@ -183,6 +183,7 @@ export async function readWeeklyUsagePercent(ctx: RunContext): Promise<number | 
 
 function recordUsagePause(workspace: string, percent: number | null): void {
   const inbox = openInbox(workspace);
+  if (inbox.row(USAGE_PAUSE_ROW_ID)) return;
   inbox.append({
     id: USAGE_PAUSE_ROW_ID,
     kind: 'usage_pause',
@@ -382,11 +383,21 @@ export async function runImplementerPullRequest(ctx: RunContext, issueNumber: nu
         write: true,
       });
       if (result.status !== 'ok') {
+        const failCount = inbox.rows().filter(
+          (row) => row.kind === 'implementer_fail' && row.body.issue === issueNumber,
+        ).length;
         inbox.append({
-          id: `implementer:outcome:${issueNumber}`,
-          kind: 'implementer_outcome',
+          id: `implementer:fail:${issueNumber}:${failCount + 1}`,
+          kind: 'implementer_fail',
           body: { issue: issueNumber, status: result.status, runId: result.runId },
         });
+        if (result.status === 'budget') {
+          if (failCount + 1 >= settings.limits.maxTurns) {
+            inbox.markApplied(implId);
+          }
+          return;
+        }
+        inbox.markApplied(implId);
         return;
       }
       const implementerRunRowId = `implementer:run:${issueNumber}`;

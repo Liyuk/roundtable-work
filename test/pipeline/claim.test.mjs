@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import { openInbox } from '../../runtime/inbox.ts';
 import { poll } from '../../runtime/intake.ts';
-import { parseWeeklyUsagePercent, runLoop } from '../../runtime/pipeline.ts';
+import { parseWeeklyUsagePercent, runLoop, USAGE_PAUSE_ROW_ID } from '../../runtime/pipeline.ts';
 
 const SETTINGS = {
   version: 1,
@@ -105,6 +105,16 @@ test('an empty queue polls once and starts no role', async (t) => {
   assert.equal(polled.value, true);
   assert.equal(forge.state.roleRuns, 0);
   assert.equal(claimIssue.value, null);
+});
+
+test('usage pause journals once per weekly pause episode', async (t) => {
+  const layout = pinLayout(t);
+  const forge = makeForge([]);
+  await cycle(layout, forge, { usagePercent: 92 });
+  const inbox = openInbox(layout.workspace);
+  assert.ok(inbox.row(USAGE_PAUSE_ROW_ID));
+  await cycle(layout, forge, { usagePercent: 93 });
+  assert.equal(inbox.rows().filter((row) => row.id === USAGE_PAUSE_ROW_ID).length, 1);
 });
 
 test('usage at/above the pause point or missing claims nothing and starts no role', async (t) => {

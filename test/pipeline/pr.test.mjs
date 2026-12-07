@@ -382,9 +382,12 @@ test('an implementer error journals the outcome and does not push or open a PR',
   assert.equal(harness.state.pushes, 0);
   assert.equal(harness.state.pullRequests.length, 0);
   const inbox = openInbox(layout.workspace);
-  assert.equal(inbox.applied('implementer:issue:70'), false);
-  assert.ok(inbox.row('implementer:outcome:70'));
-  assert.equal(inbox.row('implementer:outcome:70').body.status, 'error');
+  assert.equal(inbox.applied('implementer:issue:70'), true);
+  assert.ok(inbox.rows().some((row) => row.kind === 'implementer_fail' && row.body.issue === 70));
+  assert.equal(
+    inbox.rows().find((row) => row.kind === 'implementer_fail' && row.body.issue === 70).body.status,
+    'error',
+  );
   assert.equal(inbox.row(`push:${harness.branch}`), undefined);
 });
 
