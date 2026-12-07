@@ -31,6 +31,7 @@ function cycle(t, { dry, openPrs, issues }) {
   const gh = join(home, 'gh.log');
   const env = {
     ...process.env,
+    RT_CODE_DIR: undefined,
     RT_HOME: home, RT_GH_REAL: fakegh, FAKE_GH_LOG: gh, PYTHONDONTWRITEBYTECODE: '1',
     ALL_ISSUES: "[]",
     OPEN_ISSUES: JSON.stringify(issues),

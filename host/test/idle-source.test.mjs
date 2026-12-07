@@ -50,7 +50,7 @@ function cycle(t, { open, setup = () => {}, mem = 0, load = 100000 }) {
 spec = importlib.util.spec_from_file_location("rt_sched", sys.argv[1])
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 m.Sched(False, True).cycle()`, sched], {
-    env: { ...process.env, RT_HOME: home, RT_GH_REAL: join(box, 'gh'), FAKE_GH_LOG: join(box, 'gh.log'),
+    env: { ...process.env, RT_CODE_DIR: undefined, RT_HOME: home, RT_GH_REAL: join(box, 'gh'), FAKE_GH_LOG: join(box, 'gh.log'),
       OPEN_ISSUES: JSON.stringify(open), ALL_ISSUES: JSON.stringify(open.map((i) => ({ number: i.number, state: 'OPEN' }))),
       PYTHONDONTWRITEBYTECODE: '1', TMPDIR: box, RTW_STATE_DIR: join(box, 'statedir'), XDG_STATE_HOME: join(box, 'xdg') },
     encoding: 'utf8', timeout: 120000,
