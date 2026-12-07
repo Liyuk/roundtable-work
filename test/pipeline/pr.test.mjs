@@ -84,6 +84,7 @@ function mockSpawn(handler, { captureEnv = false } = {}) {
           options,
           emitStdout: (text) => stdoutListeners.forEach((fn) => fn(Buffer.from(text))),
           emitStderr: (text) => stderrListeners.forEach((fn) => fn(Buffer.from(text))),
+          isReviewer: args.includes('dontAsk'),
         });
         for (const fn of listeners.close) fn(result?.code ?? 0, null);
       } catch (err) {
@@ -114,7 +115,10 @@ function makeHarness(layout, issueNumber, parentNumber) {
 
   const { spawn, calls } = mockSpawn(async (ctx) => {
     state.roleRuns += 1;
-    ctx.emitStdout(JSON.stringify(validResult));
+    const payload = ctx.isReviewer
+      ? { ...validResult, runId: 'run-reviewer-pr', verdict: 'pass' }
+      : validResult;
+    ctx.emitStdout(JSON.stringify(payload));
     return { code: 0 };
   });
 
@@ -123,12 +127,19 @@ function makeHarness(layout, issueNumber, parentNumber) {
     getIssue: async (n) => state.issues.get(n) ?? null,
     addComment: async () => {},
     findPullRequestForBranch: async (headRef) => {
-      return state.pullRequests.find((pr) => pr.branch === headRef) ?? null;
+      const hit = state.pullRequests.find((pr) => pr.branch === headRef);
+      return hit ? { number: hit.number, headSha: hit.headSha } : null;
     },
     createPullRequest: async ({ branch, title, body }) => {
       const existing = await forge.findPullRequestForBranch(branch);
       if (existing) return existing;
-      const pr = { number: 1000 + state.pullRequests.length + 1, branch, title, body };
+      const pr = {
+        number: 1000 + state.pullRequests.length + 1,
+        branch,
+        title,
+        body,
+        headSha: validResult.head,
+      };
       state.pullRequests.push(pr);
       return pr;
     },
@@ -187,6 +198,7 @@ function makeHarnessWithSpawn(layout, issueNumber, parentNumber, spawnHandler) {
           options,
           emitStdout: (text) => stdoutListeners.forEach((fn) => fn(Buffer.from(text))),
           emitStderr: (text) => stderrListeners.forEach((fn) => fn(Buffer.from(text))),
+          isReviewer: args.includes('dontAsk'),
         });
         for (const fn of listeners.close) fn(result?.code ?? 0, null);
       } catch (err) {
@@ -250,7 +262,7 @@ test('one implementer cycle opens one pull request', async (t) => {
     usagePercent: async () => 0,
   });
 
-  assert.equal(harness.state.roleRuns, 1);
+  assert.equal(harness.state.roleRuns, 2);
   assert.equal(harness.state.pushes, 1);
   assert.equal(harness.state.pullRequests.length, 1);
   assert.equal(harness.state.pullRequests[0].body, 'Closes #44');
@@ -284,7 +296,7 @@ test('grok spawn receives a scrubbed child environment', async (t) => {
     usagePercent: async () => 0,
   });
 
-  assert.equal(harness.calls.length, 1);
+  assert.equal(harness.calls.length, 2);
   const env = harness.calls[0].options.env ?? {};
   for (const key of [
     'GH_TOKEN',
@@ -332,7 +344,7 @@ test('after push without PR, restart opens one PR and does not run the model aga
 
   await runImplementerPullRequest(resumeCtx, 60);
 
-  assert.equal(harness.state.roleRuns, 0);
+  assert.equal(harness.state.roleRuns, 1);
   assert.equal(harness.state.pushes, 0);
   assert.equal(harness.state.pullRequests.length, 1);
   assert.equal(openInbox(layout.workspace).applied(`pr:${branch}`), true);
@@ -340,7 +352,7 @@ test('after push without PR, restart opens one PR and does not run the model aga
   await runImplementerPullRequest(resumeCtx, 60);
 
   assert.equal(harness.state.pullRequests.length, 1);
-  assert.equal(harness.state.roleRuns, 0);
+  assert.equal(harness.state.roleRuns, 1);
 });
 
 test('an implementer error journals the outcome and does not push or open a PR', async (t) => {
@@ -402,7 +414,7 @@ test('budget leaves the implementer step unapplied so a later start retries', as
   assert.equal(openInbox(layout.workspace).applied('implementer:issue:71'), false);
 
   await runLoop(ctx);
-  assert.equal(harness.state.roleRuns, 2);
+  assert.equal(harness.state.roleRuns, 3);
   assert.equal(harness.state.pushes, 1);
   assert.equal(harness.state.pullRequests.length, 1);
   assert.equal(openInbox(layout.workspace).applied('implementer:issue:71'), true);

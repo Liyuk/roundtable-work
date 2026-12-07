@@ -18,7 +18,7 @@ export interface ForgeClient {
   listOpenIssues(): Promise<ForgeIssue[]>;
   getIssue(number: number): Promise<ForgeIssue | null>;
   addComment(number: number, body: string): Promise<void>;
-  findPullRequestForBranch(branch: string): Promise<{ number: number } | null>;
+  findPullRequestForBranch(branch: string): Promise<{ number: number; headSha: string } | null>;
   createPullRequest(input: { branch: string; title: string; body: string }): Promise<{ number: number }>;
 }
 
