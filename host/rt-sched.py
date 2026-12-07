@@ -76,16 +76,21 @@ def home_gone(ino):
         return True
 
 
-def home_gone_alert(cmd):
-    """Best-effort external stall alert when RT_HOME is gone (#687): the outbox and bridge lived under RT_HOME, so the host
-    names a command outside it in $RT_STALL_ALERT_CMD (run once, RT_STALL_KIND=home-gone, 60 s cap). Never blocks the exit."""
+def stall_alert(kind):
+    """Best-effort external stall alert (#687, #813): runs $RT_STALL_ALERT_CMD once with RT_STALL_KIND=kind, 60 s cap. Never blocks the exit."""
+    cmd = os.environ.get("RT_STALL_ALERT_CMD")
     if not cmd:
         return
     try:
-        subprocess.run(cmd, shell=True, cwd="/", timeout=60, env=dict(os.environ, RT_STALL_KIND="home-gone"),
+        subprocess.run(cmd, shell=True, cwd="/", timeout=60, env=dict(os.environ, RT_STALL_KIND=kind),
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as e:
         print("WARN rt-sched: stall alert command failed: %s" % e, file=sys.stderr)
+
+
+def cycle_failure_action(count, limit=5):
+    """'exit' once `count` consecutive cycles have raised (#813), else 'continue'."""
+    return "exit" if count >= limit else "continue"
 
 
 def read_lines(path):
@@ -1389,17 +1394,24 @@ class Sched:
             os.getpid(), self.dry, self.once, self.workers_max, self.poll, self.repo, self.owner))
         stop_file = os.path.join(RT_HOME, "STOP")
         home_ino = os.stat(RT_HOME).st_ino
+        failures = 0
         while True:
             if home_gone(home_ino):   # #687: RT_HOME removed or replaced; one stall alert on stderr, no retry loop
                 print("STALL rt-sched: RT_HOME %s is gone or was replaced; exiting" % RT_HOME, file=sys.stderr)
-                home_gone_alert(os.environ.get("RT_STALL_ALERT_CMD"))
+                stall_alert("home-gone")
                 return 3
             if os.path.exists(stop_file) or self.stop_flag:
                 break
             try:
                 self.cycle()
-            except Exception as e:   # never die on a bad cycle
+                failures = 0
+            except Exception as e:
+                failures += 1
                 self.log("ERROR cycle failed: %r" % e)
+                if cycle_failure_action(failures) == "exit":
+                    self.log("STALL rt-sched: %d consecutive cycles failed; exiting" % failures)
+                    stall_alert("cycle-failing")
+                    return 4
             if self.once:
                 return 0
             self.note_cycle_gap()  # backup if cycle() returned before the pre-claim check
