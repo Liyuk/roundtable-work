@@ -18,7 +18,9 @@ import {
   readPreviousSha,
   recordSupervisedStart,
   releasesRootForEntry,
+  resetSupervisedStarts,
   resolvePinnedSha,
+  supervisedStartsPath,
   runPinRollback,
   runUpgradeOneShot,
   supervisedStartLimitExceeded,
@@ -304,4 +306,22 @@ test('launchd start counting rolls back on the sixth start within an hour', asyn
   assert.equal(code, UPGRADE_RESTART_EXIT);
   assert.equal(await readActiveSha(layout.releases), 'old0002');
   assert.equal(state.issues.length, 1);
+  await assert.rejects(access(supervisedStartsPath(layout.workspace)), /ENOENT/);
+  const startsAfter = await recordSupervisedStart(layout.workspace);
+  assert.equal(startsAfter, 1);
+  assert.equal(supervisedStartLimitExceeded(startsAfter), false);
+  const inbox = openInbox(layout.workspace);
+  assert.ok(inbox.rows().some((row) => row.kind === 'restart_budget_exhaustion'));
+});
+
+test('resetSupervisedStarts clears the rolling window', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'rt-starts-reset-'));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const base = Date.now();
+  for (let i = 0; i < LAUNCHD_START_BURST; i += 1) {
+    await recordSupervisedStart(workspace, base + i);
+  }
+  await resetSupervisedStarts(workspace);
+  await assert.rejects(access(supervisedStartsPath(workspace)), /ENOENT/);
+  assert.equal(await recordSupervisedStart(workspace, base + 10_000), 1);
 });

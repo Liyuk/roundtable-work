@@ -23,6 +23,7 @@ import type { ProcessSpawn } from './types.ts';
 import {
   recordSupervisedStart,
   releasesRootForEntry,
+  resetSupervisedStarts,
   resolvePinnedSha,
   runPinRollback,
   supervisedStartLimitExceeded,
@@ -494,12 +495,19 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
             : await (deps.resolveProductionClients ?? resolveProductionClients)(workspace);
           const upgradeForge = upgradeForgeFromClients(clients.forge);
           if (upgradeForge) {
+            const inbox = openInbox(workspace);
+            inbox.append({
+              id: `restart_budget:${failedSha}`,
+              kind: 'restart_budget_exhaustion',
+              body: { failedSha },
+            });
             await runPinRollback({
               workspace,
               releasesRoot,
               failedSha,
               forge: upgradeForge,
             });
+            await resetSupervisedStarts(workspace);
           }
           return UPGRADE_RESTART_EXIT;
         }
