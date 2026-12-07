@@ -1,2 +1,376 @@
-/** Published TypeScript entry; the legacy CLI remains in cli.mjs until the v2 pipeline lands. */
-export { main } from './lib/cli.mjs';
+/** v2 CLI: init, doctor, run, and status. */
+import { spawn } from 'node:child_process';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+import { openInbox } from './inbox.ts';
+import type { GitClient } from './intake.ts';
+import {
+  CONFIG_REFUSAL,
+  ConfigRefusal,
+  loadSettings,
+  doctor as pipelineDoctor,
+  runLoop,
+  type NativeRunner,
+  type RunContext,
+  type Settings,
+} from './pipeline.ts';
+import type { ProcessSpawn } from './types.ts';
+
+const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status']);
+
+const USAGE = `usage: roundtable <command> [--workspace <path>]
+  init [--workspace <path>]   write .roundtable/settings.json and an empty state directory
+  doctor [--workspace <path>] validate settings, harness, and production dependencies (exit 78 on failure)
+  run [--workspace <path>]    doctor, then the queue-draining daemon
+  status [--workspace <path>] print the pinned version, the last journal record, and counters (starts no role)
+`;
+
+const UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/roundtable.service', import.meta.url);
+const FORGE_MODULE = new URL('./forge-github.ts', import.meta.url);
+const GIT_MODULE = new URL('./git-github.ts', import.meta.url);
+
+export const DEFAULT_SETTINGS: Settings = {
+  version: 1,
+  e2e: { command: '', timeoutMs: 600000, checkName: 'e2e' },
+  roles: {
+    implementer: { mode: 'dispatch', harness: 'grok', model: 'composer-2.5' },
+    reviewer: { mode: 'dispatch', harness: 'grok', model: 'composer-2.5' },
+    fixer: { mode: 'dispatch', harness: 'grok', model: 'composer-2.5' },
+  },
+  limits: {
+    usageCap: 100000,
+    acceptanceRounds: 3,
+    reviewTimeoutMs: 600000,
+    localCheckMs: 600000,
+    pollMs: 300000,
+    cycleDeadlineMs: 3600000,
+    maxTurns: 8,
+    usagePausePercent: 90,
+    implementerAttempts: 3,
+  },
+  merge: {
+    autoPaths: [],
+    silentPaths: [],
+    testGlobs: ['test/**', '**/*.test.*', '**/*.spec.*'],
+    safetyPaths: [
+      'runtime/intake.ts', 'runtime/inbox.ts', 'runtime/pipeline.ts',
+      'runtime/completion.ts', 'runtime/outbox.ts', 'bin/roundtable.ts',
+      '.github/workflows/', 'scripts/rt-bench.mjs', 'scripts/rt-bench/',
+      'docs/autonomy-benchmark.md', 'docs/design/v2.md',
+    ],
+    requiredChecks: [],
+  },
+  upgrade: { follow: false },
+};
+
+export type CliDeps = {
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+  home?: string;
+  stdout?: NodeJS.WriteStream;
+  stderr?: NodeJS.WriteStream;
+  entryPath?: string;
+  spawnFn?: ProcessSpawn;
+  runLoop?: typeof runLoop;
+  /** Test hook: skip a second daemon cycle. */
+  runOnce?: boolean;
+  forge?: RunContext['forge'];
+  git?: GitClient;
+  native?: NativeRunner | null;
+  resolveProductionClients?: typeof resolveProductionClients;
+};
+
+type UnitInput = { workspace: string; entry: string };
+
+export function renderSystemdUnit(input: UnitInput, template = ''): string {
+  const body = template || '';
+  const content = body
+    .replaceAll('<workspace>', input.workspace)
+    .replaceAll('<entry>', input.entry);
+  const executable = content.split('\n').filter((line) => line.trim() && !line.trimStart().startsWith('#')).join('\n');
+  if (/<[a-z-]+>/.test(executable)) throw new Error('unresolved systemd unit placeholder');
+  return content;
+}
+
+export async function loadUnitTemplate(): Promise<string> {
+  return readFile(fileURLToPath(UNIT_TEMPLATE_URL), 'utf8');
+}
+
+export function renderLaunchdPlist(input: UnitInput): string {
+  const args = [input.entry, 'run', '--workspace', input.workspace];
+  const esc = (value: string) => value.replace(/[<>&]/g, (c) => `&#${c.charCodeAt(0)};`);
+  const row = (s: string) => `\t<string>${esc(s)}</string>`;
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0"><dict>',
+    '\t<key>Label</key>', row('io.roundtable.drainer'),
+    '\t<key>ProgramArguments</key>', '\t<array>',
+    ...args.map((a) => `\t\t${row(a)}`),
+    '\t</array>',
+    '\t<key>WorkingDirectory</key>', `\t${row(input.workspace)}`,
+    '\t<key>RunAtLoad</key>', '\t<true/>',
+    '\t<key>KeepAlive</key>',
+    '\t<dict><key>SuccessfulExit</key><false/></dict>',
+    '\t<key>ThrottleInterval</key>', '\t<integer>3600</integer>',
+    '</dict></plist>',
+  ].join('\n') + '\n';
+}
+
+async function moduleExists(url: URL): Promise<boolean> {
+  try {
+    await access(fileURLToPath(url), constants.F_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveProductionClients(
+  workspace: string,
+): Promise<{ forge: NonNullable<RunContext['forge']>; git: GitClient }> {
+  if (!(await moduleExists(FORGE_MODULE))) {
+    throw new ConfigRefusal('missing v2 forge client (runtime/forge-github.ts)');
+  }
+  if (!(await moduleExists(GIT_MODULE))) {
+    throw new ConfigRefusal('missing v2 git client (runtime/git-github.ts)');
+  }
+  const forgeMod = await import('./forge-github.ts');
+  const gitMod = await import('./git-github.ts');
+  return {
+    forge: await forgeMod.createForgeClient({ workspace }),
+    git: await gitMod.createGitClient({ workspace }),
+  };
+}
+
+function childSpawn(parent: ProcessSpawn | undefined, env: NodeJS.ProcessEnv): ProcessSpawn {
+  if (parent) return parent;
+  return (command, args, options) => spawn(command, args, { ...options, env: options.env ?? env });
+}
+
+export function productionUsageSpawn(workspace: string, spawnFn: ProcessSpawn): ProcessSpawn {
+  return (command, args, options = {}) => spawnFn(command, args, { ...options, cwd: workspace });
+}
+
+async function pinnedVersionLabel(entryPath: string): Promise<string> {
+  const installRoot = dirname(dirname(entryPath));
+  try {
+    const pkg = JSON.parse(await readFile(join(installRoot, 'package.json'), 'utf8'));
+    if (typeof pkg?.version === 'string') return pkg.version;
+  } catch {
+    /* fall through */
+  }
+  return 'unknown';
+}
+
+async function assertGitWorkspace(workspace: string): Promise<void> {
+  try {
+    await access(join(workspace, '.git'), constants.F_OK);
+  } catch {
+    throw new Error('not a git work tree');
+  }
+}
+
+async function resolveWorkspace(cwd: string, flag: string | undefined): Promise<string> {
+  const workspace = resolve(cwd, flag ?? '.');
+  await assertGitWorkspace(workspace);
+  return workspace;
+}
+
+export async function buildProductionRunContext(
+  workspace: string,
+  entryPath: string,
+  deps: CliDeps,
+): Promise<RunContext> {
+  const env = deps.env ?? process.env;
+  const settings = await loadSettings(workspace);
+  const spawnFn = childSpawn(deps.spawnFn, env);
+  const pathEntries = (env.PATH ?? '').split(delimiter).filter(Boolean);
+
+  const native: NativeRunner = deps.native ?? {
+    run: async () => {
+      throw new ConfigRefusal('missing native runner for native role');
+    },
+  };
+
+  const clients = deps.forge && deps.git
+    ? { forge: deps.forge, git: deps.git }
+    : await (deps.resolveProductionClients ?? resolveProductionClients)(workspace);
+
+  const adapterSpawn = productionUsageSpawn(workspace, spawnFn);
+
+  return {
+    workspace,
+    entryPath,
+    settings,
+    pathEntries,
+    native,
+    forge: clients.forge,
+    git: clients.git,
+    spawn: adapterSpawn,
+    usageSpawn: productionUsageSpawn(workspace, spawnFn),
+    parentEnv: env,
+  };
+}
+
+async function printStatus(workspace: string, entryPath: string, stdout: NodeJS.WriteStream): Promise<number> {
+  const inbox = openInbox(workspace);
+  const rows = inbox.rows();
+  const last = rows.length ? rows[rows.length - 1] : null;
+  const version = await pinnedVersionLabel(entryPath);
+  const pollCount = rows.filter((r) => r.kind === 'poll').length;
+  const claimCount = rows.filter((r) => r.kind === 'claim').length;
+  stdout.write(`version: ${version}\n`);
+  stdout.write(`lastJournal: ${last ? `${last.kind} ${last.id}` : 'none'}\n`);
+  stdout.write(`counters: polls=${pollCount} claims=${claimCount} rows=${rows.length}\n`);
+  return 0;
+}
+
+export async function main(argv: string[], deps: CliDeps = {}): Promise<number> {
+  const env = deps.env ?? process.env;
+  const cwd = deps.cwd ?? process.cwd();
+  const home = deps.home ?? homedir();
+  const stdout = deps.stdout ?? process.stdout;
+  const stderr = deps.stderr ?? process.stderr;
+  const entryPath = deps.entryPath ?? fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
+  const spawnFn = childSpawn(deps.spawnFn, env);
+  const runLoopFn = deps.runLoop ?? runLoop;
+
+  const cmd = argv[0];
+  if (!cmd) {
+    stderr.write(USAGE);
+    return 2;
+  }
+
+  if (!V2_COMMANDS.has(cmd)) {
+    const { main: legacy } = await import('./lib/cli.mjs');
+    const launch = (launchArgv: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; wrap?: string[] }) =>
+      new Promise<number>((resolveLaunch) => {
+        const [command, launchArgs] = opts.wrap
+          ? [opts.wrap[0], [...opts.wrap.slice(1), process.execPath, ...launchArgv]]
+          : [process.execPath, launchArgv];
+        spawn(command, launchArgs, { cwd: opts.cwd, env: opts.env ?? env, stdio: 'inherit' }).on(
+          'exit',
+          (code) => resolveLaunch(code ?? 1),
+        );
+      });
+    return legacy(argv, { env, home, cwd, stdout, stderr, platform: process.platform, launch });
+  }
+
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      options: { workspace: { type: 'string' }, repo: { type: 'string' } },
+      allowPositionals: true,
+      strict: true,
+    });
+  } catch (err) {
+    stderr.write(`roundtable: ${err instanceof Error ? err.message : String(err)}\n${USAGE}`);
+    return 2;
+  }
+
+  const workspaceFlag = parsed.values.workspace ?? parsed.values.repo;
+
+  const commands: Record<string, () => Promise<number>> = {
+    async init() {
+      const workspace = await resolveWorkspace(cwd, workspaceFlag);
+      const root = join(workspace, '.roundtable');
+      await mkdir(join(root, 'state'), { recursive: true });
+      const settingsPath = join(root, 'settings.json');
+      try {
+        await access(settingsPath, constants.F_OK);
+        stderr.write('roundtable init: settings already exist\n');
+        return 1;
+      } catch {
+        await writeFile(settingsPath, `${JSON.stringify(DEFAULT_SETTINGS, null, 2)}\n`);
+      }
+      stdout.write(`wrote ${settingsPath.replaceAll(home, '~')}\n`);
+      return 0;
+    },
+    async doctor() {
+      const workspace = await resolveWorkspace(cwd, workspaceFlag);
+      try {
+        const settings = await loadSettings(workspace);
+        const pathEntries = (env.PATH ?? '').split(delimiter).filter(Boolean);
+        const native: NativeRunner = deps.native ?? { run: async () => { throw new ConfigRefusal('missing native runner for native role'); } };
+        await pipelineDoctor({
+          workspace,
+          entryPath,
+          settings,
+          pathEntries,
+          native,
+        });
+        await (deps.resolveProductionClients ?? resolveProductionClients)(workspace);
+        stdout.write(`roundtable doctor: ok (${settings.e2e.checkName})\n`);
+        return 0;
+      } catch (err) {
+        if (err instanceof ConfigRefusal) {
+          stderr.write(`roundtable doctor: ${err.message}\n`);
+          return CONFIG_REFUSAL;
+        }
+        throw err;
+      }
+    },
+    async run() {
+      const workspace = await resolveWorkspace(cwd, workspaceFlag);
+      let ctx: RunContext;
+      try {
+        ctx = await buildProductionRunContext(workspace, entryPath, { ...deps, spawnFn });
+      } catch (err) {
+        if (err instanceof ConfigRefusal) {
+          stderr.write(`roundtable run: ${err.message}\n`);
+          return CONFIG_REFUSAL;
+        }
+        throw err;
+      }
+      const blocked = ['rt-sched.py', 'rt-work.sh', 'runtime/rtd.mjs', 'runtime/lib/cli.mjs'];
+      const guardSpawn: ProcessSpawn = (command, args, options) => {
+        const joined = [command, ...args].join(' ');
+        for (const frag of blocked) {
+          if (joined.includes(frag)) {
+            throw new Error(`refusing to start host scheduler path: ${frag}`);
+          }
+        }
+        return spawnFn(command, args, options);
+      };
+      ctx.spawn = guardSpawn;
+      ctx.usageSpawn = productionUsageSpawn(workspace, guardSpawn);
+
+      const delay = (ms: number) => new Promise<void>((resolveDelay) => { setTimeout(resolveDelay, ms); });
+      for (;;) {
+        const code = await runLoopFn({ ...ctx, spawn: guardSpawn, usageSpawn: ctx.usageSpawn });
+        if (code === CONFIG_REFUSAL) return CONFIG_REFUSAL;
+        if (code !== 0) return code;
+        if (deps.runOnce) return 0;
+        await delay(ctx.settings.limits.pollMs);
+      }
+    },
+    async status() {
+      const workspace = await resolveWorkspace(cwd, workspaceFlag);
+      return printStatus(workspace, entryPath, stdout);
+    },
+  };
+
+  if (!Object.hasOwn(commands, cmd)) {
+    stderr.write(USAGE);
+    return 2;
+  }
+
+  try {
+    return await commands[cmd]();
+  } catch (err) {
+    const message = String(err instanceof Error ? err.message : err).replaceAll(home, '~');
+    if (message.includes('not a git work tree')) {
+      stderr.write(`roundtable: not a git work tree\n`);
+      return 2;
+    }
+    stderr.write(`roundtable ${cmd}: ${message}\n`);
+    return 1;
+  }
+}

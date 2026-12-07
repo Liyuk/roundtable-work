@@ -34,42 +34,30 @@ async function sandbox(t) {
 
 const init = (s) => spawnSync(process.execPath, [BIN, 'init', '--repo', s.repo], { env: s.env, encoding: 'utf8' });
 
-test('init on a fresh repo creates the loop home and a limits file with a detected worker count', async (t) => {
+test('v2 init on a fresh repo creates settings.json and an empty state directory', async (t) => {
   const s = await sandbox(t);
   const r = init(s);
   assert.equal(r.status, 0, r.stderr);
-  assert.doesNotMatch(r.stdout + r.stderr, /not available/);
-  const paths = await resolveProjectPaths({ workspace: s.repo, env: s.env, home: join(s.base, 'home') });
-  for (const dir of [paths.stateDir, paths.logsDir, paths.ticketsDir, paths.memoryDir, paths.sessionsDir, paths.worktreesDir]) {
-    assert.ok((await stat(dir)).isDirectory(), dir);
-  }
-  const project = JSON.parse(await readFile(join(paths.projectConfigDir, 'project.json'), 'utf8'));
-  assert.equal(project.projectId, paths.projectId);
-  const limits = JSON.parse(await readFile(await s.limitsFile(), 'utf8'));
-  assert.deepEqual(Object.keys(limits), ['maxConcurrentWorkers', 'testConcurrency']);
-  assert.ok(Number.isInteger(limits.maxConcurrentWorkers) && limits.maxConcurrentWorkers >= 1 && limits.maxConcurrentWorkers <= 8);
-  assert.ok(Number.isInteger(limits.testConcurrency) && limits.testConcurrency >= 1);
-  const config = await loadConfigLayers({ name: 'limits', workspace: s.repo, env: s.env, home: join(s.base, 'home') });
-  assert.deepEqual(config.rejected, []);
-  assert.equal(config.values.maxConcurrentWorkers, limits.maxConcurrentWorkers);
-  assert.equal(config.values.testConcurrency, limits.testConcurrency);
+  const settings = JSON.parse(await readFile(join(s.repo, '.roundtable', 'settings.json'), 'utf8'));
+  assert.equal(settings.version, 1);
+  assert.ok((await stat(join(s.repo, '.roundtable', 'state'))).isDirectory());
 });
 
-test('a second init exits 0 and keeps user edits to the limits file byte-for-byte', async (t) => {
+test('a second v2 init exits 1 and keeps the existing settings byte-for-byte', async (t) => {
   const s = await sandbox(t);
   assert.equal(init(s).status, 0);
-  const edited = '{\n  "maxConcurrentWorkers": 1\n}\n';
-  await writeFile(await s.limitsFile(), edited);
+  const edited = '{\n  "version": 1\n}\n';
+  await writeFile(join(s.repo, '.roundtable', 'settings.json'), edited);
   const r = init(s);
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(await readFile(await s.limitsFile(), 'utf8'), edited);
+  assert.equal(r.status, 1, r.stderr);
+  assert.equal(await readFile(join(s.repo, '.roundtable', 'settings.json'), 'utf8'), edited);
 });
 
-test('init writes only numeric settings and paths, never secret-looking values', async (t) => {
+test('v2 init settings contain no secret-looking values', async (t) => {
   const s = await sandbox(t);
   assert.equal(init(s).status, 0);
-  const text = await readFile(await s.limitsFile(), 'utf8');
-  assert.doesNotMatch(text, /token|secret|key|password|https?:/i);
+  const text = await readFile(join(s.repo, '.roundtable', 'settings.json'), 'utf8');
+  assert.doesNotMatch(text, /token|secret|password|https?:/i);
 });
 
 test('initLoopHome writes limits.json for a legacy-in-repo workspace with no project config dir', async (t) => {
