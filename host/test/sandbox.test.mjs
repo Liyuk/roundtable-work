@@ -154,6 +154,30 @@ test('A2: with bwrap absent, rt-agent refuses to start the role (non-zero, clear
   }
 });
 
+// macOS fallback (no bwrap): the read-only code dir and everything under it stays unwritable (SBPL subpath, not literal).
+const SBPL_APPLIES = MAC_FALLBACK && spawnSync('sandbox-exec', ['-p', '(version 1)(allow default)', 'true'], { encoding: 'utf8' }).status === 0;
+test('A2b: sandbox-exec fallback keeps the code dir and files under it read-only (ro and rw)',
+  { skip: SBPL_APPLIES ? false : 'needs macOS sandbox-exec able to apply a profile (not nested inside a sandbox)' }, (t) => {
+  for (const mode of ['ro', 'rw']) {
+    const root = scratch(t, 'sbx-code-');
+    const rt = join(root, 'rt-loop');
+    const code = join(root, 'host');
+    const wd = join(root, 'wd');
+    mkdirSync(rt);
+    mkdirSync(join(code, 'bin'), { recursive: true });
+    mkdirSync(wd);
+    writeFileSync(join(code, 'rt-sched.py'), 'print(1)\n');
+    writeFileSync(join(code, 'bin', 'rt-x'), 'echo x\n');
+    const env = { ...process.env, RT_HOME: rt, RT_CODE_DIR: code, RT_BWRAP: join(root, 'no-such-bwrap') };
+    const script = 'echo 1 > "$RT_CODE_DIR/rt-sched.py" && echo wrote1; echo 2 > "$RT_CODE_DIR/bin/rt-x" && echo wrote2; echo done';
+    const r = spawnSync(join(BIN, 'rt-sandbox'), [mode, wd, 'sh', '-c', script], { env, encoding: 'utf8' });
+    assert.match(r.stdout, /done/, `${mode}: ${r.stderr}`);
+    assert.doesNotMatch(r.stdout, /wrote/, `${mode}: code files must not be writable`);
+    assert.equal(readFileSync(join(code, 'rt-sched.py'), 'utf8'), 'print(1)\n', mode);
+    assert.equal(readFileSync(join(code, 'bin', 'rt-x'), 'utf8'), 'echo x\n', mode);
+  }
+});
+
 // A3: real bwrap. The agent command deletes the whole RT_HOME; config.env, bin/ and rt-sched.py must survive.
 // The temp RT_HOME is under the repo scratch dir, not /tmp: /tmp is writable in the sandbox, so a /tmp RT_HOME would not prove anything.
 const BWRAP_OK = spawnSync('bwrap', ['--dev-bind', '/', '/', 'true'], { encoding: 'utf8' }).status === 0;

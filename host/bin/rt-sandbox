@@ -52,7 +52,7 @@ if ! command -v "$bw" >/dev/null 2>&1 && [ "$(uname)" = Darwin ] && command -v s
   while [ $i -lt ${#a[@]} ]; do
     case "${a[$i]}" in
       --bind) prof+="(allow file-write* (subpath \"${a[$((i+1))]}\"))"; i=$((i+3));;
-      --ro-bind) case "${a[$((i+1))]}" in /dev/null) ;; "$home") ;; *) prof+="(deny file-write* (literal \"${a[$((i+2))]}\"))";; esac; i=$((i+3));;
+      --ro-bind) case "${a[$((i+1))]}" in /dev/null) ;; "$home") ;; *) prof+="(deny file-write* (subpath \"${a[$((i+2))]}\"))";; esac; i=$((i+3));;
       *) i=$((i+1));;
     esac
   done

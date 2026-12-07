@@ -92,6 +92,12 @@ test('heartbeat carries an empty drift= when the trees are identical', (t) => {
   assert.match(heartbeat(f), /^drift=$/m);
 });
 
+test('a directory in the home bin/ (e.g. __pycache__) is neither drift nor a crash', (t) => {
+  const f = fixture(t);
+  mkdirSync(join(f.home, 'bin', '__pycache__'));
+  assert.deepEqual(check(f, T0), []);
+});
+
 test('24 effective hours of continuous drift append exactly one ledger line', (t) => {
   const f = fixture(t);
   put(f.home, 'bin/rt-x', 'hotfix\n');

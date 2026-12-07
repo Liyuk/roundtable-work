@@ -20,7 +20,7 @@ def _ref_bytes(repo, ref, rel):
 
 def _deployed_bytes(home, rel):
     p = os.path.join(home, rel)
-    return open(p, "rb").read() if os.path.exists(p) else None
+    return open(p, "rb").read() if os.path.isfile(p) else None
 
 
 def drifted(home, repo, ref="origin/main"):
