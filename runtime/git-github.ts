@@ -70,9 +70,9 @@ export async function createGitClient(opts: GitGitHubOptions): Promise<GitClient
       const base = await defaultBranch(opts);
       const remote = `origin/${branch}`;
       if (await remoteBranchExists(opts, branch)) {
-        await git(['worktree', 'add', path, remote], opts);
+        await git(['worktree', 'add', '-B', branch, path, remote], opts);
       } else if (await branchExists(opts, branch)) {
-        await git(['worktree', 'add', path, branch], opts);
+        await git(['worktree', 'add', '-B', branch, path, branch], opts);
       } else {
         await git(['worktree', 'add', '-b', branch, path, `origin/${base}`], opts);
       }
@@ -81,11 +81,10 @@ export async function createGitClient(opts: GitGitHubOptions): Promise<GitClient
 
     async pushBranch(branch: string, worktree: string) {
       const base = await defaultBranch(opts);
-      const args = ['-C', worktree, 'push', 'origin', branch];
-      if (base !== branch) {
-        args.splice(3, 0, '-u');
+      if (branch === base) {
+        throw new Error('refusing to push the default branch');
       }
-      await execFile('git', args, {
+      await execFile('git', ['-C', worktree, 'push', 'origin', `HEAD:refs/heads/${branch}`], {
         cwd: opts.workspace,
         env: opts.env ?? process.env,
         maxBuffer: BUF,

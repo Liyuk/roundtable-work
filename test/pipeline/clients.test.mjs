@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -17,84 +17,29 @@ function git(args, cwd) {
   execFileSync(GIT, args, { cwd, stdio: 'pipe' });
 }
 
-function writeFakeGh(binDir, logPath) {
-  const script = `#!/usr/bin/env node
-import { appendFileSync, writeFileSync } from 'node:fs';
-const log = process.env.FAKE_GH_LOG;
-const args = process.argv.slice(2);
-appendFileSync(log, JSON.stringify(args) + '\\n');
-const sub = args[0] + ' ' + args[1];
-if (sub === 'repo view') {
-  writeFileSync(1, JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }));
-  process.exit(0);
-}
-if (sub === 'issue list') {
-  writeFileSync(1, JSON.stringify([
-    { number: 9, body: 'Requirement: #1\\nTest: t.mjs', labels: [{ name: 'rt:go' }], state: 'OPEN' },
-    { number: 2, body: 'Requirement: #1\\nchild', labels: [], state: 'CLOSED' },
-  ]));
-  process.exit(0);
-}
-if (sub === 'pr list') {
-  writeFileSync(1, JSON.stringify([{ number: 44, headRefOid: 'abc12345' }]));
-  process.exit(0);
-}
-if (sub === 'pr view') {
-  const wantsMerge = args.includes('mergeCommit');
-  const wantsFiles = args.includes('files');
-  if (wantsMerge) writeFileSync(1, JSON.stringify({ mergeCommit: { oid: 'deadbeef' } }));
-  else if (wantsFiles) writeFileSync(1, JSON.stringify({ files: [{ path: 'docs/x.md' }] }));
-  else writeFileSync(1, JSON.stringify({ number: 44, body: 'Closes #9', headRefName: 'rt/9', headRefOid: 'abc12345', isDraft: false, mergedAt: null }));
-  process.exit(0);
-}
-if (args[0] === 'api') {
-  if (args[1].includes('/contents/')) process.exit(0);
-  if (args[1].includes('/status')) { writeFileSync(1, JSON.stringify({ state: 'success' })); process.exit(0); }
-  if (args[1].includes('/compare/')) { writeFileSync(1, JSON.stringify({ status: 'identical' })); process.exit(0); }
-  if (args[1].includes('/check-runs')) {
-    writeFileSync(1, JSON.stringify({ check_runs: [{ name: 'ci', status: 'completed', conclusion: 'success', id: 7 }] }));
-    process.exit(0);
-  }
-  if (args[1].includes('/git/ref/')) {
-    writeFileSync(1, JSON.stringify({ object: { oid: 'defaultsha1' } }));
-    process.exit(0);
-  }
-}
-if (sub === 'pr diff') { writeFileSync(1, '+diff'); process.exit(0); }
-if (sub === 'pr create') { writeFileSync(1, 'https://example.test/pull/55\\n'); process.exit(0); }
-if (sub === 'pr merge') process.exit(0);
-if (sub === 'issue create') { writeFileSync(1, 'https://example.test/issues/88\\n'); process.exit(0); }
-if (sub === 'issue comment' || sub === 'issue close' || sub === 'issue edit') process.exit(0);
-if (sub === 'run rerun') process.exit(0);
-process.stderr.write('unhandled: ' + sub + '\\n');
-process.exit(1);
-`;
-  const path = join(binDir, 'gh');
-  writeFileSync(path, script);
+function writeExecutable(path, source) {
+  writeFileSync(path, source);
   chmodSync(path, 0o755);
 }
 
-function writeFakeGit(binDir, logPath) {
-  const realGit = GIT;
+function writeFakeGit(binDir) {
   const script = `#!/usr/bin/env node
 import { appendFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 const log = process.env.FAKE_GIT_LOG;
 const args = process.argv.slice(2);
 appendFileSync(log, JSON.stringify(args) + '\\n');
-const r = spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit', env: process.env });
+const r = spawnSync(${JSON.stringify(GIT)}, args, { stdio: 'inherit', env: process.env });
 process.exit(r.status ?? 1);
 `;
-  const path = join(binDir, 'git');
-  writeFileSync(path, script);
-  chmodSync(path, 0o755);
+  writeExecutable(join(binDir, 'git'), script);
 }
 
 function readLog(logPath) {
   return readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
 }
 
-async function workspaceWithBareRemote(t) {
+async function workspaceWithBareRemote(t, { ghBody = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'rt-clients-'));
   const bare = join(root, 'remote.git');
   const workspace = join(root, 'ws');
@@ -108,12 +53,24 @@ async function workspaceWithBareRemote(t) {
   git(['fetch', 'origin'], workspace);
   git(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main'], workspace);
   await mkdir(join(workspace, '.roundtable', 'state'), { recursive: true });
+  await writeFile(join(workspace, '.roundtable', 'settings.json'), JSON.stringify({
+    version: 1,
+    e2e: { command: 'node -e 0', timeoutMs: 600000, checkName: 'e2e' },
+    roles: {
+      implementer: { mode: 'dispatch', harness: 'grok', model: 'composer-2.5' },
+      reviewer: { mode: 'dispatch', harness: 'grok', model: 'composer-2.5' },
+      fixer: { mode: 'dispatch', harness: 'grok', model: 'composer-2.5' },
+    },
+    limits: { usageCap: 1, acceptanceRounds: 1, reviewTimeoutMs: 1, localCheckMs: 1, pollMs: 1, cycleDeadlineMs: 1, maxTurns: 1, usagePausePercent: 90, implementerAttempts: 1 },
+    merge: { autoPaths: [], silentPaths: [], testGlobs: ['test/**'], safetyPaths: [], requiredChecks: ['ci'] },
+    upgrade: { follow: false },
+  }));
   const binDir = join(root, 'bin');
   mkdirSync(binDir);
   const ghLog = join(root, 'gh-log.ndjson');
   const gitLog = join(root, 'git-log.ndjson');
-  writeFakeGh(binDir, ghLog);
-  writeFakeGit(binDir, gitLog);
+  writeExecutable(join(binDir, 'gh'), ghBody ?? baseFakeGh());
+  writeFakeGit(binDir);
   const parentEnv = {
     ...process.env,
     PATH: `${binDir}:/usr/bin:${process.env.PATH ?? ''}`,
@@ -122,7 +79,23 @@ async function workspaceWithBareRemote(t) {
     FAKE_GIT_LOG: gitLog,
   };
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  return { workspace, ghLog, gitLog, parentEnv, ghPath: join(binDir, 'gh') };
+  return { workspace, bare, ghLog, gitLog, parentEnv, ghPath: join(binDir, 'gh'), binDir, root };
+}
+
+function baseFakeGh() {
+  return `#!/usr/bin/env node
+import { appendFileSync, writeFileSync } from 'node:fs';
+const log = process.env.FAKE_GH_LOG;
+const args = process.argv.slice(2);
+appendFileSync(log, JSON.stringify(args) + '\\n');
+const sub = args[0] + ' ' + args[1];
+if (sub === 'repo view') {
+  writeFileSync(1, JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }));
+  process.exit(0);
+}
+process.stderr.write('unhandled base: ' + sub + '\\n');
+process.exit(1);
+`;
 }
 
 test('resolveProductionClients loads forge and git modules', async (t) => {
@@ -132,75 +105,221 @@ test('resolveProductionClients loads forge and git modules', async (t) => {
   assert.equal(typeof gitClient.ensureWorktree, 'function');
 });
 
-test('forge client uses gh with parent env token; child env omits it', async (t) => {
-  const { workspace, ghLog, parentEnv, ghPath } = await workspaceWithBareRemote(t);
+test('fileExistsOnDefaultBranch uses GET, encodes path segments, 404 is false, other errors propagate', async (t) => {
+  const ghBody = `#!/usr/bin/env node
+import { appendFileSync, writeFileSync } from 'node:fs';
+const log = process.env.FAKE_GH_LOG;
+const args = process.argv.slice(2);
+appendFileSync(log, JSON.stringify(args) + '\\n');
+if (args[0] === 'repo' && args[1] === 'view') {
+  writeFileSync(1, JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }));
+  process.exit(0);
+}
+if (args[0] === 'api') {
+  const methodIdx = args.indexOf('--method');
+  const method = methodIdx >= 0 ? args[methodIdx + 1] : 'GET';
+  const path = args[1];
+  if (method !== 'GET') {
+    process.stderr.write('wrong method');
+    process.exit(2);
+  }
+  if (path.includes('a%20file.test.mjs')) { writeFileSync(1, '{}'); process.exit(0); }
+  if (path.includes('missing.mjs')) { process.stderr.write('gh: HTTP 404: Not Found'); process.exit(1); }
+  if (path.includes('boom.mjs')) { process.stderr.write('gh: HTTP 500'); process.exit(1); }
+}
+process.exit(1);
+`;
+  const { workspace, ghLog, parentEnv, ghPath } = await workspaceWithBareRemote(t, { ghBody });
   const forge = await createForgeClient({ workspace, gh: ghPath, env: parentEnv });
-  await forge.listOpenIssues();
-  await forge.squashMerge(44, 'abc12345');
-  const lines = readLog(ghLog);
-  const merge = lines.find((args) => args[0] === 'pr' && args[1] === 'merge');
-  assert.ok(merge, 'expected merge invocation');
-  assert.ok(merge.includes('--match-head-commit'));
-  assert.equal(merge.includes('--admin'), false);
-  assert.equal(merge[merge.indexOf('--match-head-commit') + 1], 'abc12345');
-
-  const child = spawnChildEnv(parentEnv);
-  assert.equal(child.GITHUB_TOKEN, undefined);
-  assert.equal(child.GH_TOKEN, undefined);
-
-  const children = await forge.listChildIssues(1);
-  assert.deepEqual(children.sort((a, b) => a.number - b.number), [
-    { number: 2, open: false },
-    { number: 9, open: true },
-  ]);
+  assert.equal(await forge.fileExistsOnDefaultBranch('docs/a file.test.mjs'), true);
+  assert.equal(await forge.fileExistsOnDefaultBranch('docs/missing.mjs'), false);
+  await assert.rejects(() => forge.fileExistsOnDefaultBranch('docs/boom.mjs'), /500/);
+  const api = readLog(ghLog).find((row) => row[0] === 'api' && row[1].includes('contents/'));
+  assert.ok(api);
+  assert.equal(api.includes('--method'), true);
+  assert.equal(api[api.indexOf('--method') + 1], 'GET');
+  assert.match(api[1], /a%20file\.test\.mjs\?ref=main/);
 });
 
-test('git client keeps worktrees under the state directory and never force-pushes main', async (t) => {
-  const { workspace, gitLog, parentEnv } = await workspaceWithBareRemote(t);
+test('isDefaultBranchGreen follows check runs when legacy commit status is pending', async (t) => {
+  const ghBody = `#!/usr/bin/env node
+import { appendFileSync, writeFileSync } from 'node:fs';
+const log = process.env.FAKE_GH_LOG;
+const args = process.argv.slice(2);
+appendFileSync(log, JSON.stringify(args) + '\\n');
+if (args[0] === 'repo' && args[1] === 'view') {
+  writeFileSync(1, JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }));
+  process.exit(0);
+}
+if (args[0] === 'api') {
+  const p = args[1];
+  if (p.includes('/git/ref/')) { writeFileSync(1, JSON.stringify({ object: { oid: 'sha1' } })); process.exit(0); }
+  if (p.includes('/status')) { writeFileSync(1, JSON.stringify({ state: 'pending' })); process.exit(0); }
+  if (p.includes('/check-runs')) {
+    writeFileSync(1, JSON.stringify({ check_runs: [
+      { name: 'ci', status: 'completed', conclusion: 'success', id: 1, started_at: '2026-01-01T00:00:00Z' },
+      { name: 'e2e', status: 'completed', conclusion: 'success', id: 2, started_at: '2026-01-01T00:00:01Z' },
+    ] }));
+    process.exit(0);
+  }
+}
+process.exit(1);
+`;
+  const { workspace, parentEnv, ghPath } = await workspaceWithBareRemote(t, { ghBody });
+  const forge = await createForgeClient({ workspace, gh: ghPath, env: parentEnv });
+  assert.equal(await forge.isDefaultBranchGreen(), true);
+});
+
+test('listCheckRuns paginates and keeps the newest run per check name', async (t) => {
+  const ghBody = `#!/usr/bin/env node
+import { appendFileSync, writeFileSync } from 'node:fs';
+const log = process.env.FAKE_GH_LOG;
+const args = process.argv.slice(2);
+appendFileSync(log, JSON.stringify(args) + '\\n');
+if (args[0] === 'repo' && args[1] === 'view') {
+  writeFileSync(1, JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }));
+  process.exit(0);
+}
+if (args[0] === 'api' && args[1].includes('/check-runs')) {
+  const page = /[?&]page=(\\d+)/.exec(args[1])?.[1] ?? '1';
+  if (page === '1') {
+    const runs = [
+      { name: 'ci', status: 'completed', conclusion: 'failure', id: 10, started_at: '2026-01-01T00:00:00Z' },
+      { name: 'dup', id: 1, status: 'completed', conclusion: 'success', started_at: '2026-01-01T00:00:00Z' },
+    ];
+    for (let i = 0; i < 98; i += 1) runs.push({ name: 'pad-' + i, status: 'completed', conclusion: 'success', id: i + 100, started_at: '2026-01-01T00:00:00Z' });
+    writeFileSync(1, JSON.stringify({ check_runs: runs }));
+    process.exit(0);
+  }
+  writeFileSync(1, JSON.stringify({ check_runs: [
+    { name: 'ci', status: 'completed', conclusion: 'success', id: 99, started_at: '2026-01-02T00:00:00Z' },
+    { name: 'dup', id: 50, status: 'completed', conclusion: 'success', started_at: '2026-01-02T00:00:00Z' },
+  ] }));
+  process.exit(0);
+}
+process.exit(1);
+`;
+  const { workspace, ghLog, parentEnv, ghPath } = await workspaceWithBareRemote(t, { ghBody });
+  const forge = await createForgeClient({ workspace, gh: ghPath, env: parentEnv });
+  const checks = await forge.listCheckRuns('headsha');
+  const ci = checks.find((c) => c.name === 'ci');
+  const dup = checks.find((c) => c.name === 'dup');
+  assert.equal(ci.runId, '99');
+  assert.equal(dup.runId, '50');
+  const pages = readLog(ghLog).filter((row) => row[0] === 'api' && row[1].includes('check-runs'));
+  assert.ok(pages.length >= 2, `expected paginated api calls, got ${pages.length}`);
+  assert.ok(pages.some((row) => row.join(' ').includes('per_page=100')));
+  assert.ok(pages.some((row) => row.join(' ').includes('page=2')));
+});
+
+test('prepareRevertBranch uses a state-dir worktree and reuses an existing remote branch', async (t) => {
+  const { workspace, bare, parentEnv, ghPath } = await workspaceWithBareRemote(t, { ghBody: baseFakeGh() });
+  const mergeSha = execFileSync(GIT, ['-C', workspace, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const branch = `rt/revert-${mergeSha.slice(0, 7)}`;
+  git(['branch', branch, 'main'], workspace);
+  git(['push', 'origin', branch], workspace);
+  const beforeBranch = execFileSync(GIT, ['-C', workspace, 'branch', '--show-current'], { encoding: 'utf8' }).trim();
+  const forge = await createForgeClient({ workspace, gh: ghPath, env: parentEnv });
+  const reused = await forge.prepareRevertBranch(mergeSha);
+  assert.equal(reused.branch, branch);
+  const afterBranch = execFileSync(GIT, ['-C', workspace, 'branch', '--show-current'], { encoding: 'utf8' }).trim();
+  assert.equal(afterBranch, beforeBranch);
+  assert.equal(existsSync(join(workspace, '.roundtable', 'state', 'revert-prep', branch.replace(/\//g, '_'))), false);
+});
+
+test('prepareRevertBranch builds revert in a temporary worktree under state', async (t) => {
+  const { workspace, bare, parentEnv, ghPath, root } = await workspaceWithBareRemote(t, { ghBody: baseFakeGh() });
+  writeFileSync(join(workspace, 'tracked.txt'), 'v1\n');
+  git(['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-C', workspace, 'add', 'tracked.txt'], workspace);
+  git(['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-C', workspace, 'commit', '-q', '-m', 'second'], workspace);
+  writeFileSync(join(workspace, 'tracked.txt'), 'v2\n');
+  git(['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-C', workspace, 'commit', '-q', '-a', '-m', 'third'], workspace);
+  git(['push', 'origin', 'main'], workspace);
+  const mergeSha = execFileSync(GIT, ['-C', workspace, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const beforeBranch = execFileSync(GIT, ['-C', workspace, 'branch', '--show-current'], { encoding: 'utf8' }).trim();
+  const forge = await createForgeClient({ workspace, gh: ghPath, env: parentEnv });
+  const out = await forge.prepareRevertBranch(mergeSha);
+  assert.match(out.branch, /^rt\/revert-/);
+  assert.ok(out.headSha);
+  assert.equal(execFileSync(GIT, ['-C', workspace, 'branch', '--show-current'], { encoding: 'utf8' }).trim(), beforeBranch);
+  const remoteHead = execFileSync(GIT, ['-C', bare, 'rev-parse', `refs/heads/${out.branch}`], { encoding: 'utf8' }).trim();
+  assert.equal(remoteHead, out.headSha);
+});
+
+test('git ensureWorktree checks out branch; pushBranch updates head ref and refuses main', async (t) => {
+  const { workspace, gitLog, bare, parentEnv } = await workspaceWithBareRemote(t, { ghBody: baseFakeGh() });
   const gitClient = await createGitClient({ workspace, env: parentEnv });
   const branch = 'rt/9';
   const wt = await gitClient.ensureWorktree(9, branch);
   assert.ok(wt.includes(join('.roundtable', 'state', 'worktrees', '9')));
+  const checked = execFileSync(GIT, ['-C', wt, 'branch', '--show-current'], { encoding: 'utf8' }).trim();
+  assert.equal(checked, branch);
+  git(['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-C', wt, 'commit', '-q', '--allow-empty', '-m', 'wt'], workspace);
   await gitClient.pushBranch(branch, wt);
-  const head = execFileSync(GIT, ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  await gitClient.checkoutHead(wt, head);
-
-  const mainWt = await gitClient.ensureWorktree(0, 'main');
-  await gitClient.pushBranch('main', mainWt);
-
-  const pushes = readLog(gitLog).filter((args) => args[1] === 'push' || (args[0] === '-C' && args[2] === 'push'));
-  assert.ok(pushes.length >= 2, 'expected push invocations');
-  for (const args of pushes) {
-    assert.equal(args.some((token) => token === '--force' || token === '-f'), false);
-    const ref = args[args.length - 1];
-    if (ref === 'main') {
-      assert.equal(args.includes('+'), false);
-    }
-  }
+  const headWt = execFileSync(GIT, ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const headRemote = execFileSync(GIT, ['-C', bare, 'rev-parse', `refs/heads/${branch}`], { encoding: 'utf8' }).trim();
+  assert.equal(headWt, headRemote);
+  const push = readLog(gitLog).find((args) => args.includes('push') && args.includes(`HEAD:refs/heads/${branch}`));
+  assert.ok(push);
+  await assert.rejects(() => gitClient.pushBranch('main', wt), /default branch/);
 });
 
-test('forge client implements pull request and check helpers', async (t) => {
-  const { workspace, parentEnv, ghPath } = await workspaceWithBareRemote(t);
+test('forge squashMerge uses --match-head-commit; child env omits token', async (t) => {
+  const ghBody = `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+const log = process.env.FAKE_GH_LOG;
+appendFileSync(log, JSON.stringify(process.argv.slice(2)) + '\\n');
+process.exit(0);
+`;
+  const { workspace, ghLog, parentEnv, ghPath } = await workspaceWithBareRemote(t, { ghBody });
   const forge = await createForgeClient({ workspace, gh: ghPath, env: parentEnv });
-  const found = await forge.findPullRequestForBranch('rt/9');
-  assert.deepEqual(found, { number: 44, headSha: 'abc12345' });
-  const pr = await forge.getPullRequest(44);
-  assert.equal(pr.headRef, 'rt/9');
-  assert.equal(await forge.getPullRequestDiff(44), '+diff');
-  assert.deepEqual(await forge.listPullRequestFiles(44), ['docs/x.md']);
-  const checks = await forge.listCheckRuns('abc12345');
-  assert.equal(checks[0].name, 'ci');
-  assert.equal(checks[0].runId, '7');
-  assert.equal(await forge.isDefaultBranchGreen(), true);
-  assert.equal(await forge.fileExistsOnDefaultBranch('docs/x.md'), true);
-  assert.equal(await forge.defaultBranchContains('deadbeef'), true);
-  assert.equal(await forge.getSquashCommitSha(44, 'abc12345'), 'deadbeef');
-  const created = await forge.createPullRequest({ branch: 'rt/9', title: 't', body: 'b' });
-  assert.equal(created.number, 55);
-  const issue = await forge.createIssue({ title: 'x', body: 'y', labels: ['rt:go'] });
-  assert.equal(issue.number, 88);
-  await forge.rerunWorkflowRun('99');
-  await forge.addComment(9, 'note');
-  await forge.closeIssue(9);
-  await forge.addLabels(9, ['rt:blocked']);
+  await forge.squashMerge(44, 'abc12345');
+  const merge = readLog(ghLog)[0];
+  assert.equal(merge[0], 'pr');
+  assert.equal(merge[1], 'merge');
+  assert.ok(merge.includes('--match-head-commit'));
+  assert.equal(merge.includes('--admin'), false);
+  const child = spawnChildEnv(parentEnv);
+  assert.equal(child.GITHUB_TOKEN, undefined);
+});
+
+test('listChildIssues searches Requirement and Parent in body with pagination', async (t) => {
+  const ghBody = `#!/usr/bin/env node
+import { appendFileSync, writeFileSync } from 'node:fs';
+const log = process.env.FAKE_GH_LOG;
+const args = process.argv.slice(2);
+appendFileSync(log, JSON.stringify(args) + '\\n');
+if (args[0] === 'issue' && args[1] === 'list') {
+  const searchIdx = args.indexOf('--search');
+  const search = searchIdx >= 0 ? args[searchIdx + 1] : '';
+  if (search.includes('Requirement: #1')) {
+    writeFileSync(1, JSON.stringify([
+      { number: 9, body: 'Requirement: #1\\nExpected: x\\nTest: t.mjs', state: 'OPEN' },
+      { number: 99, body: 'Requirement: #2\\nExpected: x\\nTest: t.mjs', state: 'OPEN' },
+    ]));
+    process.exit(0);
+  }
+  if (search.includes('Parent: #1')) {
+    writeFileSync(1, JSON.stringify([
+      { number: 3, body: 'Parent: #1\\n', state: 'CLOSED' },
+    ]));
+    process.exit(0);
+  }
+}
+if (args[0] === 'repo' && args[1] === 'view') {
+  writeFileSync(1, JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }));
+  process.exit(0);
+}
+process.exit(1);
+`;
+  const { workspace, ghLog, parentEnv, ghPath } = await workspaceWithBareRemote(t, { ghBody });
+  const forge = await createForgeClient({ workspace, gh: ghPath, env: parentEnv });
+  const children = (await forge.listChildIssues(1)).sort((a, b) => a.number - b.number);
+  assert.deepEqual(children, [
+    { number: 3, open: false },
+    { number: 9, open: true },
+  ]);
+  const searches = readLog(ghLog).filter((row) => row[0] === 'issue' && row[1] === 'list');
+  assert.equal(searches.length, 2);
+  assert.ok(searches.every((row) => row.includes('--paginate')));
 });

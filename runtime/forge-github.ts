@@ -1,5 +1,7 @@
 /** Production GitHub forge client via the host `gh` binary (parent env token only). */
 import { execFile as execFileCb } from 'node:child_process';
+import { mkdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 import type {
@@ -7,7 +9,14 @@ import type {
   ForgeCheckRun,
   ForgePullRequest,
 } from './completion.ts';
-import type { ForgeIssue } from './intake.ts';
+import {
+  defaultBranchPhase,
+  parseRequirementNumber,
+  pollMergeRequiredCheckNames,
+  stripHtmlComments,
+  type ForgeIssue,
+} from './intake.ts';
+import { loadSettings } from './pipeline.ts';
 
 const execFile = promisify(execFileCb);
 const BUF = 16 * 1024 * 1024;
@@ -37,6 +46,59 @@ type GhPr = {
   mergeCommit?: { oid: string } | null;
 };
 
+type RawCheckRun = {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  id: number;
+  started_at?: string;
+};
+
+function ghErrText(err: unknown): string {
+  if (!err || typeof err !== 'object') return String(err);
+  const e = err as { stderr?: string | Buffer; message?: string };
+  return String(e.stderr ?? e.message ?? err);
+}
+
+function isGhNotFound(err: unknown): boolean {
+  return /HTTP 404|\b404\b|Not Found/i.test(ghErrText(err));
+}
+
+function encodeRepoPath(path: string): string {
+  return path.split('/').filter(Boolean).map(encodeURIComponent).join('/');
+}
+
+function parseParentNumber(body: string): number | null {
+  const match = body.match(/^Parent:\s*#(\d+)\s*$/im);
+  if (!match) return null;
+  const num = Number(match[1]);
+  return Number.isFinite(num) ? num : null;
+}
+
+function issueMatchesParent(body: string, requirement: number): boolean {
+  const text = stripHtmlComments(body);
+  return parseRequirementNumber(text) === requirement || parseParentNumber(text) === requirement;
+}
+
+function newerCheckRun(a: RawCheckRun, b: RawCheckRun): boolean {
+  if (a.started_at && b.started_at) return a.started_at > b.started_at;
+  return a.id > b.id;
+}
+
+function dedupeCheckRuns(runs: RawCheckRun[]): ForgeCheckRun[] {
+  const byName = new Map<string, RawCheckRun>();
+  for (const run of runs) {
+    const prev = byName.get(run.name);
+    if (!prev || newerCheckRun(run, prev)) byName.set(run.name, run);
+  }
+  return [...byName.values()].map((r) => ({
+    name: r.name,
+    status: r.status as ForgeCheckRun['status'],
+    conclusion: r.conclusion as ForgeCheckRun['conclusion'],
+    runId: String(r.id),
+  }));
+}
+
 async function run(
   cmd: string,
   args: string[],
@@ -61,17 +123,6 @@ async function ghJson<T>(args: string[], opts: ForgeGitHubOptions, cwd?: string)
 
 function mapIssue(raw: GhIssue): ForgeIssue {
   return { number: raw.number, body: raw.body, labels: raw.labels.map((l) => l.name) };
-}
-
-function mapChecks(raw: {
-  check_runs: Array<{ name: string; status: string; conclusion: string | null; id: number }>;
-}): ForgeCheckRun[] {
-  return raw.check_runs.map((r) => ({
-    name: r.name,
-    status: r.status as ForgeCheckRun['status'],
-    conclusion: r.conclusion as ForgeCheckRun['conclusion'],
-    runId: String(r.id),
-  }));
 }
 
 function mapPr(raw: GhPr): ForgePullRequest {
@@ -106,7 +157,7 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
   const defaultOid = async (): Promise<string> => {
     const r = await repo();
     const ref = await ghJson<{ object: { oid: string } }>(
-      ['api', `repos/${r.owner}/${r.repo}/git/ref/heads/${r.defaultBranch}`],
+      ['api', `repos/${r.owner}/${r.repo}/git/ref/heads/${r.defaultBranch}`, '--method', 'GET'],
       opts,
     );
     return ref.object.oid;
@@ -116,6 +167,34 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
     const r = await repo();
     return `${r.owner}:${branch}`;
   };
+
+  const remoteBranchExists = async (branch: string): Promise<boolean> => {
+    try {
+      await run('git', ['-C', opts.workspace, 'show-ref', '--verify', '--quiet', `refs/remotes/origin/${branch}`], opts);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const fetchAllCheckRuns = async (headSha: string): Promise<RawCheckRun[]> => {
+    const runs: RawCheckRun[] = [];
+    const base = await apiPath(`commits/${headSha}/check-runs`);
+    for (let page = 1; ; page += 1) {
+      const path = `${base}?per_page=100&page=${page}`;
+      const raw = await ghJson<{ check_runs: RawCheckRun[] }>(['api', path, '--method', 'GET'], opts);
+      runs.push(...raw.check_runs);
+      if (raw.check_runs.length < 100) break;
+    }
+    return runs;
+  };
+
+  const searchIssues = async (search: string): Promise<Array<{ number: number; body: string; state: string }>> => (
+    ghJson(
+      ['issue', 'list', '--state', 'all', '--search', search, '--json', 'number,body,state', '--limit', '100', '--paginate'],
+      opts,
+    )
+  );
 
   return {
     async listOpenIssues() {
@@ -181,12 +260,7 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
     },
 
     async listCheckRuns(headSha: string) {
-      const path = await apiPath(`commits/${headSha}/check-runs`);
-      const raw = await ghJson<{ check_runs: Array<{ name: string; status: string; conclusion: string | null; id: number }> }>(
-        ['api', path],
-        opts,
-      );
-      return mapChecks(raw);
+      return dedupeCheckRuns(await fetchAllCheckRuns(headSha));
     },
 
     async listDefaultBranchCheckRuns() {
@@ -194,10 +268,20 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
     },
 
     async isDefaultBranchGreen() {
-      const sha = await defaultOid();
-      const path = await apiPath(`commits/${sha}/status`);
-      const row = await ghJson<{ state: string }>(['api', path], opts);
-      return row.state === 'success';
+      const settings = await loadSettings(opts.workspace);
+      const required = pollMergeRequiredCheckNames(settings);
+      const checks = await this.listDefaultBranchCheckRuns();
+      const phase = defaultBranchPhase(checks, required);
+      if (phase === 'green') return true;
+      if (phase === 'red') return false;
+      try {
+        const sha = await defaultOid();
+        const path = await apiPath(`commits/${sha}/status`);
+        const row = await ghJson<{ state: string }>(['api', path, '--method', 'GET'], opts);
+        return row.state === 'success';
+      } catch {
+        return false;
+      }
     },
 
     async isPullRequestMerged(number: number) {
@@ -210,19 +294,22 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
     },
 
     async fileExistsOnDefaultBranch(path: string) {
+      const r = await repo();
+      const encoded = encodeRepoPath(path);
+      const url = `repos/${r.owner}/${r.repo}/contents/${encoded}?ref=${encodeURIComponent(r.defaultBranch)}`;
       try {
-        const r = await repo();
-        await gh(['api', `repos/${r.owner}/${r.repo}/contents/${path}`, '-f', `ref=${r.defaultBranch}`], opts);
+        await gh(['api', url, '--method', 'GET'], opts);
         return true;
-      } catch {
-        return false;
+      } catch (err) {
+        if (isGhNotFound(err)) return false;
+        throw err;
       }
     },
 
     async defaultBranchContains(commit: string) {
       const sha = await defaultOid();
       const path = await apiPath(`compare/${sha}...${commit}`);
-      const row = await ghJson<{ status: string }>(['api', path], opts);
+      const row = await ghJson<{ status: string }>(['api', path, '--method', 'GET'], opts);
       return row.status === 'identical' || row.status === 'behind';
     },
 
@@ -237,12 +324,29 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
     async prepareRevertBranch(mergeSha: string) {
       const r = await repo();
       const branch = `rt/revert-${mergeSha.slice(0, 7)}`;
-      await run('git', ['-C', opts.workspace, 'fetch', 'origin', r.defaultBranch], opts);
-      await run('git', ['-C', opts.workspace, 'switch', '-c', branch, `origin/${r.defaultBranch}`], opts);
-      await run('git', ['-C', opts.workspace, 'revert', '--no-edit', mergeSha], opts);
-      const headSha = (await run('git', ['-C', opts.workspace, 'rev-parse', 'HEAD'], opts)).trim();
-      await run('git', ['-C', opts.workspace, 'push', '-u', 'origin', branch], opts);
-      return { branch, headSha };
+      await run('git', ['-C', opts.workspace, 'fetch', 'origin'], opts);
+      if (await remoteBranchExists(branch)) {
+        const headSha = (await run('git', ['-C', opts.workspace, 'rev-parse', `refs/remotes/origin/${branch}`], opts)).trim();
+        return { branch, headSha };
+      }
+      const stateDir = join(opts.workspace, '.roundtable', 'state');
+      const prepRoot = join(stateDir, 'revert-prep');
+      await mkdir(prepRoot, { recursive: true });
+      const prepDir = join(prepRoot, branch.replace(/\//g, '_'));
+      await run('git', ['-C', opts.workspace, 'worktree', 'add', '-B', branch, prepDir, `origin/${r.defaultBranch}`], opts);
+      try {
+        const gitUser = ['-c', 'user.email=roundtable@invalid', '-c', 'user.name=roundtable'];
+        await run('git', [...gitUser, '-C', prepDir, 'revert', '--no-edit', mergeSha], opts);
+        const headSha = (await run('git', ['-C', prepDir, 'rev-parse', 'HEAD'], opts)).trim();
+        await run('git', [...gitUser, '-C', prepDir, 'push', 'origin', `HEAD:refs/heads/${branch}`], opts);
+        return { branch, headSha };
+      } finally {
+        try {
+          await run('git', ['-C', opts.workspace, 'worktree', 'remove', '--force', prepDir], opts);
+        } catch {
+          await rm(prepDir, { recursive: true, force: true });
+        }
+      }
     },
 
     async rerunWorkflowRun(runId: string) {
@@ -250,14 +354,19 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
     },
 
     async listChildIssues(requirement: number) {
-      const rows = await ghJson<Array<{ number: number; body: string; state: string }>>(
-        ['issue', 'list', '--state', 'all', '--json', 'number,body,state', '--limit', '200'],
-        opts,
-      );
-      const needle = `requirement: #${requirement}`;
-      return rows
-        .filter((row) => row.body.toLowerCase().includes(needle))
-        .map((row) => ({ number: row.number, open: row.state === 'OPEN' }));
+      const queries = [
+        `"Requirement: #${requirement}" in:body`,
+        `"Parent: #${requirement}" in:body`,
+      ];
+      const byNumber = new Map<number, { number: number; open: boolean }>();
+      for (const search of queries) {
+        const rows = await searchIssues(search);
+        for (const row of rows) {
+          if (!issueMatchesParent(row.body, requirement)) continue;
+          byNumber.set(row.number, { number: row.number, open: row.state === 'OPEN' });
+        }
+      }
+      return [...byNumber.values()];
     },
 
     async closeIssue(number: number) {
