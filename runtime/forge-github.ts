@@ -54,6 +54,12 @@ type RawCheckRun = {
   started_at?: string;
 };
 
+const COMMIT_SHA = /^[0-9a-f]{40}$/i;
+
+function fortyHex(value: unknown): string | null {
+  return typeof value === 'string' && COMMIT_SHA.test(value) ? value : null;
+}
+
 function ghErrText(err: unknown): string {
   if (!err || typeof err !== 'object') return String(err);
   const e = err as { stderr?: string | Buffer; message?: string };
@@ -156,11 +162,16 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
 
   const defaultOid = async (): Promise<string> => {
     const r = await repo();
-    const ref = await ghJson<{ object: { oid: string } }>(
+    // REST git refs expose object.sha. object.oid is the GraphQL name; accept it only as a fallback.
+    const ref = await ghJson<{ object?: { sha?: unknown; oid?: unknown } }>(
       ['api', `repos/${r.owner}/${r.repo}/git/ref/heads/${r.defaultBranch}`, '--method', 'GET'],
       opts,
     );
-    return ref.object.oid;
+    const sha = fortyHex(ref.object?.sha) ?? fortyHex(ref.object?.oid);
+    if (!sha) {
+      throw new Error(`default branch ${r.defaultBranch} ref has no 40-hex object.sha or object.oid`);
+    }
+    return sha;
   };
 
   const headQualifier = async (branch: string) => {
