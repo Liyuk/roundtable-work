@@ -92,6 +92,8 @@ export type RunContext = DoctorDeps & PollContext & {
   spawn?: ProcessSpawn;
   git?: GitClient;
   parentEnv?: NodeJS.ProcessEnv;
+  stdout?: NodeJS.WriteStream;
+  stderr?: NodeJS.WriteStream;
 };
 
 const FORBIDDEN_ENV_EXACT = new Set([
@@ -176,29 +178,53 @@ export function weeklyUsagePauseWindowKey(usageValue: unknown, at = new Date()):
   return isoWeekKey(at);
 }
 
-export function parseWeeklyUsageResetKey(value: unknown): string | null {
-  if (!value || typeof value !== 'object') return null;
-  const plan = (value as Record<string, unknown>).plan;
-  if (!plan || typeof plan !== 'object') return null;
-  const weeklyLimit = (plan as Record<string, unknown>).weeklyLimit;
-  if (!weeklyLimit || typeof weeklyLimit !== 'object') return null;
-  const wl = weeklyLimit as Record<string, unknown>;
-  for (const key of ['resetAt', 'resetDate', 'weeklyReset', 'reset']) {
-    const candidate = wl[key];
+const USAGE_RESET_KEYS = ['resetsAt', 'weeklyResetAt', 'resetAt', 'resetDate', 'weeklyReset', 'reset'] as const;
+
+function readUsageResetFromRecord(record: Record<string, unknown>): string | null {
+  for (const key of USAGE_RESET_KEYS) {
+    const candidate = record[key];
     if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
   }
   return null;
 }
 
+export function parseWeeklyUsageResetKey(value: unknown): string | null {
+  if (!value || typeof value !== 'object') return null;
+  const root = value as Record<string, unknown>;
+  const top = readUsageResetFromRecord(root);
+  if (top) return top;
+  const plan = root.plan;
+  if (!plan || typeof plan !== 'object') return null;
+  const weeklyLimit = (plan as Record<string, unknown>).weeklyLimit;
+  if (!weeklyLimit || typeof weeklyLimit !== 'object') return null;
+  return readUsageResetFromRecord(weeklyLimit as Record<string, unknown>);
+}
+
 export function parseWeeklyUsagePercent(value: unknown): number | null {
   if (!value || typeof value !== 'object') return null;
-  const plan = (value as Record<string, unknown>).plan;
+  const root = value as Record<string, unknown>;
+  const usedPercent = root.usedPercent;
+  if (typeof usedPercent === 'number' && !Number.isNaN(usedPercent)) return usedPercent;
+  const plan = root.plan;
   if (!plan || typeof plan !== 'object') return null;
   const weeklyLimit = (plan as Record<string, unknown>).weeklyLimit;
   if (!weeklyLimit || typeof weeklyLimit !== 'object') return null;
   const percent = (weeklyLimit as Record<string, unknown>).percent;
   if (typeof percent !== 'number' || Number.isNaN(percent)) return null;
   return percent;
+}
+
+export function weeklyUsagePauseReason(
+  percent: number | null,
+  threshold: number,
+  paused: boolean,
+): string {
+  if (!paused) {
+    return percent === null ? 'unknown' : `${percent}%`;
+  }
+  if (percent === null) return 'paused (weekly limit unknown)';
+  if (percent >= threshold) return `paused (${percent}% >= ${threshold}%)`;
+  return `paused (${percent}%)`;
 }
 
 export function usageShouldPause(percent: number | null, threshold: number): boolean {
@@ -212,7 +238,7 @@ async function readGrokUsageStdout(
 ): Promise<string> {
   return new Promise((resolve) => {
     let stdout = '';
-    const child = spawn(grokCommand, ['usage', '--output-format', 'json'], { cwd });
+    const child = spawn(grokCommand, ['usage', '--json'], { cwd });
     child.stdout?.on('data', (chunk) => { stdout += chunk.toString(); });
     child.on('error', () => resolve(''));
     child.on('close', (code) => resolve(code === 0 ? stdout : ''));
@@ -221,71 +247,126 @@ async function readGrokUsageStdout(
 
 export type WeeklyUsageSnapshot = { percent: number | null; windowKey: string };
 
+export type WeeklyUsageUnknownReason =
+  | 'missing_spawn'
+  | 'grok_missing'
+  | 'spawn_failed'
+  | 'empty_output'
+  | 'invalid_json'
+  | 'missing_percent';
+
+export function describeWeeklyUsageUnknown(reason: WeeklyUsageUnknownReason): string {
+  switch (reason) {
+    case 'missing_spawn': return 'no grok usage spawn configured';
+    case 'grok_missing': return 'grok not found on PATH';
+    case 'spawn_failed': return 'grok usage spawn failed';
+    case 'empty_output': return 'grok usage failed or returned empty output';
+    case 'invalid_json': return 'grok usage JSON invalid';
+    default: return 'grok usage JSON missing weekly percent';
+  }
+}
+
+function finishWeeklyUsageRead(
+  ctx: RunContext,
+  percent: number | null,
+  windowKey: string,
+  unknownReason?: WeeklyUsageUnknownReason,
+): WeeklyUsageSnapshot {
+  if (percent === null && unknownReason && !ctx.usagePercent) {
+    const errStream = ctx.stderr ?? process.stderr;
+    errStream.write(`roundtable: ${describeWeeklyUsageUnknown(unknownReason)}\n`);
+  }
+  return { percent, windowKey };
+}
+
 export async function readWeeklyUsage(ctx: RunContext): Promise<WeeklyUsageSnapshot> {
   const at = ctx.usagePauseAt ?? new Date();
+  const windowFromAt = ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(null, at);
   if (ctx.usagePercent) {
     return {
       percent: await ctx.usagePercent(),
-      windowKey: ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(null, at),
+      windowKey: windowFromAt,
     };
   }
   const spawn = ctx.usageSpawn;
   if (!spawn) {
-    return {
-      percent: null,
-      windowKey: ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(null, at),
-    };
+    return finishWeeklyUsageRead(ctx, null, windowFromAt, 'missing_spawn');
   }
   const pathDirs = ctx.pathEntries ?? splitPath(process.env.PATH);
   if (!(await executableOnPath('grok', pathDirs))) {
-    return {
-      percent: null,
-      windowKey: ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(null, at),
-    };
+    return finishWeeklyUsageRead(ctx, null, windowFromAt, 'grok_missing');
   }
   let stdout = '';
   try {
     stdout = await readGrokUsageStdout(spawn, 'grok', ctx.workspace ?? '');
   } catch {
-    return {
-      percent: null,
-      windowKey: ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(null, at),
-    };
+    return finishWeeklyUsageRead(ctx, null, windowFromAt, 'spawn_failed');
   }
+  const windowFallback = ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(null, at);
   if (!stdout.trim()) {
-    return {
-      percent: null,
-      windowKey: ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(null, at),
-    };
+    return finishWeeklyUsageRead(ctx, null, windowFallback, 'empty_output');
   }
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(stdout);
-    return {
-      // JSON field path verified in test/pipeline/prove.test.mjs (D12 scratch proof).
-      percent: parseWeeklyUsagePercent(parsed),
-      windowKey: ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(parsed, at),
-    };
+    parsed = JSON.parse(stdout);
   } catch {
-    return {
-      percent: null,
-      windowKey: ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(null, at),
-    };
+    return finishWeeklyUsageRead(ctx, null, windowFallback, 'invalid_json');
   }
+  const percent = parseWeeklyUsagePercent(parsed);
+  const windowKey = ctx.usagePauseWindowKey ?? weeklyUsagePauseWindowKey(parsed, at);
+  if (percent === null) {
+    return finishWeeklyUsageRead(ctx, null, windowKey, 'missing_percent');
+  }
+  return { percent, windowKey };
 }
 
 export async function readWeeklyUsagePercent(ctx: RunContext): Promise<number | null> {
   return (await readWeeklyUsage(ctx)).percent;
 }
 
-function recordUsagePause(workspace: string, windowKey: string, percent: number | null): void {
+export function usageResumeJournalId(windowKey: string): string {
+  return `usage_resume:${windowKey}`;
+}
+
+function syncUsagePauseJournal(
+  workspace: string,
+  windowKey: string,
+  paused: boolean,
+  percent: number | null,
+): void {
   const inbox = openInbox(workspace);
-  const id = usagePauseJournalId(windowKey);
-  if (inbox.row(id)) return;
-  inbox.append({
-    id,
-    kind: 'usage_pause',
-    body: { percent, window: windowKey },
-  });
+  const pauseId = usagePauseJournalId(windowKey);
+  if (paused) {
+    if (!inbox.row(pauseId)) {
+      inbox.append({
+        id: pauseId,
+        kind: 'usage_pause',
+        body: { percent, window: windowKey },
+      });
+    }
+    return;
+  }
+  const resumeId = usageResumeJournalId(windowKey);
+  if (inbox.row(pauseId) && !inbox.row(resumeId)) {
+    inbox.append({
+      id: resumeId,
+      kind: 'usage_resume',
+      body: { percent, window: windowKey },
+    });
+  }
+}
+
+export function formatPollCycleLine(
+  at: Date,
+  eligibleCount: number,
+  claimedIssue: number | null,
+  usage: WeeklyUsageSnapshot,
+  paused: boolean,
+  threshold: number,
+): string {
+  const claim = claimedIssue == null ? 'idle' : String(claimedIssue);
+  const usageText = weeklyUsagePauseReason(usage.percent, threshold, paused);
+  return `${at.toISOString()} eligible=${eligibleCount} claim=${claim} usage=${usageText}`;
 }
 
 export class ConfigRefusal extends Error {
@@ -447,11 +528,20 @@ export async function runLoop(ctx: RunContext): Promise<number> {
   const usagePaused = ctx.usagePaused ?? { value: false };
   usagePaused.value = paused;
   ctx.usagePaused = usagePaused;
-  if (paused && ctx.workspace) {
-    recordUsagePause(ctx.workspace, usage.windowKey, usage.percent);
+  if (ctx.workspace) {
+    syncUsagePauseJournal(ctx.workspace, usage.windowKey, paused, usage.percent);
   }
 
-  await poll(ctx);
+  const pollStats = await poll(ctx);
+  const out = ctx.stdout ?? process.stdout;
+  out.write(`${formatPollCycleLine(
+    ctx.usagePauseAt ?? new Date(),
+    pollStats.eligibleCount,
+    pollStats.claimedIssue,
+    usage,
+    paused,
+    ctx.settings.limits.usagePausePercent,
+  )}\n`);
 
   if (ctx.workspace && ctx.forge && ctx.git && ctx.spawn && ctx.native) {
     const inbox = openInbox(ctx.workspace);
