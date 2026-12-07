@@ -1,7 +1,17 @@
 {
   "name": "roundtable-work",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
+  "main": "./runtime/cli.ts",
+  "exports": {
+    ".": "./runtime/cli.ts"
+  },
+  "files": [
+    "bin/roundtable.ts",
+    "runtime/",
+    "LICENSE",
+    "README.md"
+  ],
   "description": "An agent-guided setup and operating model for autonomous collaborative work.",
   "license": "MIT",
   "type": "module",
@@ -10,7 +20,7 @@
   },
   "bin": {
     "rtd": "bin/rtd",
-    "roundtable": "bin/roundtable"
+    "roundtable": "bin/roundtable.ts"
   },
   "scripts": {
     "check": "node scripts/check.mjs",

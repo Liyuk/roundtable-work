@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { acquireLock } from '../runtime/lib/lock.mjs';
 import { IN_REPO_DIR, resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
 
-const BIN = fileURLToPath(new URL('../bin/roundtable', import.meta.url));
+const BIN = fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
 
 async function sandbox(t) {

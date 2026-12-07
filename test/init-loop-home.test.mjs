@@ -9,7 +9,7 @@ import { loadConfigLayers } from '../runtime/lib/config-layers.mjs';
 import { detectLimits, initLoopHome } from '../runtime/lib/init.mjs';
 import { resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
 
-const BIN = fileURLToPath(new URL('../bin/roundtable', import.meta.url));
+const BIN = fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
 const GIB = 1024 ** 3;
 
 async function sandbox(t) {

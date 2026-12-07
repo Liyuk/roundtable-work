@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { IN_REPO_DIR } from '../runtime/lib/project-paths.mjs';
 
-const BIN = fileURLToPath(new URL('../bin/roundtable', import.meta.url));
+const BIN = fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
 
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
 
