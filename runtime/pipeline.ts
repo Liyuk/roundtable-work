@@ -72,6 +72,9 @@ const FORBIDDEN_ENV_EXACT = new Set([
   'GITHUB_ENTERPRISE_TOKEN',
   'GH_HOST',
   'GH_CONFIG_DIR',
+  'SSH_AUTH_SOCK',
+  'GIT_ASKPASS',
+  'SSH_ASKPASS',
 ]);
 
 export function spawnChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -85,8 +88,31 @@ export function spawnChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proc
   );
 }
 
+export async function isolatedChildEnv(
+  parentEnv: NodeJS.ProcessEnv = process.env,
+): Promise<{ env: NodeJS.ProcessEnv; cleanup: () => Promise<void> }> {
+  const ghConfigDir = await mkdtemp(join(tmpdir(), 'rt-gh-config-'));
+  const gitConfigDir = await mkdtemp(join(tmpdir(), 'rt-git-config-'));
+  const gitConfigGlobal = join(gitConfigDir, 'gitconfig');
+  await writeFile(gitConfigGlobal, '', 'utf8');
+  const env: NodeJS.ProcessEnv = {
+    ...spawnChildEnv(parentEnv),
+    GH_CONFIG_DIR: ghConfigDir,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: gitConfigGlobal,
+    GIT_TERMINAL_PROMPT: '0',
+  };
+  return {
+    env,
+    cleanup: async () => {
+      await rm(ghConfigDir, { recursive: true, force: true });
+      await rm(gitConfigDir, { recursive: true, force: true });
+    },
+  };
+}
+
 export function issueBranchName(issueNumber: number): string {
-  return `rt/${issueNumber}-pi`;
+  return `rt/${issueNumber}`;
 }
 
 type InboxHandle = ReturnType<typeof openInbox>;
@@ -336,20 +362,29 @@ export async function runImplementerPullRequest(ctx: RunContext, issueNumber: nu
       parentEnv: ctx.parentEnv,
     });
 
-    await runJournalStep(
-      inbox,
-      { id: `implementer:issue:${issueNumber}`, kind: 'implementer', body: { issue: issueNumber, branch } },
-      async () => {
-        await adapter.run({
-          role: 'implementer',
-          prompt: buildPrompt(issue),
-          worktree: worktreePath,
-          timeoutMs: settings.limits.cycleDeadlineMs,
-          maxTurns: settings.limits.maxTurns,
-          write: true,
+    const implId = `implementer:issue:${issueNumber}`;
+    if (!inbox.applied(implId)) {
+      if (!inbox.row(implId)) {
+        inbox.append({ id: implId, kind: 'implementer', body: { issue: issueNumber, branch } });
+      }
+      const result = await adapter.run({
+        role: 'implementer',
+        prompt: buildPrompt(issue),
+        worktree: worktreePath,
+        timeoutMs: settings.limits.cycleDeadlineMs,
+        maxTurns: settings.limits.maxTurns,
+        write: true,
+      });
+      if (result.status !== 'ok') {
+        inbox.append({
+          id: `implementer:outcome:${issueNumber}`,
+          kind: 'implementer_outcome',
+          body: { issue: issueNumber, status: result.status, runId: result.runId },
         });
-      },
-    );
+        return;
+      }
+      inbox.markApplied(implId);
+    }
   }
 
   await runJournalStep(inbox, { id: pushId, kind: 'push', body: { branch, issue: issueNumber } }, async () => {
@@ -519,7 +554,9 @@ async function runGrokProcess(
   timeoutMs: number,
   parentEnv?: NodeJS.ProcessEnv,
 ): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
-  return new Promise((resolve, reject) => {
+  const { env, cleanup } = await isolatedChildEnv(parentEnv ?? process.env);
+  try {
+    return await new Promise((resolve, reject) => {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -531,7 +568,7 @@ async function runGrokProcess(
 
     child = spawn(command, args, {
       cwd,
-      env: spawnChildEnv(parentEnv ?? process.env),
+      env,
     });
     child.stdout?.on('data', (chunk) => { stdout = appendCaptured(stdout, chunk); });
     child.stderr?.on('data', (chunk) => { stderr = appendCaptured(stderr, chunk); });
@@ -544,6 +581,9 @@ async function runGrokProcess(
       resolve({ code, stdout, stderr, timedOut });
     });
   });
+  } finally {
+    await cleanup();
+  }
 }
 
 async function grokDispatch(

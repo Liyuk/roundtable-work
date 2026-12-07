@@ -154,10 +154,49 @@ function makeHarness(layout, issueNumber, parentNumber) {
     GITHUB_TOKEN: 'secret',
     GITLAB_TOKEN: 'secret',
     GH_HOST: 'example.invalid',
+    GH_CONFIG_DIR: '/parent/gh-config',
+    SSH_AUTH_SOCK: '/tmp/ssh-agent',
+    GIT_ASKPASS: '/usr/bin/askpass',
+    SSH_ASKPASS: '/usr/bin/ssh-askpass',
     SAFE_VAR: 'ok',
   };
 
   return { state, forge, git, spawn, calls, parentEnv, branch };
+}
+
+function makeHarnessWithSpawn(layout, issueNumber, parentNumber, spawnHandler) {
+  const base = makeHarness(layout, issueNumber, parentNumber);
+  const calls = [];
+  const spawn = (command, args, options) => {
+    calls.push({ command, args, options });
+    const listeners = { close: [], error: [] };
+    const stdoutListeners = [];
+    const stderrListeners = [];
+    const child = {
+      stdout: { on: (event, fn) => { if (event === 'data') stdoutListeners.push(fn); } },
+      stderr: { on: (event, fn) => { if (event === 'data') stderrListeners.push(fn); } },
+      on(event, fn) { listeners[event]?.push(fn); },
+      kill() {},
+    };
+    queueMicrotask(async () => {
+      try {
+        base.state.roleRuns += 1;
+        const result = await spawnHandler({
+          command,
+          args,
+          options,
+          emitStdout: (text) => stdoutListeners.forEach((fn) => fn(Buffer.from(text))),
+          emitStderr: (text) => stderrListeners.forEach((fn) => fn(Buffer.from(text))),
+        });
+        for (const fn of listeners.close) fn(result?.code ?? 0, null);
+      } catch (err) {
+        for (const fn of listeners.error) fn(err);
+      }
+    });
+    return child;
+  };
+  base.state.roleRuns = 0;
+  return { ...base, spawn, calls };
 }
 
 async function primeClaim(workspace, issueNumber) {
@@ -165,7 +204,7 @@ async function primeClaim(workspace, issueNumber) {
   inbox.append({ id: `claim:issue:${issueNumber}`, kind: 'claim', body: { issue: issueNumber } });
 }
 
-test('spawnChildEnv removes GitHub and hosting token variables', () => {
+test('spawnChildEnv removes GitHub, hosting token, and credential helper variables', () => {
   const env = {
     PATH: '/bin',
     HOME: '/h',
@@ -176,6 +215,9 @@ test('spawnChildEnv removes GitHub and hosting token variables', () => {
     GH_HOST: 'x',
     GH_CONFIG_DIR: '/cfg',
     GITLAB_TOKEN: 'e',
+    SSH_AUTH_SOCK: '/sock',
+    GIT_ASKPASS: '/ask',
+    SSH_ASKPASS: '/ssh-ask',
     KEEP: 'yes',
   };
   const child = spawnChildEnv(env);
@@ -186,6 +228,10 @@ test('spawnChildEnv removes GitHub and hosting token variables', () => {
     if (key === 'PATH' || key === 'HOME' || key === 'KEEP') continue;
     assert.equal(child[key], undefined, `unexpected child env key ${key}`);
   }
+});
+
+test('issue branch names use rt/<issue> without a suffix', () => {
+  assert.equal(issueBranchName(832), 'rt/832');
 });
 
 test('one implementer cycle opens one pull request', async (t) => {
@@ -240,10 +286,23 @@ test('grok spawn receives a scrubbed child environment', async (t) => {
 
   assert.equal(harness.calls.length, 1);
   const env = harness.calls[0].options.env ?? {};
-  for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'GH_HOST', 'GH_CONFIG_DIR']) {
+  for (const key of [
+    'GH_TOKEN',
+    'GITHUB_TOKEN',
+    'GITLAB_TOKEN',
+    'GH_HOST',
+    'SSH_AUTH_SOCK',
+    'GIT_ASKPASS',
+    'SSH_ASKPASS',
+  ]) {
     assert.equal(env[key], undefined, key);
   }
   assert.equal(env.SAFE_VAR, 'ok');
+  assert.equal(env.GIT_CONFIG_NOSYSTEM, '1');
+  assert.equal(env.GIT_TERMINAL_PROMPT, '0');
+  assert.notEqual(env.GH_CONFIG_DIR, '/parent/gh-config');
+  assert.match(String(env.GH_CONFIG_DIR), /rt-gh-config-/);
+  assert.match(String(env.GIT_CONFIG_GLOBAL), /rt-git-config-/);
 });
 
 test('after push without PR, restart opens one PR and does not run the model again', async (t) => {
@@ -282,4 +341,69 @@ test('after push without PR, restart opens one PR and does not run the model aga
 
   assert.equal(harness.state.pullRequests.length, 1);
   assert.equal(harness.state.roleRuns, 0);
+});
+
+test('an implementer error journals the outcome and does not push or open a PR', async (t) => {
+  const layout = pinLayout(t);
+  const harness = makeHarnessWithSpawn(layout, 70, 69, async (ctx) => {
+    ctx.emitStdout('not-json');
+    return { code: 0 };
+  });
+  await primeClaim(layout.workspace, 70);
+
+  await runLoop({
+    ...layout,
+    settings: SETTINGS,
+    forge: harness.forge,
+    git: harness.git,
+    spawn: harness.spawn,
+    native: { run: async () => validResult },
+    parentEnv: harness.parentEnv,
+    usagePercent: async () => 0,
+  });
+
+  assert.equal(harness.state.roleRuns, 1);
+  assert.equal(harness.state.pushes, 0);
+  assert.equal(harness.state.pullRequests.length, 0);
+  const inbox = openInbox(layout.workspace);
+  assert.equal(inbox.applied('implementer:issue:70'), false);
+  assert.ok(inbox.row('implementer:outcome:70'));
+  assert.equal(inbox.row('implementer:outcome:70').body.status, 'error');
+  assert.equal(inbox.row(`push:${harness.branch}`), undefined);
+});
+
+test('budget leaves the implementer step unapplied so a later start retries', async (t) => {
+  const layout = pinLayout(t);
+  let calls = 0;
+  const harness = makeHarnessWithSpawn(layout, 71, 69, async (ctx) => {
+    calls += 1;
+    if (calls === 1) {
+      ctx.emitStderr('plan weekly-limit reached');
+      return { code: 2 };
+    }
+    ctx.emitStdout(JSON.stringify(validResult));
+    return { code: 0 };
+  });
+  await primeClaim(layout.workspace, 71);
+  const ctx = {
+    ...layout,
+    settings: SETTINGS,
+    forge: harness.forge,
+    git: harness.git,
+    spawn: harness.spawn,
+    native: { run: async () => validResult },
+    parentEnv: harness.parentEnv,
+    usagePercent: async () => 0,
+  };
+
+  await runLoop(ctx);
+  assert.equal(harness.state.pushes, 0);
+  assert.equal(harness.state.pullRequests.length, 0);
+  assert.equal(openInbox(layout.workspace).applied('implementer:issue:71'), false);
+
+  await runLoop(ctx);
+  assert.equal(harness.state.roleRuns, 2);
+  assert.equal(harness.state.pushes, 1);
+  assert.equal(harness.state.pullRequests.length, 1);
+  assert.equal(openInbox(layout.workspace).applied('implementer:issue:71'), true);
 });
