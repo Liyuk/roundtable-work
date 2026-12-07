@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -7,17 +7,26 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { openInbox } from '../../runtime/inbox.ts';
-import { DEFAULT_SETTINGS } from '../../runtime/cli.ts';
+import { DEFAULT_SETTINGS, loadRollbackUnitTemplate, loadUnitTemplate, main, renderSystemdUnit } from '../../runtime/cli.ts';
 import {
+  candidateEntryPath,
   candidateInstallDir,
+  CURRENT_LINK,
+  LAUNCHD_START_BURST,
+  PACKAGE_BIN,
   readActiveSha,
   readPreviousSha,
+  recordSupervisedStart,
   releasesRootForEntry,
   resolvePinnedSha,
-  runStartLimitRollback,
+  runPinRollback,
   runUpgradeOneShot,
+  supervisedStartLimitExceeded,
+  unitEntryPath,
   upgradeJournalId,
+  UPGRADE_RESTART_EXIT,
 } from '../../runtime/upgrade.ts';
+import { CONFIG_REFUSAL, runLoop } from '../../runtime/pipeline.ts';
 
 const VALID_SETTINGS = {
   ...DEFAULT_SETTINGS,
@@ -46,9 +55,10 @@ function pinTree(t, { currentSha, previousSha = null } = {}) {
   const grokBin = installGrok(mkdtempSync(join(tmpdir(), 'rt-up-grok-')));
   const releases = mkdtempSync(join(tmpdir(), 'rt-up-rel-'));
   const currentInstall = join(releases, currentSha);
-  const entryPath = join(currentInstall, 'bin', 'roundtable');
+  const entryPath = unitEntryPath(releases);
   mkdirSync(join(currentInstall, 'bin'), { recursive: true });
-  writeFileSync(entryPath, '#!/usr/bin/env node\n');
+  writeFileSync(join(currentInstall, PACKAGE_BIN), '#!/usr/bin/env node\n');
+  symlinkSync(currentSha, join(releases, CURRENT_LINK));
   writeFileSync(join(releases, 'active'), `${currentSha}\n`);
   if (previousSha) writeFileSync(join(releases, 'previous'), `${previousSha}\n`);
   gitInit(workspace);
@@ -87,8 +97,7 @@ function hooksStub(state) {
     async installCandidate(sha, destDir) {
       state.installs.push({ sha, destDir });
       mkdirSync(join(destDir, 'bin'), { recursive: true });
-      writeFileSync(join(destDir, 'bin', 'roundtable'), '#!/usr/bin/env node\n');
-      return { created: true };
+      writeFileSync(join(destDir, PACKAGE_BIN), '#!/usr/bin/env node\n');
     },
     async runDoctor() {
       if (state.doctorOk === false) throw new Error('doctor: refused');
@@ -100,15 +109,12 @@ function hooksStub(state) {
       state.removed.push(destDir);
       rmSync(destDir, { recursive: true, force: true });
     },
-    async restartUnit() {
-      state.restarted = true;
-    },
   };
 }
 
 test('a good candidate becomes the pointer only after doctor and smoke', async (t) => {
   const layout = pinTree(t, { currentSha: 'aaa1111', previousSha: 'zzz0000' });
-  const state = { head: 'bbb2222', doctorOk: true, smokeOk: true, installs: [], removed: [], issues: [], restarted: false };
+  const state = { head: 'bbb2222', doctorOk: true, smokeOk: true, installs: [], removed: [], issues: [] };
   const inbox = openInbox(layout.workspace);
 
   const order = [];
@@ -133,9 +139,10 @@ test('a good candidate becomes the pointer only after doctor and smoke', async (
   assert.deepEqual(order, ['doctor', 'smoke']);
   assert.equal(await readActiveSha(layout.releases), 'bbb2222');
   assert.equal(await readPreviousSha(layout.releases), 'aaa1111');
+  assert.equal(readlinkSync(join(layout.releases, CURRENT_LINK)), 'bbb2222');
+  assert.equal(candidateEntryPath(layout.releases, 'bbb2222'), join(layout.releases, 'bbb2222', PACKAGE_BIN));
   assert.equal(state.removed.length, 0);
   assert.equal(state.issues.length, 0);
-  assert.equal(state.restarted, true);
   assert.ok(inbox.applied(upgradeJournalId('bbb2222')));
 });
 
@@ -143,6 +150,7 @@ test('a bad candidate leaves the pointer, is removed, and one issue is posted', 
   const layout = pinTree(t, { currentSha: 'aaa1111' });
   const state = { head: 'ccc3333', doctorOk: false, smokeOk: true, installs: [], removed: [], issues: [] };
   const dest = candidateInstallDir(layout.releases, 'ccc3333');
+  const beforeLink = readlinkSync(join(layout.releases, CURRENT_LINK));
 
   const outcome = await runUpgradeOneShot({
     workspace: layout.workspace,
@@ -156,8 +164,10 @@ test('a bad candidate leaves the pointer, is removed, and one issue is posted', 
 
   assert.equal(outcome, 'failed');
   assert.equal(await readActiveSha(layout.releases), 'aaa1111');
+  assert.equal(readlinkSync(join(layout.releases, CURRENT_LINK)), beforeLink);
   assert.equal(state.issues.length, 1);
   assert.match(state.issues[0].body, /doctor/i);
+  assert.deepEqual(state.issues[0].labels, ['type:bug', 'rt:self']);
   assert.equal(state.removed.length, 1);
   assert.equal(state.removed[0], dest);
   await assert.rejects(access(dest), /ENOENT/);
@@ -167,7 +177,7 @@ test('exhausting the start limit on the new pin restores the previous pin and po
   const layout = pinTree(t, { currentSha: 'newbad99', previousSha: 'good8888' });
   const state = { issues: [] };
 
-  const rolled = await runStartLimitRollback({
+  const rolled = await runPinRollback({
     workspace: layout.workspace,
     releasesRoot: layout.releases,
     failedSha: 'newbad99',
@@ -176,10 +186,12 @@ test('exhausting the start limit on the new pin restores the previous pin and po
 
   assert.equal(rolled, true);
   assert.equal(await readActiveSha(layout.releases), 'good8888');
+  assert.equal(readlinkSync(join(layout.releases, CURRENT_LINK)), 'good8888');
   assert.equal(state.issues.length, 1);
   assert.match(state.issues[0].title, /rolled back/i);
+  assert.deepEqual(state.issues[0].labels, ['type:bug', 'rt:self']);
 
-  const again = await runStartLimitRollback({
+  const again = await runPinRollback({
     workspace: layout.workspace,
     releasesRoot: layout.releases,
     failedSha: 'newbad99',
@@ -189,9 +201,107 @@ test('exhausting the start limit on the new pin restores the previous pin and po
   assert.equal(state.issues.length, 1);
 });
 
+test('runLoop exits 75 after a successful pin switch', async (t) => {
+  const layout = pinTree(t, { currentSha: 'aaa1111' });
+  const state = { head: 'bbb2222', doctorOk: true, smokeOk: true, installs: [], removed: [], issues: [] };
+  const code = await runLoop({
+    workspace: layout.workspace,
+    entryPath: layout.entryPath,
+    settings: { ...VALID_SETTINGS, upgrade: { follow: true } },
+    pathEntries: [layout.grokBin],
+    native: { run: async () => { throw new Error('no native'); } },
+    forge: forgeStub(state),
+    git: { ensureWorktree: async () => '/wt', pushBranch: async () => {}, checkoutHead: async () => {} },
+    spawn: () => ({
+      on(event, fn) { if (event === 'close') fn(0, null); },
+      stdout: { on(event, fn) { if (event === 'data') fn(Buffer.from(JSON.stringify({ plan: { weeklyLimit: { percent: 1 } } }))); } },
+      kill() {},
+    }),
+    upgradeForge: forgeStub(state),
+    upgradeHooks: hooksStub(state),
+    polled: { value: false },
+    usagePauseWindowKey: 'test-window',
+    usagePauseAt: new Date('2026-01-15T12:00:00Z'),
+  });
+  assert.equal(code, UPGRADE_RESTART_EXIT);
+  assert.notEqual(code, CONFIG_REFUSAL);
+});
+
 test('releasesRootForEntry and resolvePinnedSha read the install layout', async (t) => {
   const layout = pinTree(t, { currentSha: 'sha12345' });
   const root = releasesRootForEntry(layout.entryPath);
   assert.equal(root, layout.releases);
   assert.equal(await resolvePinnedSha(layout.entryPath, root), 'sha12345');
+});
+
+test('systemd unit template documents current entry and does not suppress upgrade restart exit', async () => {
+  const template = await loadUnitTemplate();
+  assert.match(template, /current\/bin\/roundtable\.ts/);
+  assert.match(template, /^RestartPreventExitStatus=78$/m);
+  assert.match(template, /^OnFailure=roundtable-rollback\.service$/m);
+  assert.doesNotMatch(template, /RestartPreventExitStatus=.*\b75\b/);
+});
+
+test('rollback unit runs rollback and clears the main unit failure state', async () => {
+  const template = await loadRollbackUnitTemplate();
+  const unit = renderSystemdUnit(
+    { workspace: '/ws', entry: '/rel/current/bin/roundtable.ts' },
+    template,
+  );
+  assert.match(unit, /rollback --workspace \/ws/);
+  assert.match(unit, /reset-failed roundtable\.service/);
+  assert.match(unit, /start roundtable\.service/);
+});
+
+test('rollback command restores the previous pin and exits 0', async (t) => {
+  const layout = pinTree(t, { currentSha: 'fail1111', previousSha: 'prev2222' });
+  const state = { issues: [], head: 'ignored' };
+  const stubClients = async () => ({
+    forge: forgeStub(state),
+    git: { ensureWorktree: async () => '/wt', pushBranch: async () => {}, checkoutHead: async () => {} },
+  });
+  const code = await main(['rollback', '--workspace', layout.workspace], {
+    entryPath: layout.entryPath,
+    resolveProductionClients: stubClients,
+    stdout: { write: () => {} },
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, 0);
+  assert.equal(await readActiveSha(layout.releases), 'prev2222');
+  assert.equal(readlinkSync(join(layout.releases, CURRENT_LINK)), 'prev2222');
+  assert.equal(state.issues.length, 1);
+});
+
+test('launchd start counting rolls back on the sixth start within an hour', async (t) => {
+  const layout = pinTree(t, { currentSha: 'bad0001', previousSha: 'old0002' });
+  const state = { issues: [], head: 'ignored' };
+  const base = Date.now() - 1000;
+  for (let i = 0; i < LAUNCHD_START_BURST; i += 1) {
+    await recordSupervisedStart(layout.workspace, base + i);
+  }
+  assert.equal(supervisedStartLimitExceeded(LAUNCHD_START_BURST + 1), true);
+  const stubClients = async () => ({
+    forge: forgeStub(state),
+    git: { ensureWorktree: async () => '/wt', pushBranch: async () => {}, checkoutHead: async () => {} },
+  });
+  const spawnFn = (command, args) => {
+    if (command === 'grok' && args[0] === 'usage') {
+      return {
+        on(event, fn) { if (event === 'close') fn(0, null); },
+        stdout: { on(event, fn) { if (event === 'data') fn(Buffer.from(JSON.stringify({ plan: { weeklyLimit: { percent: 1 } } }))); } },
+        kill() {},
+      };
+    }
+    throw new Error(`unexpected spawn ${command}`);
+  };
+  const code = await main(['run', '--workspace', layout.workspace], {
+    entryPath: layout.entryPath,
+    env: { ...process.env, ROUNDTABLE_SUPERVISOR: 'launchd', PATH: `${layout.grokBin}:${process.env.PATH}` },
+    resolveProductionClients: stubClients,
+    spawnFn,
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, UPGRADE_RESTART_EXIT);
+  assert.equal(await readActiveSha(layout.releases), 'old0002');
+  assert.equal(state.issues.length, 1);
 });

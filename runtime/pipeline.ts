@@ -9,6 +9,7 @@ import {
   releasesRootForEntry,
   resolvePinnedSha,
   runUpgradeOneShot,
+  UPGRADE_RESTART_EXIT,
   type UpgradeForge,
   type UpgradeHooks,
 } from './upgrade.ts';
@@ -421,7 +422,7 @@ export async function runLoop(ctx: RunContext): Promise<number> {
   ) {
     const releasesRoot = releasesRootForEntry(ctx.entryPath);
     const pinnedSha = await resolvePinnedSha(ctx.entryPath, releasesRoot);
-    await runUpgradeOneShot({
+    const upgradeOutcome = await runUpgradeOneShot({
       workspace: ctx.workspace,
       entryPath: ctx.entryPath,
       settings: ctx.settings,
@@ -430,6 +431,7 @@ export async function runLoop(ctx: RunContext): Promise<number> {
       forge: ctx.upgradeForge,
       hooks: ctx.upgradeHooks,
     });
+    if (upgradeOutcome === 'upgraded') return UPGRADE_RESTART_EXIT;
   }
 
   const usage = await readWeeklyUsage(ctx);
