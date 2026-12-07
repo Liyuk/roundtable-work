@@ -4,12 +4,14 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { delimiter, join, relative, resolve } from 'node:path';
 
-import { poll, type PollHook } from './intake.ts';
+import { poll, type PollContext, type PollHook } from './intake.ts';
+import { openInbox } from './inbox.ts';
 import type {
   CreateAdapterDeps,
   HarnessAdapter,
   RoleRequest,
   RoleResult,
+  ProcessSpawn,
   SpawnHandle,
 } from './types.ts';
 
@@ -54,7 +56,67 @@ export interface DoctorDeps {
   realpathFn?: (p: string) => Promise<string>;
 }
 
-export type RunContext = DoctorDeps & PollHook;
+export type RunContext = DoctorDeps & PollContext & {
+  usagePercent?: () => Promise<number | null>;
+  usageSpawn?: ProcessSpawn;
+};
+
+export const USAGE_PAUSE_ROW_ID = 'usage_pause:weekly';
+
+export function parseWeeklyUsagePercent(value: unknown): number | null {
+  if (!value || typeof value !== 'object') return null;
+  const plan = (value as Record<string, unknown>).plan;
+  if (!plan || typeof plan !== 'object') return null;
+  const weeklyLimit = (plan as Record<string, unknown>).weeklyLimit;
+  if (!weeklyLimit || typeof weeklyLimit !== 'object') return null;
+  const percent = (weeklyLimit as Record<string, unknown>).percent;
+  if (typeof percent !== 'number' || Number.isNaN(percent)) return null;
+  return percent;
+}
+
+export function usageShouldPause(percent: number | null, threshold: number): boolean {
+  return percent === null || percent >= threshold;
+}
+
+async function readGrokUsageStdout(spawn: ProcessSpawn, grokCommand: string): Promise<string> {
+  return new Promise((resolve) => {
+    let stdout = '';
+    const child = spawn(grokCommand, ['usage', '--output-format', 'json'], { cwd: '' });
+    child.stdout?.on('data', (chunk) => { stdout += chunk.toString(); });
+    child.on('error', () => resolve(''));
+    child.on('close', (code) => resolve(code === 0 ? stdout : ''));
+  });
+}
+
+export async function readWeeklyUsagePercent(ctx: RunContext): Promise<number | null> {
+  if (ctx.usagePercent) return ctx.usagePercent();
+  const spawn = ctx.usageSpawn;
+  if (!spawn) return null;
+  const pathDirs = ctx.pathEntries ?? splitPath(process.env.PATH);
+  if (!(await executableOnPath('grok', pathDirs))) return null;
+  let stdout = '';
+  try {
+    stdout = await readGrokUsageStdout(spawn, 'grok');
+  } catch {
+    return null;
+  }
+  if (!stdout.trim()) return null;
+  try {
+    // JSON field path verified in test/pipeline/prove.test.mjs (D12 scratch proof).
+    return parseWeeklyUsagePercent(JSON.parse(stdout));
+  } catch {
+    return null;
+  }
+}
+
+function recordUsagePause(workspace: string, percent: number | null): void {
+  const inbox = openInbox(workspace);
+  inbox.append({
+    id: USAGE_PAUSE_ROW_ID,
+    kind: 'usage_pause',
+    body: { percent },
+  });
+}
 
 export class ConfigRefusal extends Error {
   readonly code = CONFIG_REFUSAL;
@@ -170,6 +232,16 @@ export async function runLoop(ctx: RunContext): Promise<number> {
     if (err instanceof ConfigRefusal) return CONFIG_REFUSAL;
     throw err;
   }
+
+  const usagePercent = await readWeeklyUsagePercent(ctx);
+  const paused = usageShouldPause(usagePercent, ctx.settings.limits.usagePausePercent);
+  const usagePaused = ctx.usagePaused ?? { value: false };
+  usagePaused.value = paused;
+  ctx.usagePaused = usagePaused;
+  if (paused && ctx.workspace) {
+    recordUsagePause(ctx.workspace, usagePercent);
+  }
+
   await poll(ctx);
   return 0;
 }

@@ -1,11 +1,110 @@
-/** Poll GitHub for admissible work — implemented in D6. */
+/** Poll GitHub for admissible work and claim one admitted issue when usage allows. */
+import type { Settings } from './pipeline.ts';
+import { hasActiveClaim, openInbox } from './inbox.ts';
 
 export interface PollHook {
   polled?: { value: boolean };
+  usagePaused?: { value: boolean };
+  claimIssue?: { value: number | null };
 }
 
-export async function poll(hook: PollHook = {}): Promise<void> {
-  if (hook.polled) hook.polled.value = true;
+export interface ForgeIssue {
+  number: number;
+  body: string;
+  labels: readonly string[];
+}
+
+export interface ForgeClient {
+  listOpenIssues(): Promise<ForgeIssue[]>;
+  getIssue(number: number): Promise<ForgeIssue | null>;
+  addComment(number: number, body: string): Promise<void>;
+}
+
+export type PollContext = PollHook & {
+  workspace?: string;
+  settings?: Settings;
+  forge?: ForgeClient;
+};
+
+const REFUSE_MISSING_TEST =
+  'Roundtable refused this issue: the body must include a `Test:` line with a repository-relative test path.';
+
+export function issueLabels(issue: ForgeIssue): string[] {
+  return issue.labels.map((label) => (typeof label === 'string' ? label : String(label)));
+}
+
+export function issueHasLabel(issue: ForgeIssue, name: string): boolean {
+  return issueLabels(issue).includes(name);
+}
+
+export function bodyHasField(body: string, field: string): boolean {
+  const name = field.endsWith(':') ? field.slice(0, -1) : field;
+  return new RegExp(`^${name}\\s*:`, 'mi').test(body);
+}
+
+export function parseRequirementNumber(body: string): number | null {
+  const match = body.match(/^Requirement:\s*#(\d+)\s*$/im);
+  if (!match) return null;
+  const num = Number(match[1]);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function isAdmittedChild(issue: ForgeIssue, parent: ForgeIssue | null): boolean {
+  const body = stripHtmlComments(issue.body);
+  if (!issueHasLabel(issue, 'rt:go')) return false;
+  if (issueHasLabel(issue, 'rt:hold') || issueHasLabel(issue, 'rt:ask')) return false;
+  if (!bodyHasField(body, 'Requirement:') || !bodyHasField(body, 'Expected:') || !bodyHasField(body, 'Test:')) {
+    return false;
+  }
+  const parentNum = parseRequirementNumber(body);
+  if (parentNum == null || !parent) return false;
+  if (parent.number !== parentNum) return false;
+  return issueHasLabel(parent, 'rt:requirement');
+}
+
+export async function poll(ctx: PollContext = {}): Promise<void> {
+  if (ctx.polled) ctx.polled.value = true;
+  if (!ctx.forge || !ctx.workspace) return;
+
+  const inbox = openInbox(ctx.workspace);
+  const issues = [...(await ctx.forge.listOpenIssues())].sort((a, b) => a.number - b.number);
+
+  for (const issue of issues) {
+    if (!issueHasLabel(issue, 'rt:go')) continue;
+    const body = stripHtmlComments(issue.body);
+    if (!bodyHasField(body, 'Test:')) {
+      const refuseId = `refuse:issue:${issue.number}:missing-test`;
+      if (
+        inbox.append({
+          id: refuseId,
+          kind: 'refused',
+          body: { issue: issue.number, reason: 'missing_test' },
+        })
+      ) {
+        await ctx.forge.addComment(issue.number, REFUSE_MISSING_TEST);
+      }
+      continue;
+    }
+
+    if (ctx.usagePaused?.value) continue;
+
+    const reqNum = parseRequirementNumber(body);
+    const parent = reqNum == null ? null : await ctx.forge.getIssue(reqNum);
+    if (!isAdmittedChild(issue, parent)) continue;
+    if (hasActiveClaim(inbox)) return;
+
+    const claimId = `claim:issue:${issue.number}`;
+    if (
+      inbox.append({
+        id: claimId,
+        kind: 'claim',
+        body: { issue: issue.number },
+      })
+    ) {
+      if (ctx.claimIssue) ctx.claimIssue.value = issue.number;
+      return;
+    }
+  }
 }
 
 export type MergeTier = "auto-silent" | "approve-first";
