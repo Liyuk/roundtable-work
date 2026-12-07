@@ -14,8 +14,20 @@ import {
   reviewJournalId,
   reviewPassesMergeGate,
 } from './pipeline.ts';
-import { defaultBranchPhase as intakeDefaultBranchPhase, mergeTier, type ForgeClient } from './intake.ts';
+import {
+  bodyHasField,
+  defaultBranchPhase as intakeDefaultBranchPhase,
+  failureSignature,
+  issueHasLabel,
+  mergeTier,
+  parseRequirementNumber,
+  stripHtmlComments,
+  usageCapSpent,
+  type ForgeClient,
+  type SuiteFailure,
+} from './intake.ts';
 import { openInbox, readJsonlJournal, type InboxRow } from './inbox.ts';
+import { runJournalStep } from './pipeline.ts';
 
 export const ACTIONS_FILE = 'actions.jsonl';
 
@@ -51,6 +63,14 @@ export interface CompletionForge extends ForgeClient {
   getSquashCommitSha(pull: number, head: string): Promise<string | null>;
   prepareRevertBranch(mergeSha: string): Promise<{ branch: string; headSha: string }>;
   rerunWorkflowRun(runId: string): Promise<void>;
+  listChildIssues(requirement: number): Promise<readonly { number: number; open: boolean }[]>;
+  closeIssue(number: number): Promise<void>;
+  createIssue(input: {
+    title: string;
+    body: string;
+    labels: readonly string[];
+  }): Promise<{ number: number }>;
+  addLabels(number: number, labels: readonly string[]): Promise<void>;
 }
 
 export type SecretScanInput = { paths: readonly string[]; diff: string };
@@ -65,6 +85,22 @@ export interface CompletionDeps {
   enqueueComment?(issue: number, body: string): Promise<void>;
   enqueueNotice?(issue: number, body: string): Promise<void>;
 }
+
+export interface SuiteRunResult {
+  exitCode: number;
+  failures: SuiteFailure[];
+}
+
+export interface SuiteRunner {
+  run(command: string, timeoutMs: number): Promise<SuiteRunResult>;
+}
+
+export interface AcceptanceDeps extends CompletionDeps {
+  suiteRunner: SuiteRunner;
+  usageSpent?: () => number;
+}
+
+export type AcceptanceOutcome = 'idle' | 'pending' | 'closed' | 'fix-filed' | 'question';
 
 type ActionLine =
   | { type: 'row'; id: string; kind: string; body: Record<string, unknown>; at: number }
@@ -631,4 +667,194 @@ export async function runRedDefaultBranchRevert(deps: CompletionDeps): Promise<R
   }
 
   return finishAfterRevertMerge(deps, revId, required, actions);
+}
+
+const QUESTION_ACCEPT_CAP =
+  'Roundtable: requirement acceptance exhausted its round or usage budget. Owner input is required.';
+
+export function suiteJournalId(requirement: number, round: number): string {
+  return `suite:${requirement}:${round}`;
+}
+
+export function acceptRoundJournalId(requirement: number, round: number): string {
+  return `round:${requirement}:${round}`;
+}
+
+export function acceptFixJournalId(requirement: number, signature: string): string {
+  return `fix:${requirement}:${signature}`;
+}
+
+function acceptEffectId(requirement: number, round: number): string {
+  return `effect:${suiteJournalId(requirement, round)}`;
+}
+
+function questionAcceptId(requirement: number): string {
+  return `question:accept:${requirement}`;
+}
+
+function closeRequirementEffectId(requirement: number): string {
+  return `close:requirement:${requirement}`;
+}
+
+function pendingAcceptRound(
+  actions: ReturnType<typeof openActions>,
+  inbox: ReturnType<typeof openInbox>,
+  requirement: number,
+): number | null {
+  for (const row of actions.rows()) {
+    if (row.kind !== 'suite' || row.body.requirement !== requirement) continue;
+    const round = row.body.round;
+    if (typeof round !== 'number') continue;
+    if (!inbox.applied(acceptEffectId(requirement, round))) return round;
+  }
+  return null;
+}
+
+function completedAcceptRounds(
+  actions: ReturnType<typeof openActions>,
+  inbox: ReturnType<typeof openInbox>,
+  requirement: number,
+): number {
+  let count = 0;
+  for (const row of actions.rows()) {
+    if (row.kind !== 'suite' || row.body.requirement !== requirement) continue;
+    const round = row.body.round;
+    if (typeof round !== 'number') continue;
+    if (inbox.applied(acceptEffectId(requirement, round))) count += 1;
+  }
+  return count;
+}
+
+async function childrenFullyClosed(forge: CompletionForge, requirement: number): Promise<boolean> {
+  const children = await forge.listChildIssues(requirement);
+  return children.length > 0 && children.every((child) => !child.open);
+}
+
+function failureSignatureField(body: string, signature: string): boolean {
+  return new RegExp(`^Failure-Signature:\\s*${signature}\\s*$`, 'mi').test(body);
+}
+
+async function findFixIssueNumber(
+  deps: AcceptanceDeps,
+  requirement: number,
+  signature: string,
+): Promise<number | null> {
+  const actions = openActions(deps.workspace);
+  const row = actions.row(acceptFixJournalId(requirement, signature));
+  const fromJournal = row?.body?.issue;
+  if (typeof fromJournal === 'number') return fromJournal;
+  const issues = await deps.forge.listOpenIssues();
+  for (const issue of issues) {
+    const body = stripHtmlComments(issue.body);
+    if (!issueHasLabel(issue, 'rt:go')) continue;
+    if (parseRequirementNumber(body) !== requirement) continue;
+    if (failureSignatureField(body, signature)) return issue.number;
+  }
+  return null;
+}
+
+function buildFixIssueBody(requirement: number, signature: string, failures: SuiteFailure[]): string {
+  const head = failures[0];
+  const detail = head ? `${head.name}: ${head.message.split('\n')[0]}` : 'suite failed';
+  return [
+    `Requirement: #${requirement}`,
+    'Expected: requirement suite passes on the default branch',
+    'Test: test/pipeline/accept.test.mjs',
+    `Failure-Signature: ${signature}`,
+    '',
+    `Suite failure: ${detail}`,
+  ].join('\n');
+}
+
+async function postAcceptQuestion(deps: AcceptanceDeps, requirement: number): Promise<void> {
+  const qId = questionAcceptId(requirement);
+  await postQuestionOnce(deps, qId, 'accept_cap', QUESTION_ACCEPT_CAP);
+  await deps.forge.addLabels(requirement, ['rt:ask']);
+}
+
+function usageBudgetSpent(deps: AcceptanceDeps): boolean {
+  if (deps.usageSpent) return deps.usageSpent() >= deps.settings.limits.usageCap;
+  return usageCapSpent(openInbox(deps.workspace), deps.settings.limits.usageCap);
+}
+
+export async function runRequirementAcceptance(deps: AcceptanceDeps): Promise<AcceptanceOutcome> {
+  const requirement = deps.requirementIssue;
+  if (requirement == null) return 'idle';
+
+  const issue = await deps.forge.getIssue(requirement);
+  if (!issue || !issueHasLabel(issue, 'rt:requirement')) return 'idle';
+  if (issueHasLabel(issue, 'rt:ask')) return 'idle';
+
+  const required = mergeRequiredCheckNames(deps.settings);
+  const phase = intakeDefaultBranchPhase(await deps.forge.listDefaultBranchCheckRuns(), required);
+  if (phase === 'red') return 'pending';
+  if (phase !== 'green') return 'pending';
+  if (!(await childrenFullyClosed(deps.forge, requirement))) return 'idle';
+
+  const actions = openActions(deps.workspace);
+  const inbox = openInbox(deps.workspace);
+
+  let round = pendingAcceptRound(actions, inbox, requirement);
+  if (round == null) round = completedAcceptRounds(actions, inbox, requirement) + 1;
+
+  const suiteId = suiteJournalId(requirement, round);
+  const roundId = acceptRoundJournalId(requirement, round);
+  if (!actions.row(suiteId)) {
+    actions.append({ id: suiteId, kind: 'suite', body: { requirement, round } });
+  }
+  if (!actions.row(roundId)) {
+    actions.append({ id: roundId, kind: 'accept_round', body: { requirement, round } });
+  }
+
+  let runResult: SuiteRunResult = { exitCode: 0, failures: [] };
+  await runJournalStep(
+    inbox,
+    { id: acceptEffectId(requirement, round), kind: 'suite_run', body: { requirement, round } },
+    async () => {
+      runResult = await deps.suiteRunner.run(
+        deps.settings.e2e.command,
+        deps.settings.e2e.timeoutMs,
+      );
+    },
+  );
+
+  if (runResult.exitCode === 0) {
+    await runJournalStep(
+      inbox,
+      { id: closeRequirementEffectId(requirement), kind: 'close_requirement', body: { requirement } },
+      async () => {
+        await deps.forge.closeIssue(requirement);
+      },
+    );
+    return 'closed';
+  }
+
+  const cap = deps.settings.limits.acceptanceRounds;
+  if (round >= cap || usageBudgetSpent(deps)) {
+    await postAcceptQuestion(deps, requirement);
+    return 'question';
+  }
+
+  const signature = failureSignature(runResult.failures);
+  const fixId = acceptFixJournalId(requirement, signature);
+  await runJournalStep(inbox, { id: `effect:${fixId}`, kind: 'file_fix', body: { requirement, signature } }, async () => {
+    let fixIssue = await findFixIssueNumber(deps, requirement, signature);
+    if (fixIssue == null) {
+      const created = await deps.forge.createIssue({
+        title: `Fix requirement #${requirement} suite (${signature.slice(0, 8)})`,
+        body: buildFixIssueBody(requirement, signature, runResult.failures),
+        labels: ['rt:go'],
+      });
+      fixIssue = created.number;
+    }
+    if (!actions.row(fixId)) {
+      actions.append({
+        id: fixId,
+        kind: 'accept_fix',
+        body: { requirement, signature, issue: fixIssue },
+      });
+    }
+  });
+
+  return 'fix-filed';
 }
