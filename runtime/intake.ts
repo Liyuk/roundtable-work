@@ -1,6 +1,8 @@
 /** Poll GitHub for admissible work and claim one admitted issue when usage allows. */
+import { createHash } from 'node:crypto';
+
 import type { Settings } from './pipeline.ts';
-import { hasActiveClaim, openInbox } from './inbox.ts';
+import { hasActiveClaim, openInbox, type InboxRow } from './inbox.ts';
 
 export type DefaultBranchCheck = {
   name: string;
@@ -104,6 +106,12 @@ export function parseRequirementNumber(body: string): number | null {
   if (!match) return null;
   const num = Number(match[1]);
   return Number.isFinite(num) ? num : null;
+}
+
+export function parseTestField(body: string): string | null {
+  const match = stripHtmlComments(body).match(/^Test:\s*(.+)$/im);
+  const value = match?.[1]?.trim();
+  return value || null;
 }
 
 export function isAdmittedChild(issue: ForgeIssue, parent: ForgeIssue | null): boolean {
@@ -255,4 +263,51 @@ export function intakeSnapshot(
     labels: [...issue.labels],
     tier: mergeTier(opts.changedPaths, opts.settings),
   };
+}
+
+export type SuiteFailure = { name: string; message: string };
+
+/** Strip volatile timing, timestamps, and temp paths from assertion text. */
+export function normalizeFailureMessage(message: string): string {
+  return message
+    .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?/g, '')
+    .replace(/\(\d+(?:\.\d+)?m?s\)/gi, '')
+    .replace(/\b\d+(?:\.\d+)?m?s\b/gi, '')
+    .replace(/(?:\/tmp\/|\/var\/folders\/)[^\s'"),]+/g, '<tmp>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function failureSignature(failures: readonly SuiteFailure[]): string {
+  const normalized = failures
+    .map((f) => ({ name: f.name, message: normalizeFailureMessage(f.message) }))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.message.localeCompare(b.message));
+  return createHash('sha256').update(JSON.stringify(normalized)).digest('hex').slice(0, 16);
+}
+
+function roleUsageTokens(body: Record<string, unknown>): number {
+  const usage = body.usage;
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return 0;
+  const row = usage as Record<string, unknown>;
+  if (row.parseOk !== true) return 0;
+  const input = row.input;
+  const output = row.output;
+  if (typeof input !== 'number' || typeof output !== 'number') return 0;
+  return input + output;
+}
+
+/** Sum token usage from role journal rows with parseOk usage reports. */
+export function usageTokensSpent(rows: readonly InboxRow[]): number {
+  let sum = 0;
+  for (const row of rows) {
+    if (row.kind === 'implementer_run' || row.kind === 'review' || row.kind === 'fixer_run') {
+      sum += roleUsageTokens(row.body);
+    }
+  }
+  return sum;
+}
+
+export function usageCapSpent(inbox: Pick<ReturnType<typeof openInbox>, 'rows'>, cap: number): boolean {
+  if (!Number.isFinite(cap) || cap <= 0) return false;
+  return usageTokensSpent(inbox.rows()) >= cap;
 }
