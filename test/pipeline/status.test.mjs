@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { examScorerScriptPath, main } from '../../runtime/cli.ts';
-import { openActions } from '../../runtime/completion.ts';
 import {
   formatExamCounters,
   scoreExamCounters,
