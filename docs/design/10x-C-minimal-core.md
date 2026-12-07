@@ -113,7 +113,7 @@ flowchart LR
   bench --> repo
 ```
 
-Five pieces of code, all under `core/`. Estimated sizes are the budget, not a guess at elegance. A pull request that takes `core/` over 3,000 non-test lines fails its own check.
+The core is the modules below, all under `core/`. Estimated sizes are the budget, not a guess at elegance. A pull request that takes `core/` over 3,000 non-test lines fails its own check.
 
 | Module | Job | Budget |
 | --- | --- | --- |
@@ -271,7 +271,7 @@ The mechanism is the deletion or the move named in the last column. The multiple
 | Metric | From | To | Mechanism |
 | --- | --- | --- | --- |
 | Exit: interventions | ≥ 26 in 72 h; MTBI 2.2 h | 0; MTBI at least 72 h | The actions that were interventions become table rows: restart, recreate, open the pull request, rerun a cancelled check, revert a red default branch, file the repeated signature. A person is in the path only for the closed owner categories. |
-| Exit: merges | 137, but 0 on a day the queue was stuck | ≥ 6, and ≥ 1.5 per effective hour on a claimable day | The stuck day was one finished leaf blocking 17 issues. Unstick clears that shape within 6 cycles (30 minutes at a 30-second period, or sooner when the cycles are awake and consecutive). The slot is not held while CI runs, so a green pull request merges on the sweep instead of occupying a worker for the watch. |
+| Exit: merges | 137, but 0 on a day the queue was stuck | ≥ 6, and ≥ 1.5 per effective hour on a claimable day | The stuck day was one finished leaf blocking 17 issues. Unstick clears that shape within 6 cycles, which is 3 minutes at a 30-second period. The slot is not held while CI runs, so a green pull request merges on the sweep instead of occupying a worker for the watch. |
 | Exit: self-sourced close | 0 in the 72 h window | ≥ 1 | The daily scorer names the lowest sub-metric below level 5, and the template files one issue with an acceptance command. That issue goes through the same merge path as any other. |
 | Exit: stall | 21 manual starts; a deleted home stayed down 2 days; 62% of gaps self-recovered | 0 unhealed | The unit restarts the process. The cycle recreates the directory. Both append a final state. A gap followed by a cycle within 60 minutes is healed, which is the U4 definition of self-recovery, taken to the whole population of stalls. |
 | Exit: leaks | Rule exists, not an exit check | 0 writes | `core/scan.mjs` refuses the outbound text and fails the diff. `roundtable exit` counts veto rows. |
@@ -372,7 +372,7 @@ Token consequence, stated plainly. A completed haiku issue should land at or und
 
 ## 8. What to delete, what to keep
 
-Kept means "the running loop calls it, or the scorer reads it". Everything else is deleted in phase G, after the entrypoint has moved, in the issues in section 11. Line counts are the current files, so the deletion is the saving.
+Kept means "the running loop calls it, or the scorer reads it". Everything else is deleted in phase G, after the entrypoint has moved, by the issues in section 12. Line counts are the current files, so the deletion is the saving.
 
 ### 8.1 Keep
 
@@ -385,7 +385,7 @@ Kept means "the running loop calls it, or the scorer reads it". Everything else 
 | The skill under its existing skill path | not on the loop path | A person can still drive a session by hand. `roundtable run` does not read it. |
 | `git`, `gh`, `pi` / `codex` / `claude`, the service manager | not our code | The tools the cycle calls. |
 
-Tests that cover the scorer stay with the scorer. Tests that cover deleted modules are deleted with those modules. New tests live in `test/core/` and are outside the 3,000-line budget. Each issue in section 11 names the test that is its acceptance.
+Tests that cover the scorer stay with the scorer. Tests that cover deleted modules are deleted with those modules. New tests live in `test/core/` and are outside the 3,000-line budget. Each issue in section 12 names the test that is its acceptance.
 
 ### 8.2 Delete, with the lines
 
