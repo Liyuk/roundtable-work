@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Checks the host tools rt-loop needs on PATH; exits 1 if any is missing or too old.
+fail=0
+check() {
+  local tool=$1 hint=$2
+  shift 2
+  if "$@" >/dev/null 2>&1; then echo "PASS $tool"; else echo "FAIL $tool: $hint"; fail=1; fi
+}
+gnu='brew install coreutils, then put its gnubin directory first on PATH'
+check flock 'brew install flock' command -v flock
+check timeout "$gnu" command -v timeout
+check date "stock macOS date has no -d; $gnu" date -d now
+check sha1sum 'brew install coreutils' command -v sha1sum
+check python3 'brew install python (3.9+)' python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))'
+check node 'brew install node (24+)' node -e 'process.exit(process.versions.node.split(".")[0] >= 24 ? 0 : 1)'
+check gh 'brew install gh' command -v gh
+check git 'brew install git' command -v git
+check tmux 'brew install tmux' command -v tmux
+exit "$fail"

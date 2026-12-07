@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Start the rt-loop scheduler on this host in a detached tmux session (RT_SESSION; default rt-loop, or rt-loop-<instance dir> for other instances).
 C="${RT_CODE_DIR:-$(cd "$(dirname "$0")" && pwd)}"
+"$C/bin/rt-preflight" || exit 1
 H="${RT_HOME:-$C}"
 B="$(basename "$H")"
 [ "$B" = rt-loop ] && D=rt-loop || D="rt-loop-${B//[^A-Za-z0-9_-]/_}"

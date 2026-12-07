@@ -18,7 +18,9 @@ function startBox(t, dirName, extraEnv = {}) {
   mkdirSync(join(instance, 'bin'), { recursive: true });
   copyFileSync(START_BOX, join(instance, 'start-box.sh'));
   writeFileSync(join(instance, 'bin', 'rt-agent'), '#!/bin/sh\nexit 0\n');
+  writeFileSync(join(instance, 'bin', 'rt-preflight'), '#!/bin/sh\nexit 0\n');
   chmodSync(join(instance, 'bin', 'rt-agent'), 0o755);
+  chmodSync(join(instance, 'bin', 'rt-preflight'), 0o755);
   const fakeBin = join(root, 'fakebin');
   mkdirSync(fakeBin);
   const log = join(root, 'tmux.log');
@@ -27,6 +29,7 @@ function startBox(t, dirName, extraEnv = {}) {
   const env = { ...process.env, PATH: `${fakeBin}:${process.env.PATH}` };
   delete env.RT_SESSION;
   delete env.RT_HOME;
+  delete env.RT_CODE_DIR;
   Object.assign(env, extraEnv);
   const r = spawnSync(join(instance, 'start-box.sh'), { env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
