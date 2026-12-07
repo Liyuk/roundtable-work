@@ -28,6 +28,7 @@ sys.path.insert(0, HERE)   # drift.py lives beside this file (also when loaded b
 import drift   # host script drift vs origin/main (#653)
 import idle_source   # idle task sourcing rules (#555)
 CODE_DIR = os.path.abspath(os.path.expanduser(os.environ.get("RT_CODE_DIR") or HERE))
+SELF_BYTES = open(os.path.abspath(__file__), "rb").read()   # a host refresh that changes rt-sched.py re-execs (#808)
 if not os.environ.get("RT_HOME"):
     sys.exit("rt-sched: RT_HOME must be set")
 RT_HOME = os.path.abspath(os.path.expanduser(os.environ["RT_HOME"]))
@@ -128,7 +129,18 @@ def mem_available_mb(path="/proc/meminfo"):
             if line.startswith("MemAvailable:"):
                 return int(line.split()[1]) / 1024.0
     except (OSError, ValueError, IndexError):
-        return None
+        pass
+    if sys.platform == "darwin" and path == "/proc/meminfo":  # macOS has no /proc: free + inactive + speculative + purgeable pages via vm_stat
+        try:
+            import subprocess as _sp
+            out = _sp.run(["vm_stat"], capture_output=True, text=True, timeout=10).stdout
+            ps = int(re.search(r"page size of (\d+) bytes", out).group(1))
+            def pg(k):
+                m = re.search(r"^Pages " + k + r":\s+(\d+)", out, re.M)
+                return int(m.group(1)) if m else 0
+            return (pg("free") + pg("inactive") + pg("speculative") + pg("purgeable")) * ps / 1048576.0
+        except Exception:
+            return None
     return None
 
 
@@ -284,6 +296,7 @@ class Sched:
         self.last_sweep = {}   # n -> (head sha, time)
         self.aux = {}          # revert helpers: sha7 -> Popen
         self.drift = []        # host scripts that differ from origin/main (#653)
+        self.repo_dir = os.environ.get("RT_REPO_DIR") or os.path.join(os.path.dirname(RT_HOME), "roundtable-work")
         self.state = os.path.join(RT_HOME, "state")
         self.logs = os.path.join(RT_HOME, "logs")
         self.status_path = os.path.join(RT_HOME, "status.tsv")
@@ -1075,8 +1088,10 @@ class Sched:
             active[n] = me
 
         if not self.dry:
-            repo = os.environ.get("RT_REPO_DIR") or os.path.join(os.path.dirname(RT_HOME), "roundtable-work")
-            self.drift = drift.check(CODE_DIR, repo, self.state, self.logs, time.time(), os.environ.get("RT_DRIFT_ALERT_CMD"))
+            if not self.active_workers():   # #808: never refresh under a running worker
+                self.refresh_host()
+            self.drift = drift.check(CODE_DIR, self.repo_dir, self.state, self.logs, time.time(), os.environ.get("RT_DRIFT_ALERT_CMD"),
+                                     os.environ.get("RT_STALL_ALERT_CMD"))
         hb = act if self.dry else self.active_workers()
         self.idle_cycles = self.idle_cycles + 1 if not hb and not self.claimable else 0
         self.heartbeat(hb)
@@ -1308,6 +1323,37 @@ class Sched:
             self.last_sweep[n] = (p.get("headRefOid", ""), time.time())
             slots_used.add(k)
             active[n] = info_of(n)
+
+    # ---- host refresh (#808): link RT_HOME to the repo's host/ at origin/main; record the commit; re-exec if this file changed
+    def refresh_host(self):
+        git = ["git", "-C", self.repo_dir]
+        subprocess.run(git + ["fetch", "-q", "origin"], capture_output=True)
+        on_main = subprocess.run(git + ["symbolic-ref", "-q", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() == "main"
+        if on_main and not subprocess.run(git + ["status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True).stdout.strip():
+            subprocess.run(git + ["merge", "-q", "--ff-only", "origin/main"], capture_output=True)
+        r = subprocess.run(["bash", os.path.join(self.repo_dir, "host", "link-home.sh"), RT_HOME], capture_output=True, text=True,
+                           env=dict(os.environ, RT_LINK_REPLACE="1"))
+        if r.returncode:
+            self.log("WARN host refresh failed: %s" % r.stderr.strip()[:200])
+            return
+        head = subprocess.run(git + ["rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+        path = os.path.join(self.state, "host-commit")
+        if read_lines(path) != [head]:
+            with open(path, "w") as f:
+                f.write(head + "\n")
+            self.log("host refresh: scripts linked from repo commit %s" % head)
+        new_code = open(os.path.join(CODE_DIR, "rt-sched.py"), "rb").read()
+        if new_code != SELF_BYTES:
+            try:
+                compile(new_code, "rt-sched.py", "exec")
+            except SyntaxError as e:   # never replace a running scheduler with code that cannot start
+                self.log("WARN host refresh: new rt-sched.py does not compile (%s); keeping the running scheduler" % e)
+                return
+            if any(pr.poll() is None for pr in self.aux.values()):   # a revert helper is our child: re-exec on a later cycle
+                return
+            self.log("host refresh: scheduler code changed; re-exec")
+            sys.stdout.flush()
+            os.execv(sys.executable, [sys.executable, os.path.join(CODE_DIR, "rt-sched.py")] + sys.argv[1:])
 
     # ---- heartbeat
     def heartbeat(self, act):

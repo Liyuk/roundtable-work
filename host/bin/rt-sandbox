@@ -28,7 +28,7 @@ for p in "$home" "$code"; do
   fi
 done
 [ -n "${RT_SANDBOXED:-}" ] && [ "$mode" = rw ] && exec "$@"   # already inside a sandbox: rw keeps the parent mounts
-command -v "$bw" >/dev/null 2>&1 || { echo "rt-sandbox: bwrap not found; refusing to run unsandboxed (install bubblewrap)" >&2; exit 3; }
+[ "$(uname)" = Darwin ] && command -v sandbox-exec >/dev/null 2>&1 || command -v "$bw" >/dev/null 2>&1 || { echo "rt-sandbox: bwrap not found; refusing to run unsandboxed (install bubblewrap)" >&2; exit 3; }
 a=(--dev-bind / / --ro-bind "$home" "$home" --ro-bind "$code" "$code" --die-with-parent)
 rw=("$wd" "$home/.pi-agent")
 if [ "$mode" = rw ]; then
@@ -44,4 +44,20 @@ for f in models.json settings.json; do [ -f "$home/.pi-agent/$f" ] && a+=(--ro-b
 [ -f "$home/.notify.env" ] && a+=(--ro-bind /dev/null "$home/.notify.env")
 for v in $(compgen -e | grep '^RT_NOTIFY_WEBHOOK_'); do a+=(--unsetenv "$v"); done
 a+=(--setenv RT_SANDBOXED 1)
+if ! command -v "$bw" >/dev/null 2>&1 && [ "$(uname)" = Darwin ] && command -v sandbox-exec >/dev/null 2>&1; then
+  # loop-local macOS fallback (no bwrap): same write rules via sandbox-exec; a nested ro call keeps the parent's sandbox
+  [ -n "${RT_SANDBOXED:-}" ] && exec "$@"
+  prof="(version 1)(allow default)(deny file-write* (subpath \"$home\"))"
+  i=0
+  while [ $i -lt ${#a[@]} ]; do
+    case "${a[$i]}" in
+      --bind) prof+="(allow file-write* (subpath \"${a[$((i+1))]}\"))"; i=$((i+3));;
+      --ro-bind) case "${a[$((i+1))]}" in /dev/null) ;; "$home") ;; *) prof+="(deny file-write* (literal \"${a[$((i+2))]}\"))";; esac; i=$((i+3));;
+      *) i=$((i+1));;
+    esac
+  done
+  [ -f "$home/.notify.env" ] && prof+="(deny file-read* (literal \"$home/.notify.env\"))"
+  unsetv=(); for v in $(compgen -e | grep '^RT_NOTIFY_WEBHOOK_'); do unsetv+=(-u "$v"); done
+  exec env ${unsetv[@]+"${unsetv[@]}"} RT_SANDBOXED=1 sandbox-exec -p "$prof" "$@"
+fi
 exec "$bw" "${a[@]}" -- "$@"
