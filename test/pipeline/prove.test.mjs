@@ -367,7 +367,7 @@ async function driveIssue(layout, world, issueNumber) {
   return outcome;
 }
 
-test('grok usage spawn uses empty cwd and raw plan JSON', async (t) => {
+test('grok usage spawn uses the workspace as cwd and raw plan JSON', async (t) => {
   const layout = pinLayout(t);
   const world = createWorld();
   world.state.usageJson = JSON.stringify({ plan: { weeklyLimit: { percent: 44 } } });
@@ -376,7 +376,7 @@ test('grok usage spawn uses empty cwd and raw plan JSON', async (t) => {
   assert.equal(percent, 44);
   assert.equal(world.state.usageSpawnCalls.length, 1);
   assert.deepEqual(world.state.usageSpawnCalls[0].args, ['usage', '--output-format', 'json']);
-  assert.equal(world.state.usageSpawnCalls[0].cwd, '');
+  assert.equal(world.state.usageSpawnCalls[0].cwd, layout.workspace);
 });
 
 test('D12 scratch proof: queue through acceptance with D7 and D9 kill drills', async (t) => {

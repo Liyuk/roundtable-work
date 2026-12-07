@@ -9,7 +9,7 @@ import { loadConfigLayers } from '../runtime/lib/config-layers.mjs';
 import { detectLimits, initLoopHome } from '../runtime/lib/init.mjs';
 import { resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
 
-const BIN = fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
+const LEGACY_CLI = fileURLToPath(new URL('../runtime/lib/cli.mjs', import.meta.url));
 const GIB = 1024 ** 3;
 
 async function sandbox(t) {
@@ -32,7 +32,7 @@ async function sandbox(t) {
   return { base, repo, env, limitsFile };
 }
 
-const init = (s) => spawnSync(process.execPath, [BIN, 'init', '--repo', s.repo], { env: s.env, encoding: 'utf8' });
+const init = (s) => spawnSync(process.execPath, [LEGACY_CLI, 'init', '--repo', s.repo], { env: s.env, encoding: 'utf8' });
 
 test('init on a fresh repo creates the loop home and a limits file with a detected worker count', async (t) => {
   const s = await sandbox(t);

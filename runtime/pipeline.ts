@@ -187,10 +187,14 @@ export function usageShouldPause(percent: number | null, threshold: number): boo
   return percent === null || percent >= threshold;
 }
 
-async function readGrokUsageStdout(spawn: ProcessSpawn, grokCommand: string): Promise<string> {
+async function readGrokUsageStdout(
+  spawn: ProcessSpawn,
+  grokCommand: string,
+  cwd: string,
+): Promise<string> {
   return new Promise((resolve) => {
     let stdout = '';
-    const child = spawn(grokCommand, ['usage', '--output-format', 'json'], { cwd: '' });
+    const child = spawn(grokCommand, ['usage', '--output-format', 'json'], { cwd });
     child.stdout?.on('data', (chunk) => { stdout += chunk.toString(); });
     child.on('error', () => resolve(''));
     child.on('close', (code) => resolve(code === 0 ? stdout : ''));
@@ -223,7 +227,7 @@ export async function readWeeklyUsage(ctx: RunContext): Promise<WeeklyUsageSnaps
   }
   let stdout = '';
   try {
-    stdout = await readGrokUsageStdout(spawn, 'grok');
+    stdout = await readGrokUsageStdout(spawn, 'grok', ctx.workspace ?? '');
   } catch {
     return {
       percent: null,

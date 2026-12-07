@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkCodex, checkDisk, checkGhAuth, checkPi, exitsZero, runHostChecks } from '../runtime/lib/host-checks.mjs';
 
-const BIN = fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
+const LEGACY_CLI = fileURLToPath(new URL('../runtime/lib/cli.mjs', import.meta.url));
 const GIB = 1024 ** 3;
 const PI_SMOKE = 'pi -p --no-session --no-tools Reply with OK';
 
@@ -71,14 +71,14 @@ async function sandbox(t, exitCodes) {
 
 test('roundtable init prints PASS for every check and exits 0 when all pass', async (t) => {
   const s = await sandbox(t, {});
-  const r = spawnSync(process.execPath, [BIN, 'init', '--repo', s.repo], { env: s.env, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [LEGACY_CLI, 'init', '--repo', s.repo], { env: s.env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   for (const name of ['gh auth', 'pi', 'codex', 'disk']) assert.match(r.stdout, new RegExp(`^PASS ${name}:`, 'm'));
 });
 
 test('roundtable init prints one fix line per failed check and exits 1 without echoing command output', async (t) => {
   const s = await sandbox(t, { gh: 1 });
-  const r = spawnSync(process.execPath, [BIN, 'init', '--repo', s.repo], { env: s.env, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [LEGACY_CLI, 'init', '--repo', s.repo], { env: s.env, encoding: 'utf8' });
   assert.equal(r.status, 1);
   assert.match(r.stdout, /^FAIL gh auth: gh auth status failed$/m);
   assert.match(r.stdout, /^  fix: run: gh auth login$/m);
