@@ -32,6 +32,10 @@ async function sandbox(t) {
   return { base, home, repo, plain, env };
 }
 
+// macOS git may leave maintenance.lock briefly; it is not part of the skill install tree.
+const ephemeralGitPaths = new Set(['repo/.git/objects/maintenance.lock']);
+const stableTree = (paths) => paths.filter((p) => !ephemeralGitPaths.has(p));
+
 // Every path under `base` (relative), so any stray write or leftover directory shows up.
 async function tree(dir) {
   try {
@@ -96,7 +100,7 @@ test('skill install writes only under --skill-root and uninstall removes exactly
   assert.ok(added.every((p) => p === 'skill-root' || p.startsWith('skill-root/')), added.join('\n'));
   const uninstall = roundtable(s.env, ['skill', 'uninstall', '--skill-root', skillRoot], s.repo);
   assert.equal(uninstall.status, 0, uninstall.stderr);
-  assert.deepEqual(await tree(s.base), before);
+  assert.deepEqual(stableTree(await tree(s.base)), stableTree(before));
 });
 
 test('an unknown command is a usage error', async (t) => {
