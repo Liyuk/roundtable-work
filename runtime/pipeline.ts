@@ -40,7 +40,12 @@ export interface Settings {
     maxTurns: number;
     usagePausePercent: number;
   };
-  merge: { autoPaths: string[]; testGlobs: string[]; safetyPaths: string[] };
+  merge: {
+    autoPaths: string[];
+    testGlobs: string[];
+    safetyPaths: string[];
+    requiredChecks: string[];
+  };
   upgrade: { follow: boolean };
 }
 
@@ -249,6 +254,7 @@ export async function doctor(deps: DoctorDeps): Promise<void> {
 
   if (!settings.e2e.command?.trim()) refuse('empty end-to-end command');
   if (!settings.e2e.checkName?.trim()) refuse('empty end-to-end check name');
+  if (!settings.merge.requiredChecks?.length) refuse('empty merge.requiredChecks');
 
   const limits = settings.limits;
   if (limits.usageCap == null || Number.isNaN(Number(limits.usageCap))) {

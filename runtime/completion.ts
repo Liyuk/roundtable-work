@@ -1,11 +1,9 @@
 /** Merge tiers, action journal, and idempotent squash — D9. */
 import {
   closeSync,
-  existsSync,
   fsyncSync,
   mkdirSync,
   openSync,
-  readFileSync,
   writeSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -17,7 +15,7 @@ import {
   reviewPassesMergeGate,
 } from './pipeline.ts';
 import { mergeTier, type ForgeClient } from './intake.ts';
-import { openInbox, type InboxRow } from './inbox.ts';
+import { openInbox, readJsonlJournal, type InboxRow } from './inbox.ts';
 
 export const ACTIONS_FILE = 'actions.jsonl';
 
@@ -40,15 +38,17 @@ export interface ForgeCheckRun {
 
 export interface CompletionForge extends ForgeClient {
   getPullRequest(number: number): Promise<ForgePullRequest | null>;
+  getPullRequestDiff(number: number): Promise<string>;
   listPullRequestFiles(number: number): Promise<string[]>;
   listCheckRuns(headSha: string): Promise<ForgeCheckRun[]>;
   isDefaultBranchGreen(): Promise<boolean>;
   isPullRequestMerged(number: number): Promise<boolean>;
-  squashMerge(number: number): Promise<void>;
+  squashMerge(number: number, expectedHead: string): Promise<void>;
   fileExistsOnDefaultBranch(path: string): Promise<boolean>;
 }
 
-export type SecretScan = (paths: readonly string[]) => Promise<boolean>;
+export type SecretScanInput = { paths: readonly string[]; diff: string };
+export type SecretScan = (input: SecretScanInput) => Promise<boolean>;
 
 export interface CompletionDeps {
   workspace: string;
@@ -67,17 +67,22 @@ function actionsPath(root: string): string {
   return join(root, '.roundtable', 'state', ACTIONS_FILE);
 }
 
+function parseActionLine(slice: Buffer): ActionLine {
+  const line = JSON.parse(slice.toString('utf8')) as ActionLine;
+  if (line.type !== 'row' && line.type !== 'state') {
+    throw new TypeError(`unknown action record type: ${(line as { type?: string }).type}`);
+  }
+  return line;
+}
+
 export function openActions(root: string) {
   const file = actionsPath(root);
   const rows = new Map<string, { id: string; kind: string; body: Record<string, unknown> }>();
   const states = new Map<string, string>();
 
-  if (existsSync(file)) {
-    for (const line of readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
-      const rec = JSON.parse(line) as ActionLine;
-      if (rec.type === 'row') rows.set(rec.id, { id: rec.id, kind: rec.kind, body: rec.body });
-      else states.set(rec.id, rec.state);
-    }
+  for (const line of readJsonlJournal(file, parseActionLine)) {
+    if (line.type === 'row') rows.set(line.id, { id: line.id, kind: line.kind, body: line.body });
+    else states.set(line.id, line.state);
   }
 
   const appendLine = (record: ActionLine) => {
@@ -147,13 +152,24 @@ function closesIssue(body: string, issueNumber: number): boolean {
   return new RegExp(`closes\\s+#${issueNumber}\\b`, 'i').test(body);
 }
 
-function requiredChecksPass(checks: ForgeCheckRun[], e2eName: string): boolean {
-  if (checks.length === 0) return false;
-  const names = checks.map((c) => c.name);
-  if (!names.includes(e2eName)) return false;
-  return checks.every(
-    (c) => c.status === 'completed' && c.conclusion === 'success',
-  );
+export function mergeRequiredCheckNames(settings: Settings): string[] {
+  const names = [...settings.merge.requiredChecks];
+  const e2e = settings.e2e.checkName;
+  if (!names.includes(e2e)) names.push(e2e);
+  return names;
+}
+
+export function requiredChecksPass(checks: ForgeCheckRun[], required: readonly string[]): boolean {
+  const byName = new Map(checks.map((c) => [c.name, c]));
+  for (const name of required) {
+    const run = byName.get(name);
+    if (!run || run.status !== 'completed' || run.conclusion !== 'success') return false;
+  }
+  for (const run of checks) {
+    if (required.includes(run.name)) continue;
+    if (run.status === 'completed' && run.conclusion === 'failure') return false;
+  }
+  return true;
 }
 
 export type MergeGateInput = {
@@ -168,17 +184,17 @@ export type MergeGateInput = {
   implementerId: string | null;
   fixerId: string | null;
   tier: MergeTierName;
-  e2eCheckName: string;
+  requiredChecks: readonly string[];
 };
 
 export function mergeGatesPass(input: MergeGateInput): boolean {
   const {
     issueNumber, branch, pr, checks, defaultGreen, secretsClean,
-    reviewRow, implementerId, fixerId, tier, e2eCheckName,
+    reviewRow, implementerId, fixerId, tier, requiredChecks,
   } = input;
   if (pr.draft || pr.merged || pr.headRef !== branch) return false;
   if (!closesIssue(pr.body, issueNumber)) return false;
-  if (!requiredChecksPass(checks, e2eCheckName)) return false;
+  if (!requiredChecksPass(checks, requiredChecks)) return false;
   if (!defaultGreen) return false;
   if (!secretsClean) return false;
   if (!reviewPassesMergeGate(reviewRow, implementerId, fixerId)) return false;
@@ -190,8 +206,25 @@ export function mergeJournalId(head: string): string {
   return `merge:${head}`;
 }
 
+export function approveJournalId(head: string): string {
+  return `approve:${head}`;
+}
+
 const APPROVE_COMMENT =
   'Roundtable: this change needs owner approval before merge. The claim slot is released for the next issue.';
+
+async function secretsClean(
+  deps: CompletionDeps,
+  prNumber: number,
+  paths: readonly string[],
+): Promise<boolean> {
+  try {
+    const diff = await deps.forge.getPullRequestDiff(prNumber);
+    return await deps.scanSecrets({ paths, diff });
+  } catch {
+    return false;
+  }
+}
 
 async function readMergeSnapshot(
   deps: CompletionDeps,
@@ -206,7 +239,6 @@ async function readMergeSnapshot(
   const changedPaths = await deps.forge.listPullRequestFiles(pr.number);
   const checks = await deps.forge.listCheckRuns(head);
   const defaultGreen = await deps.forge.isDefaultBranchGreen();
-  const secretsClean = await deps.scanSecrets(changedPaths);
   const inbox = openInbox(deps.workspace);
   const reviewRow = inbox.row(reviewJournalId(head));
   const tier = await completionTier(
@@ -223,12 +255,12 @@ async function readMergeSnapshot(
     changedPaths,
     checks,
     defaultGreen,
-    secretsClean,
+    secretsClean: await secretsClean(deps, pr.number, changedPaths),
     reviewRow,
     implementerId: implementerRunId(inbox, issueNumber),
     fixerId,
     tier,
-    e2eCheckName: deps.settings.e2e.checkName,
+    requiredChecks: mergeRequiredCheckNames(deps.settings),
   };
 }
 
@@ -236,6 +268,17 @@ function releaseClaim(workspace: string, issueNumber: number): void {
   const inbox = openInbox(workspace);
   const claimId = `claim:issue:${issueNumber}`;
   if (inbox.row(claimId) && !inbox.applied(claimId)) inbox.markApplied(claimId);
+}
+
+async function squashIfHeadMatches(
+  forge: CompletionForge,
+  prNumber: number,
+  expectedHead: string,
+): Promise<boolean> {
+  const live = await forge.getPullRequest(prNumber);
+  if (!live || live.headSha !== expectedHead) return false;
+  await forge.squashMerge(prNumber, expectedHead);
+  return true;
 }
 
 export type CompletionOutcome = 'merged' | 'approve-first' | 'refused';
@@ -247,14 +290,23 @@ export async function runCompletionMerge(
   const snapshot = await readMergeSnapshot(deps, issueNumber);
   if (!snapshot) return 'refused';
 
+  const actions = openActions(deps.workspace);
+
   if (snapshot.tier === 'approve-first') {
-    const notify = deps.enqueueComment ?? ((n, b) => deps.forge.addComment(n, b));
-    await notify(issueNumber, APPROVE_COMMENT);
+    const approveId = approveJournalId(snapshot.pr.headSha);
+    if (!actions.row(approveId)) {
+      actions.append({
+        id: approveId,
+        kind: 'approve',
+        body: { issue: issueNumber, head: snapshot.pr.headSha },
+      });
+      const notify = deps.enqueueComment ?? ((n, b) => deps.forge.addComment(n, b));
+      await notify(issueNumber, APPROVE_COMMENT);
+    }
     releaseClaim(deps.workspace, issueNumber);
     return 'approve-first';
   }
 
-  const actions = openActions(deps.workspace);
   const mergeId = mergeJournalId(snapshot.pr.headSha);
   const mergeRow = actions.row(mergeId);
   const pendingMerge = !(await deps.forge.isPullRequestMerged(snapshot.pr.number));
@@ -265,22 +317,19 @@ export async function runCompletionMerge(
   if (pendingMerge) {
     const fresh = await readMergeSnapshot(deps, issueNumber);
     if (!fresh || !mergeGatesPass(fresh)) return 'refused';
+    const head = fresh.pr.headSha;
     if (!actions.row(mergeId)) {
       actions.append({
         id: mergeId,
         kind: 'merge',
-        body: {
-          issue: issueNumber,
-          head: fresh.pr.headSha,
-          pull: fresh.pr.number,
-          tier: fresh.tier,
-        },
+        body: { issue: issueNumber, head, pull: fresh.pr.number, tier: fresh.tier },
       });
     }
     const again = await readMergeSnapshot(deps, issueNumber);
     if (!again || !mergeGatesPass(again)) return 'refused';
     if (!(await deps.forge.isPullRequestMerged(again.pr.number))) {
-      await deps.forge.squashMerge(again.pr.number);
+      const ok = await squashIfHeadMatches(deps.forge, again.pr.number, again.pr.headSha);
+      if (!ok) return 'refused';
     }
   }
 

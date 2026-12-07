@@ -5,9 +5,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import {
+  approveJournalId,
   mergeGatesPass,
   mergeJournalId,
+  mergeRequiredCheckNames,
   openActions,
+  requiredChecksPass,
   runCompletionMerge,
 } from '../../runtime/completion.ts';
 import { openInbox } from '../../runtime/inbox.ts';
@@ -37,12 +40,12 @@ const SETTINGS = {
     autoPaths: ['docs/**'],
     testGlobs: ['test/**', '**/*.test.*', '**/*.spec.*'],
     safetyPaths: ['runtime/completion.ts'],
+    requiredChecks: ['ci'],
   },
   upgrade: { follow: false },
 };
 
 const ISSUE = 834;
-const PARENT = 825;
 const BRANCH = issueBranchName(ISSUE);
 const HEAD = 'c0ffee00';
 const IMPL_RUN = 'impl-run-834';
@@ -56,10 +59,11 @@ function pinWorkspace(t) {
   return workspace;
 }
 
-function greenChecks() {
+function greenChecks(extra = []) {
   return [
     { name: 'ci', status: 'completed', conclusion: 'success' },
     { name: E2E, status: 'completed', conclusion: 'success' },
+    ...extra,
   ];
 }
 
@@ -92,21 +96,24 @@ function makeForge(t, overrides = {}) {
   const state = {
     squashCount: 0,
     merged: false,
+    headSha: HEAD,
+    squashHeads: [],
     changedFiles: ['docs/design/v2.md'],
     checks: greenChecks(),
     defaultGreen: true,
     baseFiles: new Set(['test/pipeline/tier.test.mjs']),
     comments: [],
-    leak: false,
+    prDiff: '+secret-free diff',
     killOnSquash: false,
     prBody: `Closes #${ISSUE}`,
     draft: false,
+    headAtSquash: HEAD,
     ...overrides.state,
   };
 
   const pr = () => ({
     number: 9001,
-    headSha: HEAD,
+    headSha: state.headSha,
     headRef: BRANCH,
     draft: state.draft,
     merged: state.merged,
@@ -117,15 +124,22 @@ function makeForge(t, overrides = {}) {
     listOpenIssues: async () => [],
     getIssue: async () => ({ number: ISSUE, body: '', labels: [] }),
     addComment: async (n, body) => { state.comments.push({ n, body }); },
-    findPullRequestForBranch: async (branch) => (branch === BRANCH ? { number: 9001, headSha: HEAD } : null),
+    findPullRequestForBranch: async (branch) => (
+      branch === BRANCH ? { number: 9001, headSha: state.headSha } : null
+    ),
     createPullRequest: async () => ({ number: 9001 }),
     getPullRequest: async () => pr(),
+    getPullRequestDiff: async () => state.prDiff,
     listPullRequestFiles: async () => [...state.changedFiles],
     listCheckRuns: async () => [...state.checks],
     isDefaultBranchGreen: async () => state.defaultGreen,
     isPullRequestMerged: async () => state.merged,
     fileExistsOnDefaultBranch: async (path) => state.baseFiles.has(path),
-    squashMerge: async () => {
+    squashMerge: async (_number, expectedHead) => {
+      if (state.headSha !== expectedHead) {
+        throw new Error('head does not match expected commit');
+      }
+      state.squashHeads.push(expectedHead);
       state.squashCount += 1;
       state.merged = true;
       if (state.killOnSquash) throw new Error('kill during squash');
@@ -153,12 +167,30 @@ test('path outside autoPaths refuses merge', async (t) => {
   assert.equal(state.squashCount, 0);
 });
 
-test('secret scan hit refuses merge', async (t) => {
+test('secret scan uses diff text and refuses on a hit', async (t) => {
+  const workspace = pinWorkspace(t);
+  primeInbox(workspace);
+  const { forge, state } = makeForge(t);
+  let seen = null;
+  const outcome = await runCompletionMerge(
+    deps(workspace, forge, async (input) => {
+      seen = input;
+      return false;
+    }),
+    ISSUE,
+  );
+  assert.equal(outcome, 'refused');
+  assert.equal(state.squashCount, 0);
+  assert.equal(seen.diff, '+secret-free diff');
+  assert.deepEqual([...seen.paths], ['docs/design/v2.md']);
+});
+
+test('secret scan error refuses merge', async (t) => {
   const workspace = pinWorkspace(t);
   primeInbox(workspace);
   const { forge, state } = makeForge(t);
   const outcome = await runCompletionMerge(
-    deps(workspace, forge, async () => false),
+    deps(workspace, forge, async () => { throw new Error('scanner down'); }),
     ISSUE,
   );
   assert.equal(outcome, 'refused');
@@ -185,6 +217,32 @@ test('required checks without the end-to-end name refuse merge', async (t) => {
   assert.equal(state.squashCount, 0);
 });
 
+test('skipped optional checks do not block merge', async (t) => {
+  const required = mergeRequiredCheckNames(SETTINGS);
+  assert.ok(requiredChecksPass(greenChecks([
+    { name: 'Pages / Deploy to GitHub Pages', status: 'completed', conclusion: 'skipped' },
+  ]), required));
+  const workspace = pinWorkspace(t);
+  primeInbox(workspace);
+  const { forge, state } = makeForge(t, {
+    state: {
+      checks: greenChecks([
+        { name: 'Pages / Deploy to GitHub Pages', status: 'completed', conclusion: 'skipped' },
+      ]),
+    },
+  });
+  const outcome = await runCompletionMerge(deps(workspace, forge), ISSUE);
+  assert.equal(outcome, 'merged');
+  assert.equal(state.squashCount, 1);
+});
+
+test('a failed optional check refuses merge', () => {
+  const required = mergeRequiredCheckNames(SETTINGS);
+  assert.equal(requiredChecksPass(greenChecks([
+    { name: 'lint', status: 'completed', conclusion: 'failure' },
+  ]), required), false);
+});
+
 test('editing an existing test file is approve-first and does not squash', async (t) => {
   const workspace = pinWorkspace(t);
   primeInbox(workspace);
@@ -195,8 +253,17 @@ test('editing an existing test file is approve-first and does not squash', async
   assert.equal(outcome, 'approve-first');
   assert.equal(state.squashCount, 0);
   assert.equal(state.comments.length, 1);
-  assert.match(state.comments[0].body, /owner approval/);
-  assert.equal(openInbox(workspace).applied(`claim:issue:${ISSUE}`), true);
+  assert.ok(openActions(workspace).row(approveJournalId(HEAD)));
+});
+
+test('approve-first comments once per head across loops', async (t) => {
+  const workspace = pinWorkspace(t);
+  primeInbox(workspace);
+  const { forge, state } = makeForge(t, { state: { changedFiles: ['lib/extra.mjs'] } });
+  const d = deps(workspace, forge);
+  assert.equal(await runCompletionMerge(d, ISSUE), 'approve-first');
+  assert.equal(await runCompletionMerge(d, ISSUE), 'approve-first');
+  assert.equal(state.comments.length, 1);
 });
 
 test('auto tier merges once and journals the head', async (t) => {
@@ -206,9 +273,26 @@ test('auto tier merges once and journals the head', async (t) => {
   const outcome = await runCompletionMerge(deps(workspace, forge), ISSUE);
   assert.equal(outcome, 'merged');
   assert.equal(state.squashCount, 1);
+  assert.deepEqual(state.squashHeads, [HEAD]);
   const actions = openActions(workspace);
   assert.ok(actions.row(mergeJournalId(HEAD)));
   assert.equal(actions.state(mergeJournalId(HEAD)), 'settled');
+});
+
+test('a moved head after gates refuses squash', async (t) => {
+  const workspace = pinWorkspace(t);
+  primeInbox(workspace);
+  const { forge, state } = makeForge(t);
+  let prReads = 0;
+  const origGet = forge.getPullRequest;
+  forge.getPullRequest = async () => {
+    prReads += 1;
+    if (prReads >= 4) state.headSha = 'deadbeef01';
+    return origGet();
+  };
+  const outcome = await runCompletionMerge(deps(workspace, forge), ISSUE);
+  assert.equal(outcome, 'refused');
+  assert.equal(state.squashCount, 0);
 });
 
 test('kill during squash leaves squash count at 1 on restart', async (t) => {
@@ -248,7 +332,7 @@ test('mergeGatesPass fails closed when any input is unknown', () => {
     implementerId: IMPL_RUN,
     fixerId: null,
     tier: 'auto-silent',
-    e2eCheckName: E2E,
+    requiredChecks: mergeRequiredCheckNames(SETTINGS),
   };
   assert.equal(mergeGatesPass(base), true);
   assert.equal(mergeGatesPass({ ...base, secretsClean: false }), false);
