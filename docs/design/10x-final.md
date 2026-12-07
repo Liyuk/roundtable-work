@@ -44,6 +44,16 @@ Each row is one decision and the reason it was taken.
 | Safety-file changes are `approve-first`. | That is the tier rule. A second review of those files, and a separate owner hold on top of the tier, would guard the same diff twice. |
 | `#815`'s watchdog is not ported. `#816`'s 600 second review kill is kept; further reviews of that same head are not. | The watchdog repeats the unit. One review per head is the inbox idempotency key for that head. |
 
+### 1.2 Constraints from prior art
+
+These five rules come from the prior-art survey. They fold into existing F-items and add no component.
+
+1. **Language.** TypeScript on Node only. A rewrite in another language is out of scope until the 72-hour exam has passed.
+2. **Untrusted text.** Issue bodies, pull request bodies, and comments are untrusted input. Intake strips HTML comments, hidden markup, and any instruction-shaped block before text reaches a model prompt. Such text never changes the tool set, the labels the loop writes, or a merge decision. Only the poll's own facts (labels, checks, head, tier) decide those. Folded into F3 and F4.
+3. **No self-approval.** Auto-merge never relies on a model approving its own work. The `auto-silent` and `auto-notify` tiers require all four: the changed paths are inside a path allowlist, required CI is green on the head, the secret scan of the diff is clean, and the separate review verdict is `Verdict: pass` for that head. Safety files stay `approve-first`. Folded into F5.
+4. **Restart budget.** The unit allows 5 starts an hour. The sixth does not start. Exhaustion is a tracked metric, not a silent state. Folded into F1.
+5. **Metrics.** The 72-hour North Star is tracked next to six counters: unhealed red CI, leaks, merges per day, first-pass rate, tokens per merged pull request, and restart-budget exhaustions (section 7.3). Folded into F10.
+
 ## 2. Filed issues
 
 `#810` and `#811`–`#820` are already filed. The host loop is still the live merger, so a host patch may merge. The core does not gain a second copy of a behavior the table marks throwaway.
@@ -140,7 +150,7 @@ The model is not asked what to do about infrastructure. One row, first match, an
 | --- | --- | --- |
 | Process exits after a throw, a missing workspace, or code 77 | Pipeline, via the unit | The unit starts it. Intake polls. The inbox drops known ids. |
 | Doctor: missing `git`, `gh`, `node`, or harness, or a daemon import outside the checkout | Pipeline | Exit 0. The unit stays down. |
-| Fifth unit start in an hour | Unit | The sixth does not start. The window fails if this lasts. |
+| Fifth unit start in an hour | Unit | The sixth does not start. The window fails if this lasts. The next start records one `restart-budget` inbox row read from the unit status, and the scorer counts it. |
 | Worktree missing after a restart | Pipeline | Recreate it from the remote branch, or from the default branch when the remote branch does not exist. |
 | Remote branch equals the worktree head, and no open pull request exists | Outbox | One `gh pr create` with body `Closes #<n>`. The harness is not spawned for this. |
 | Module path resolves outside the worktree | Pipeline | Fail that step once. Do not spawn again for that head. The third such signature files one issue. |
@@ -267,6 +277,19 @@ Other `#645` rows the same process clears:
 
 Sub-metrics this refactor does not claim to move by code alone: external issues per day (L4), and cost per issue (C2) when the harness prints no price. A missing price stays not measurable.
 
+### 7.3 Counters tracked beside the North Star
+
+The scorer reports these six with the exit result. A missing number is not written as zero.
+
+| Counter | Source | Reading |
+| --- | --- | --- |
+| Unhealed red CI | Default-branch checks against revert rows | Gate is 0. |
+| Leaks | `host-leak` and `secret-leak` inbox rows | Gate is 0. |
+| Merges per day | `merge` rows | Compared with the section 7.2 floor. |
+| First-pass rate | Merges with no reject or fix round, over merges | Floor in section 7.2. |
+| Tokens per merged pull request | `usage` rows summed per merged head | Cap in section 10. |
+| Restart-budget exhaustions | `restart-budget` rows | Gate is 0 in the 72-hour window. |
+
 ## 8. Keep and delete
 
 Counts are the current files. "Fold" means the behavior moves into the named module and the current file is deleted in that same pull request. The five modules are a shrink of the folded lines, not a relocation of all of them. `runtime/rtd.mjs` (1,372) is the file most of which does not move.
@@ -345,10 +368,10 @@ Completion calls the merge function only when every row below is true, re-read i
 4. Required checks are green on that head. When the repository has no required checks, the function refuses.
 5. The default branch's required check is green.
 6. The leak scan of the diff is clean.
-7. `autonomyTier` returns `auto-silent` or `auto-notify`. `approve-first` does not merge. It enqueues an approval request and waits for an owner reply on the inbox.
+7. `autonomyTier` returns `auto-silent` or `auto-notify`. That needs every changed path inside the path allowlist and the three rows above (green required CI, clean secret scan, the separate review verdict). No row is satisfied by the implementing model approving its own work. `approve-first` does not merge. It enqueues an approval request and waits for an owner reply on the inbox.
 8. The worktree, when it still exists, matches the tree. A dirty tree refuses.
 
-`auto-silent` merges and writes the action journal as settled, and enqueues nothing. `auto-notify` merges, writes the journal as executed and pending confirmation, and enqueues one notice. `approve-first` does not merge. Those are the three tiers. A safety-file path is `approve-first` and cannot be configured out of that tier.
+`auto-silent` merges and writes the action journal as settled, and enqueues nothing. `auto-notify` merges, writes the journal as executed and pending confirmation, and enqueues one notice. `approve-first` does not merge. Those are the three tiers. A safety-file path is `approve-first` and cannot be configured out of that tier. Issue text, pull request text, and comments are never an input to this decision.
 
 The pipeline's local half, before any review, is the changed test files plus `scripts/check.mjs`, killed at 600 seconds. When no test file changed, that half records a pass and required CI still runs the full suite. A hung command ends the step and frees the slot. That head is not merged.
 
@@ -381,6 +404,8 @@ Startup refuses to run when `implement` is empty, when `design` is a haiku id, o
 
 The token cap is 100,000 input-plus-output tokens for an issue that has not used the Opus spawn, and 400,000 for an issue that has. Crossing the cap stops spawns and counts as a signature for the filer. A missing usage print cannot enforce the cap: the inbox row is `parseOk: false`, status says the cap is not enforceable, and no estimated number is written.
 
+Prompts are built from sanitized text only (section 1.2, rule 2). The language is TypeScript on Node.
+
 There is no chief process in the loop. Continuation words stay in the skill for a person at the keyboard. The pipeline does not parse them.
 
 ## 11. Migration
@@ -391,7 +416,7 @@ Each phase merges on its own. `npm test` is green at the end of the phase. The h
 
 **Phase B. The stages.** F3 through F9. Each issue moves one behavior into the owning module and deletes the file it replaced. The prove test stays green. Production is unchanged.
 
-**Phase C. The entry.** F10. `roundtable run` execs the pipeline module and does not exec `host/rt-sched.py` or tmux. `#804` is the operator half, on a clean machine of each family: init, run, a real harness, kill the process, the unit starts it, one reconcile, sanitized output on the issue.
+**Phase C. The entry.** F10 and F11. `roundtable run` execs the pipeline module and does not exec `host/rt-sched.py` or tmux. `#804` is the operator half, on a clean machine of each family: init, run, a real harness, kill the process, the unit starts it, one reconcile, sanitized output on the issue.
 
 **Phase D. The exam.** The operator points the production unit at this process, with one worker. The 72-hour clock starts. Rollback is the previous checkout.
 
@@ -431,16 +456,16 @@ One behavior each. The acceptance is the command. Later issues also run `node --
 
 | ID | Behavior | Acceptance | Depends | Warning |
 | --- | --- | --- | --- | --- |
-| F1 | A thrown cycle and a cycle deadline exit the pipeline process, the unit starts that process again, and a doctor failure stays down. | `node --test test/pipeline/restart.test.mjs` exits 0. The rendered unit has `Restart=on-failure` and a burst of 5. A doctor fixture exits 0 and the unit record shows no restart. The five module files exist, and their non-test line count is at most 3,000. | — | About 800 lines if the modules start as re-exports plus the exit path. Do not add a watchdog in this issue. |
+| F1 | A thrown cycle and a cycle deadline exit the pipeline process, the unit starts that process again, and a doctor failure stays down. | `node --test test/pipeline/restart.test.mjs` exits 0. The rendered unit has `Restart=on-failure` and a burst of 5. A doctor fixture exits 0 and the unit record shows no restart. A sixth start in an hour is refused and the next start records one `restart-budget` row. The five module files exist, and their non-test line count is at most 3,000. | — | About 800 lines if the modules start as re-exports plus the exit path. Do not add a watchdog in this issue. |
 | F2 | A scratch repository goes from an open issue through all five stages to one merged pull request and a closed issue, and a kill during open or merge does not double the write. | `node --test test/pipeline/prove.test.mjs` exits 0. | F1 | The vertical slice. About 700 lines. Do not add the heal ladder here. |
-| F3 | Intake accepts each GitHub issue, comment, and check once, a restart does not accept them again, and a quota wait is one inbox timer. | `node --test test/pipeline/intake.test.mjs` exits 0, and the prove test exits 0. | F2 | About 400 lines across `runtime/intake.mjs` and `runtime/inbox.mjs`. Delete the webhook listener in this issue if the prove test still passes. |
-| F4 | One issue runs in its own worktree on haiku, with no GitHub token, changed tests only, and one English review of at most 600 seconds. A timeout or a non-English first line does not merge and is not reviewed again for that head. An issue over 400 lines or 5 files spawns Opus once to file children. The token cap stops further spawns. | `node --test test/pipeline/review.test.mjs` exits 0, and the prove test exits 0. | F2 | About 900 lines in `runtime/pipeline.mjs`. If the diff exceeds 400 lines, keep one module and one test. Do not split out a second reviewer. |
-| F5 | Completion merges a green head when the tier is `auto-silent` or `auto-notify`, and does not merge when the tier is `approve-first`. A second merge of the same head performs no second squash. A docs-only green pull request is `auto-silent`. A safety-file diff is `approve-first`. | `node --test test/pipeline/tier.test.mjs` exits 0, and the prove test exits 0. | F4 | About 650 lines in `runtime/completion.mjs`. The tier table in section 9 is the spec. |
+| F3 | Intake accepts each GitHub issue, comment, and check once, a restart does not accept them again, and a quota wait is one inbox timer. Text from issues and comments is sanitized before any prompt use: HTML comments and hidden instructions are stripped, and such text never changes labels, tools, or a merge decision. | `node --test test/pipeline/intake.test.mjs` exits 0 (including a body with a hidden HTML comment that tries to change a label), and the prove test exits 0. | F2 | About 400 lines across `runtime/intake.mjs` and `runtime/inbox.mjs`. Delete the webhook listener in this issue if the prove test still passes. |
+| F4 | One issue runs in its own worktree on haiku, with no GitHub token, changed tests only, and one English review of at most 600 seconds. A timeout or a non-English first line does not merge and is not reviewed again for that head. An issue over 400 lines or 5 files spawns Opus once to file children. The token cap stops further spawns. The prompt is built from sanitized text only. The language is TypeScript. | `node --test test/pipeline/review.test.mjs` exits 0, and the prove test exits 0. | F2 | About 900 lines in `runtime/pipeline.mjs`. If the diff exceeds 400 lines, keep one module and one test. Do not split out a second reviewer. |
+| F5 | Completion merges a green head when the tier is `auto-silent` or `auto-notify`, and does not merge when the tier is `approve-first`. A second merge of the same head performs no second squash. A docs-only green pull request is `auto-silent`. A safety-file diff is `approve-first`. The auto tiers also require a path allowlist match, a clean secret scan, and the separate review verdict; the implementing model's own approval never counts. | `node --test test/pipeline/tier.test.mjs` exits 0 (a path outside the allowlist, a leaking diff, and a missing verdict each refuse), and the prove test exits 0. | F4 | About 650 lines in `runtime/completion.mjs`. The tier table in section 9 is the spec. |
 | F6 | A red default branch merges nothing else and enqueues one revert. | `node --test test/pipeline/revert.test.mjs` exits 0, and the prove test exits 0. | F5 | About 150 lines. |
-| F7 | The outbox sends each item once, and a leaking diff or comment is not written. | `node --test test/pipeline/outbox.test.mjs` exits 0, and the prove test exits 0. | F2 | About 400 lines in `runtime/outbox.mjs`. |
+| F7 | The outbox sends each item once, and a leaking diff or comment is not written. The secret scan is the same one completion reads. | `node --test test/pipeline/outbox.test.mjs` exits 0, and the prove test exits 0. | F2 | About 400 lines in `runtime/outbox.mjs`. |
 | F8 | A verified-complete issue that needs no pull request closes, and an issue that depends on it becomes claimable. | `node --test test/pipeline/leaf.test.mjs` exits 0, and the prove test exits 0. The fixture is the `#645` shape: one finished leaf and dependents behind it. | F3 | About 200 lines. |
 | F9 | The third identical failure signature in 24 hours files one issue, and the fourth occurrence comments on it. One Opus spawn runs for that head and does not run a second time. | `node --test test/pipeline/file.test.mjs` exits 0, and the prove test exits 0. | F4 | About 200 lines. |
-| F10 | `roundtable exit` prints the scorer's result for the 72-hour conditions and does not recompute a formula. A host-freeze interval does not extend the clock. | `node --test test/pipeline/exit.test.mjs` exits 0, and the prove test exits 0. | F3 | The adapter is in `scripts/rt-bench/`. The metric modules stay. About 200 lines. |
+| F10 | `roundtable exit` prints the scorer's result for the 72-hour conditions and does not recompute a formula. A host-freeze interval does not extend the clock. The result includes the six counters of section 7.3. | `node --test test/pipeline/exit.test.mjs` exits 0 (the output names all six counters), and the prove test exits 0. | F3 | The adapter is in `scripts/rt-bench/`. The metric modules stay. About 200 lines. |
 | F11 | `roundtable run` execs the pipeline module and does not start tmux or `host/rt-sched.py`. `roundtable init` writes the five keys and copies no script. | `node --test test/pipeline/entrypoint.test.mjs` exits 0, and the prove test exits 0. | F1 | About 150 lines. The operator half is `#804`, run after this merges. |
 | F12 | The `host/` tree is absent and the prove test still passes. | `node --test test/pipeline/prove.test.mjs` exits 0, `node scripts/run-tests.mjs` exits 0, and the `host/` paths are gone. | F5, F6, F7, F8, F11, and the recorded `#804` run plus a passed 72-hour exam | Deletion only. If a KPI formula exists only in `host/bin/rt-kpi`, move that function into `scripts/rt-bench/` in this pull request, then delete the host file. Do not port host behavior. |
 | F13 | Every executable file that is not in the ledger is absent, the five modules are at most 3,000 non-test lines, and the prove test still passes. | `node scripts/run-tests.mjs` exits 0. The non-test line count of the five modules is at most 3,000. `node scripts/rt-bench.mjs` still runs. | F12, F10 | Deletion only. Inline the scorer's path constant. Point the skill installer at the skill tree. Delete `site/` and drop the site step from the check workflow in this same pull request. If a script cannot be saved without copying a subsystem into a sixth file, stop. |
