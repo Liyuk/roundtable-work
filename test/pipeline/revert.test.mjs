@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import {
+  defaultBranchPhase,
   mergeJournalId,
   mergeShaJournalId,
   openActions,
@@ -293,6 +294,48 @@ test('restart reuses the revert pull request and does not open a second one', as
   assert.equal(state.revertSquashCount, 1);
 });
 
+test('pending default-branch checks do not start a revert', async (t) => {
+  const workspace = pinWorkspace(t);
+  primeMergeJournal(workspace);
+  const { forge, state } = makeForge(t, {
+    defaultChecks: [
+      { name: 'ci', status: 'in_progress', conclusion: null },
+      { name: E2E, status: 'queued', conclusion: null },
+    ],
+  });
+  assert.equal(defaultBranchPhase(state.defaultChecks, ['ci', E2E]), 'pending');
+  assert.equal(await runRedDefaultBranchRevert(deps(workspace, forge)), 'pending');
+  assert.equal(state.prCreates, 0);
+});
+
+test('after a settled revert while still red, one question and no further revert', async (t) => {
+  const workspace = pinWorkspace(t);
+  primeMergeJournal(workspace);
+  const actions = openActions(workspace);
+  const revId = revertJournalId(MERGE_SHA);
+  actions.append({
+    id: revId,
+    kind: 'revert',
+    body: { mergeSha: MERGE_SHA, mergeHead: MERGE_HEAD, issue: ISSUE, pull: 9100 },
+  });
+  actions.setState(revId, 'settled');
+  const { forge, state } = makeForge(t, {
+    revertPrOpen: true,
+    revertMerged: true,
+    defaultChecks: [
+      { name: 'ci', status: 'completed', conclusion: 'failure' },
+      { name: E2E, status: 'completed', conclusion: 'failure' },
+    ],
+  });
+  const d = deps(workspace, forge);
+  assert.equal(await runRedDefaultBranchRevert(d), 'question');
+  assert.equal(state.prCreates, 0);
+  assert.ok(openInbox(workspace).row('question:red-default-after-revert'));
+  await runRedDefaultBranchRevert(d);
+  assert.equal(state.prCreates, 0);
+  assert.equal(state.comments.filter((c) => c.body.includes('still red')).length, 1);
+});
+
 test('while the default branch is red, completion merge and new claims refuse', async (t) => {
   const workspace = pinWorkspace(t);
   primeMergeJournal(workspace);
@@ -309,6 +352,7 @@ test('while the default branch is red, completion merge and new claims refuse', 
   const claimIssue = { value: null };
   await poll({
     workspace,
+    settings: SETTINGS,
     forge,
     usagePaused: { value: false },
     claimIssue,
@@ -318,4 +362,36 @@ test('while the default branch is red, completion merge and new claims refuse', 
     openInbox(workspace).rows().filter((row) => row.kind === 'claim' && row.id.startsWith('claim:issue:')).length,
     1,
   );
+});
+
+test('pending default branch does not block new claims', async (t) => {
+  const workspace = pinWorkspace(t);
+  const { forge } = makeForge(t, {
+    defaultChecks: [
+      { name: 'ci', status: 'in_progress', conclusion: null },
+      { name: E2E, status: 'queued', conclusion: null },
+    ],
+  });
+  forge.listOpenIssues = async () => [
+    {
+      number: 52,
+      body: `Requirement: #${REQ}\nExpected: exit 0\nTest: test/pipeline/revert.test.mjs`,
+      labels: ['rt:go'],
+    },
+    { number: REQ, body: 'root', labels: ['rt:requirement'] },
+  ];
+  forge.getIssue = async (n) => (
+    n === REQ
+      ? { number: REQ, body: 'root', labels: ['rt:requirement'] }
+      : { number: 52, body: '', labels: ['rt:go'] }
+  );
+  const claimIssue = { value: null };
+  await poll({
+    workspace,
+    settings: SETTINGS,
+    forge,
+    usagePaused: { value: false },
+    claimIssue,
+  });
+  assert.equal(claimIssue.value, 52);
 });

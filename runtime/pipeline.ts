@@ -6,12 +6,6 @@ import { delimiter, join, relative, resolve } from 'node:path';
 
 import { buildPrompt, poll, type ForgeClient, type ForgeIssue, type GitClient, type PollContext } from './intake.ts';
 import { openInbox, type InboxRow } from './inbox.ts';
-import {
-  runCompletionMerge,
-  runRedDefaultBranchRevert,
-  type CompletionDeps,
-  type CompletionForge,
-} from './completion.ts';
 import type {
   AdapterNativeRunner,
   CreateAdapterDeps,
@@ -322,27 +316,6 @@ export async function runLoop(ctx: RunContext): Promise<number> {
   }
 
   await poll(ctx);
-
-  if (ctx.workspace && ctx.forge && ctx.settings) {
-    const completionForge = ctx.forge as CompletionForge;
-    if (typeof completionForge.isDefaultBranchGreen === 'function') {
-      const completionDeps: CompletionDeps = {
-        workspace: ctx.workspace,
-        settings: ctx.settings,
-        forge: completionForge,
-        scanSecrets: async () => true,
-      };
-      await runRedDefaultBranchRevert(completionDeps);
-      const inbox = openInbox(ctx.workspace);
-      const issueClaim = inbox
-        .rows()
-        .find((row) => row.kind === 'claim' && row.id.startsWith('claim:issue:') && !inbox.applied(row.id));
-      const issueNumber = issueClaim?.body?.issue;
-      if (typeof issueNumber === 'number') {
-        await runCompletionMerge(completionDeps, issueNumber);
-      }
-    }
-  }
 
   if (ctx.workspace && ctx.forge && ctx.git && ctx.spawn && ctx.native) {
     const inbox = openInbox(ctx.workspace);

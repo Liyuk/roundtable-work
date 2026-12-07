@@ -14,7 +14,7 @@ import {
   reviewJournalId,
   reviewPassesMergeGate,
 } from './pipeline.ts';
-import { mergeTier, type ForgeClient } from './intake.ts';
+import { defaultBranchPhase as intakeDefaultBranchPhase, mergeTier, type ForgeClient } from './intake.ts';
 import { openInbox, readJsonlJournal, type InboxRow } from './inbox.ts';
 
 export const ACTIONS_FILE = 'actions.jsonl';
@@ -167,6 +167,8 @@ export function mergeRequiredCheckNames(settings: Settings): string[] {
   return names;
 }
 
+export { type DefaultBranchPhase, defaultBranchPhase } from './intake.ts';
+
 export function requiredChecksPass(checks: ForgeCheckRun[], required: readonly string[]): boolean {
   const byName = new Map(checks.map((c) => [c.name, c]));
   for (const name of required) {
@@ -232,6 +234,9 @@ export function rerunJournalId(runId: string): string {
 
 const QUESTION_RED_DEFAULT =
   'Roundtable: the default branch is red and no squash commit recorded by this process is on the branch. Owner input is required.';
+
+const QUESTION_REVERT_UNHEALED =
+  'Roundtable: the revert pull request merged but the default branch is still red. No further reverts will run until owner input.';
 
 const APPROVE_COMMENT =
   'Roundtable: this change needs owner approval before merge. The claim slot is released for the next issue.';
@@ -310,7 +315,11 @@ export async function runCompletionMerge(
   deps: CompletionDeps,
   issueNumber: number,
 ): Promise<CompletionOutcome> {
-  if (!(await deps.forge.isDefaultBranchGreen())) return 'refused';
+  // Refuse only on a red default branch; pending required checks still gate merge via mergeGatesPass.
+  const branchChecks = await deps.forge.listDefaultBranchCheckRuns();
+  if (intakeDefaultBranchPhase(branchChecks, mergeRequiredCheckNames(deps.settings)) === 'red') {
+    return 'refused';
+  }
   const snapshot = await readMergeSnapshot(deps, issueNumber);
   if (!snapshot) return 'refused';
 
@@ -443,42 +452,89 @@ function releaseRevertClaims(workspace: string): void {
   }
 }
 
-async function postRedQuestionOnce(deps: CompletionDeps): Promise<void> {
+async function postQuestionOnce(
+  deps: CompletionDeps,
+  id: string,
+  reason: string,
+  body: string,
+): Promise<void> {
   const inbox = openInbox(deps.workspace);
-  const id = 'question:red-default';
   if (inbox.row(id)) return;
-  inbox.append({ id, kind: 'question', body: { reason: 'unattributed_red_default' } });
+  inbox.append({ id, kind: 'question', body: { reason } });
   const issue = deps.requirementIssue;
   if (issue == null) return;
   const notify = deps.enqueueComment ?? ((n, b) => deps.forge.addComment(n, b));
-  await notify(issue, QUESTION_RED_DEFAULT);
+  await notify(issue, body);
 }
 
 export type RedBranchOutcome = 'green' | 'reran' | 'reverting' | 'reverted' | 'question' | 'pending';
 
+async function finishAfterRevertMerge(
+  deps: CompletionDeps,
+  revId: string,
+  required: readonly string[],
+  actions: ReturnType<typeof openActions>,
+): Promise<RedBranchOutcome> {
+  if (actions.state(revId) !== 'settled') actions.setState(revId, 'settled');
+  const phase = intakeDefaultBranchPhase(await deps.forge.listDefaultBranchCheckRuns(), required);
+  if (phase === 'green') {
+    releaseRevertClaims(deps.workspace);
+    return 'green';
+  }
+  if (phase === 'red') {
+    await postQuestionOnce(
+      deps,
+      'question:red-default-after-revert',
+      'revert_did_not_heal',
+      QUESTION_REVERT_UNHEALED,
+    );
+    return 'question';
+  }
+  return 'pending';
+}
+
 export async function runRedDefaultBranchRevert(deps: CompletionDeps): Promise<RedBranchOutcome> {
-  if (await deps.forge.isDefaultBranchGreen()) {
+  const required = mergeRequiredCheckNames(deps.settings);
+  const defaultChecks = await deps.forge.listDefaultBranchCheckRuns();
+  const phase = intakeDefaultBranchPhase(defaultChecks, required);
+  const actions = openActions(deps.workspace);
+
+  if (phase === 'green') {
     releaseRevertClaims(deps.workspace);
     return 'green';
   }
 
-  const required = mergeRequiredCheckNames(deps.settings);
-  const defaultChecks = await deps.forge.listDefaultBranchCheckRuns();
-  const actions = openActions(deps.workspace);
-  if (isCancelledOnlyRed(defaultChecks, required)) {
-    for (const run of defaultChecks) {
-      if (!run.runId || !required.includes(run.name)) continue;
-      const id = rerunJournalId(run.runId);
-      if (actions.row(id)) continue;
-      actions.append({ id, kind: 'rerun', body: { runId: run.runId, check: run.name } });
-      await deps.forge.rerunWorkflowRun(run.runId);
-      return 'reran';
+  for (const row of actions.rows()) {
+    if (row.kind !== 'revert' || actions.state(row.id) !== 'settled') continue;
+    if (phase === 'red') {
+      await postQuestionOnce(
+        deps,
+        'question:red-default-after-revert',
+        'revert_did_not_heal',
+        QUESTION_REVERT_UNHEALED,
+      );
+      return 'question';
     }
     return 'pending';
   }
+
+  if (phase === 'pending') {
+    if (isCancelledOnlyRed(defaultChecks, required)) {
+      for (const run of defaultChecks) {
+        if (!run.runId || !required.includes(run.name)) continue;
+        const id = rerunJournalId(run.runId);
+        if (actions.row(id)) continue;
+        actions.append({ id, kind: 'rerun', body: { runId: run.runId, check: run.name } });
+        await deps.forge.rerunWorkflowRun(run.runId);
+        return 'reran';
+      }
+    }
+    return 'pending';
+  }
+
   const attributed = await findLatestAttributedMerge(actions, deps.forge);
   if (!attributed) {
-    await postRedQuestionOnce(deps);
+    await postQuestionOnce(deps, 'question:red-default', 'unattributed_red_default', QUESTION_RED_DEFAULT);
     return 'question';
   }
 
@@ -490,8 +546,12 @@ export async function runRedDefaultBranchRevert(deps: CompletionDeps): Promise<R
     inbox.append({ id: revertClaim, kind: 'claim', body: { revert: mergeSha } });
   }
 
-  const branch = `rt/revert-${mergeSha.slice(0, 7)}`;
-  let revertPr = await deps.forge.findPullRequestForBranch(branch);
+  const expectedBranch = `rt/revert-${mergeSha.slice(0, 7)}`;
+  const prepared = await deps.forge.prepareRevertBranch(mergeSha);
+  if (prepared.branch !== expectedBranch) {
+    throw new Error('prepareRevertBranch returned unexpected branch name');
+  }
+  let revertPr = await deps.forge.findPullRequestForBranch(prepared.branch);
   const journalBeforeOpen = actions.row(revId);
 
   if (!revertPr) {
@@ -502,13 +562,12 @@ export async function runRedDefaultBranchRevert(deps: CompletionDeps): Promise<R
         body: { mergeSha, mergeHead: attributed.head, issue: attributed.issue },
       });
     }
-    const prepared = await deps.forge.prepareRevertBranch(mergeSha);
     await deps.forge.createPullRequest({
       branch: prepared.branch,
       title: `Revert ${mergeSha.slice(0, 7)} after red default branch`,
       body: `Reverts recorded merge commit ${mergeSha}.`,
     });
-    revertPr = await deps.forge.findPullRequestForBranch(branch);
+    revertPr = await deps.forge.findPullRequestForBranch(prepared.branch);
   } else if (!journalBeforeOpen) {
     actions.append({
       id: revId,
@@ -521,8 +580,7 @@ export async function runRedDefaultBranchRevert(deps: CompletionDeps): Promise<R
 
   const live = await deps.forge.getPullRequest(revertPr.number);
   if (!live || live.merged) {
-    if (actions.state(revId) !== 'settled') actions.setState(revId, 'settled');
-    return 'reverted';
+    return finishAfterRevertMerge(deps, revId, required, actions);
   }
 
   const headChecks = await deps.forge.listCheckRuns(live.headSha);
@@ -533,10 +591,5 @@ export async function runRedDefaultBranchRevert(deps: CompletionDeps): Promise<R
     if (!ok) return 'pending';
   }
 
-  if (actions.state(revId) !== 'settled') actions.setState(revId, 'settled');
-  if (await deps.forge.isDefaultBranchGreen()) {
-    releaseRevertClaims(deps.workspace);
-    return 'green';
-  }
-  return 'reverting';
+  return finishAfterRevertMerge(deps, revId, required, actions);
 }
