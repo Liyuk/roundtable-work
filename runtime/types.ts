@@ -48,7 +48,7 @@ export interface SpawnHandle {
 export type ProcessSpawn = (
   command: string,
   args: string[],
-  options: { cwd?: string },
+  options: { cwd?: string; env?: NodeJS.ProcessEnv },
 ) => SpawnHandle;
 
 export interface CreateAdapterDeps {
@@ -56,4 +56,5 @@ export interface CreateAdapterDeps {
   native: AdapterNativeRunner;
   spawn: ProcessSpawn;
   grokCommand?: string;
+  parentEnv?: NodeJS.ProcessEnv;
 }

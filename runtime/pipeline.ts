@@ -4,9 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { delimiter, join, relative, resolve } from 'node:path';
 
-import { poll, type PollContext, type PollHook } from './intake.ts';
-import { openInbox } from './inbox.ts';
+import { buildPrompt, poll, type ForgeClient, type GitClient, type PollContext } from './intake.ts';
+import { openInbox, type InboxRow } from './inbox.ts';
 import type {
+  AdapterNativeRunner,
   CreateAdapterDeps,
   HarnessAdapter,
   RoleRequest,
@@ -59,7 +60,47 @@ export interface DoctorDeps {
 export type RunContext = DoctorDeps & PollContext & {
   usagePercent?: () => Promise<number | null>;
   usageSpawn?: ProcessSpawn;
+  spawn?: ProcessSpawn;
+  git?: GitClient;
+  parentEnv?: NodeJS.ProcessEnv;
 };
+
+const FORBIDDEN_ENV_EXACT = new Set([
+  'GH_TOKEN',
+  'GITHUB_TOKEN',
+  'GH_ENTERPRISE_TOKEN',
+  'GITHUB_ENTERPRISE_TOKEN',
+  'GH_HOST',
+  'GH_CONFIG_DIR',
+]);
+
+export function spawnChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(env).filter(([key]) => {
+      if (FORBIDDEN_ENV_EXACT.has(key)) return false;
+      if (key.startsWith('GH_') || key.startsWith('GITHUB_')) return false;
+      if (key.endsWith('_TOKEN')) return false;
+      return true;
+    }),
+  );
+}
+
+export function issueBranchName(issueNumber: number): string {
+  return `rt/${issueNumber}-pi`;
+}
+
+type InboxHandle = ReturnType<typeof openInbox>;
+
+export async function runJournalStep(
+  inbox: InboxHandle,
+  row: InboxRow,
+  effect: () => void | Promise<void>,
+): Promise<void> {
+  if (inbox.applied(row.id)) return;
+  if (!inbox.row(row.id)) inbox.append(row);
+  await effect();
+  if (!inbox.applied(row.id)) inbox.markApplied(row.id);
+}
 
 export const USAGE_PAUSE_ROW_ID = 'usage_pause:weekly';
 
@@ -243,7 +284,87 @@ export async function runLoop(ctx: RunContext): Promise<number> {
   }
 
   await poll(ctx);
+
+  if (ctx.workspace && ctx.forge && ctx.git && ctx.spawn && ctx.native) {
+    const inbox = openInbox(ctx.workspace);
+    const claim = inbox
+      .rows()
+      .find((row) => row.kind === 'claim' && !inbox.applied(row.id));
+    const issueNumber = claim?.body?.issue;
+    if (typeof issueNumber === 'number') {
+      await runImplementerPullRequest(ctx, issueNumber);
+    }
+  }
+
   return 0;
+}
+
+export async function runImplementerPullRequest(ctx: RunContext, issueNumber: number): Promise<void> {
+  const workspace = ctx.workspace;
+  const forge = ctx.forge as ForgeClient;
+  const git = ctx.git as GitClient;
+  const spawn = ctx.spawn as ProcessSpawn;
+  const native = ctx.native as AdapterNativeRunner;
+  if (!workspace) return;
+
+  const inbox = openInbox(workspace);
+  const branch = issueBranchName(issueNumber);
+  const pushId = `push:${branch}`;
+  const skipImplementer = inbox.row(pushId) !== undefined;
+
+  let worktreePath = '';
+  await runJournalStep(
+    inbox,
+    { id: `worktree:issue:${issueNumber}`, kind: 'worktree', body: { issue: issueNumber, branch } },
+    async () => {
+      worktreePath = await git.ensureWorktree(issueNumber, branch);
+    },
+  );
+  if (!worktreePath) {
+    worktreePath = await git.ensureWorktree(issueNumber, branch);
+  }
+
+  if (!skipImplementer) {
+    const issue = await forge.getIssue(issueNumber);
+    if (!issue) return;
+    const settings = ctx.settings;
+    const adapter = createAdapter({
+      settings,
+      native,
+      spawn,
+      grokCommand: 'grok',
+      parentEnv: ctx.parentEnv,
+    });
+
+    await runJournalStep(
+      inbox,
+      { id: `implementer:issue:${issueNumber}`, kind: 'implementer', body: { issue: issueNumber, branch } },
+      async () => {
+        await adapter.run({
+          role: 'implementer',
+          prompt: buildPrompt(issue),
+          worktree: worktreePath,
+          timeoutMs: settings.limits.cycleDeadlineMs,
+          maxTurns: settings.limits.maxTurns,
+          write: true,
+        });
+      },
+    );
+  }
+
+  await runJournalStep(inbox, { id: pushId, kind: 'push', body: { branch, issue: issueNumber } }, async () => {
+    await git.pushBranch(branch, worktreePath);
+  });
+
+  await runJournalStep(inbox, { id: `pr:${branch}`, kind: 'pr', body: { branch, issue: issueNumber } }, async () => {
+    const existing = await forge.findPullRequestForBranch(branch);
+    if (existing) return;
+    await forge.createPullRequest({
+      branch,
+      title: `Issue #${issueNumber}`,
+      body: `Closes #${issueNumber}`,
+    });
+  });
 }
 
 const SHIPPED_HARNESS = 'grok';
@@ -396,6 +517,7 @@ async function runGrokProcess(
   args: string[],
   cwd: string,
   timeoutMs: number,
+  parentEnv?: NodeJS.ProcessEnv,
 ): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   return new Promise((resolve, reject) => {
     let stdout = '';
@@ -407,7 +529,10 @@ async function runGrokProcess(
       child?.kill('SIGTERM');
     }, timeoutMs);
 
-    child = spawn(command, args, { cwd });
+    child = spawn(command, args, {
+      cwd,
+      env: spawnChildEnv(parentEnv ?? process.env),
+    });
     child.stdout?.on('data', (chunk) => { stdout = appendCaptured(stdout, chunk); });
     child.stderr?.on('data', (chunk) => { stderr = appendCaptured(stderr, chunk); });
     child.on('error', (err) => {
@@ -454,7 +579,14 @@ async function grokDispatch(
       throw new Error('worktree flags are not allowed');
     }
 
-    const outcome = await runGrokProcess(deps.spawn, command, args, request.worktree, request.timeoutMs);
+    const outcome = await runGrokProcess(
+      deps.spawn,
+      command,
+      args,
+      request.worktree,
+      request.timeoutMs,
+      deps.parentEnv,
+    );
 
     if (outcome.timedOut) {
       return { ...bareError(), status: 'timeout' };
