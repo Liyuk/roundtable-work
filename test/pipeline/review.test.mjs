@@ -33,7 +33,7 @@ const SETTINGS = {
     maxTurns: 8,
     usagePausePercent: 90,
   },
-  merge: { autoPaths: [], testGlobs: ['test/**'], safetyPaths: [] },
+  merge: { autoPaths: [], testGlobs: ['test/**'], safetyPaths: [], requiredChecks: ['check'] },
   upgrade: { follow: false },
 };
 

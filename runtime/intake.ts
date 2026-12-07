@@ -162,7 +162,7 @@ export function buildPrompt(issue: IntakeIssue): string {
     .trim();
 }
 
-function pathMatches(pattern: string, filePath: string): boolean {
+export function pathMatches(pattern: string, filePath: string): boolean {
   if (pattern.endsWith("/**")) {
     const prefix = pattern.slice(0, -3);
     return filePath === prefix || filePath.startsWith(`${prefix}/`);

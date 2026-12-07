@@ -40,7 +40,7 @@ function validSettings(overrides = {}) {
       maxTurns: 8,
       usagePausePercent: 90,
     },
-    merge: { autoPaths: [], testGlobs: ['test/**'], safetyPaths: [] },
+    merge: { autoPaths: [], testGlobs: ['test/**'], safetyPaths: [], requiredChecks: ['check'] },
     upgrade: { follow: false },
     ...overrides,
   };
@@ -81,6 +81,16 @@ test('the five module files exist and their non-test line count is at most 3,000
     total += countLines(path);
   }
   assert.ok(total <= 3000, `module lines ${total}`);
+});
+
+test('empty merge.requiredChecks exits 78 and does not poll', async (t) => {
+  const layout = layoutFor(t);
+  const settings = validSettings({
+    merge: { autoPaths: [], testGlobs: ['test/**'], safetyPaths: [], requiredChecks: [] },
+  });
+  const { code, polled } = await runWith(layout, settings);
+  assert.equal(code, CONFIG_REFUSAL);
+  assert.equal(polled.value, false);
 });
 
 test('empty end-to-end command exits 78 and does not poll', async (t) => {

@@ -46,7 +46,7 @@ export function openInbox(root: string, { stateDir = defaultStateDir(root) } = {
   const rows = new Map<string, StoredRow>();
   const applied = new Set<string>();
 
-  for (const line of recoverJournal(file)) {
+  for (const line of readJsonlJournal(file, parseInboxLine)) {
     if (line.type === 'row') {
       rows.set(line.id, { id: line.id, kind: line.kind, body: line.body, at: line.at });
     } else {
@@ -115,12 +115,13 @@ export function openInbox(root: string, { stateDir = defaultStateDir(root) } = {
   };
 }
 
-function recoverJournal(file: string): Line[] {
+/** Load a JSONL journal, truncating a torn final line; corrupt middle lines throw. */
+export function readJsonlJournal<T>(file: string, parseLine: (slice: Buffer) => T): T[] {
   if (!existsSync(file)) return [];
   const buf = readFileSync(file);
   if (buf.length === 0) return [];
 
-  const out: Line[] = [];
+  const out: T[] = [];
   let start = 0;
   let validEnd = 0;
 
@@ -138,25 +139,20 @@ function recoverJournal(file: string): Line[] {
   }
 
   if (validEnd < buf.length) {
-    truncateJournal(file, validEnd);
+    truncateJsonlFile(file, validEnd);
   }
   return out;
 }
 
-function parseLine(slice: Buffer): Line {
-  let line: Line;
-  try {
-    line = JSON.parse(slice.toString('utf8')) as Line;
-  } catch (error) {
-    throw error;
-  }
+function parseInboxLine(slice: Buffer): Line {
+  const line = JSON.parse(slice.toString('utf8')) as Line;
   if (line.type !== 'row' && line.type !== 'applied') {
     throw new TypeError(`unknown inbox record type: ${(line as { type?: string }).type}`);
   }
   return line;
 }
 
-function truncateJournal(file: string, length: number) {
+function truncateJsonlFile(file: string, length: number) {
   const fd = openSync(file, 'r+');
   try {
     ftruncateSync(fd, length);
