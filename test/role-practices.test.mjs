@@ -103,7 +103,8 @@ test('rt-delegate no longer references the host-local skills directory and uses 
 
 test('rt-delegate locates the loader from its own script directory, not from the target workspace or RT_HOME', () => {
   const loaderLine = read('host/bin/rt-delegate').split('\n').find((l) => l.startsWith('loader='));
-  assert.match(loaderLine, /^loader="\$\(cd "\$\(dirname "\$\{BASH_SOURCE\[0\]\}"\)\/\.\.\/\.\." && pwd\)\/scripts\/role-practices\.mjs"/);
+  assert.match(loaderLine, /^loader="\$\(cd "\$\(dirname "\$self"\)\/\.\.\/\.\." && pwd\)\/scripts\/role-practices\.mjs"/);   // $self is BASH_SOURCE[0], resolved once through a link (#808)
+  assert.match(read('host/bin/rt-delegate'), /^self="\$\{BASH_SOURCE\[0\]\}"; if \[ -L "\$self" \]; then self="\$\(readlink "\$self"\)"; fi/m);
   assert.doesNotMatch(loaderLine, /\$wd\/scripts|\$RT_HOME\/\.\./);
   assert.ok(existsSync(join(root, 'host', 'bin', '..', '..', 'scripts', 'role-practices.mjs')));
 });

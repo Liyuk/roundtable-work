@@ -141,7 +141,9 @@ test('A1: the code dir (RT_CODE_DIR) is a read-only bind in writer and reader mo
 });
 
 // A2: no bwrap -> the role refuses to start. The fake pi never runs and nothing runs unsandboxed.
-test('A2: with bwrap absent, rt-agent refuses to start the role (non-zero, clear message, no unsandboxed run)', (t) => {
+const MAC_FALLBACK = process.platform === 'darwin' && spawnSync('sh', ['-c', 'command -v sandbox-exec'], { encoding: 'utf8' }).status === 0;
+test('A2: with bwrap absent, rt-agent refuses to start the role (non-zero, clear message, no unsandboxed run)',
+  { skip: MAC_FALLBACK ? 'macOS runs the role under sandbox-exec when bwrap is missing (#808)' : false }, (t) => {
   for (const role of ['developer', 'reviewer']) {
     const f = fakeLoop(t, 'pi');
     const { r, out } = runAgent(f, role, { bwrap: join(f.root, 'no-such-bwrap') });

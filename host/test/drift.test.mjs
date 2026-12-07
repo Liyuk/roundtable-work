@@ -19,7 +19,7 @@ const DRIVER = `import sys, json
 sys.path.insert(0, sys.argv[1])
 import drift
 a = json.loads(sys.argv[2])
-print(json.dumps(drift.check(a["home"], a["repo"], a["state"], a["logs"], a["now"], a.get("alert"))))`;
+print(json.dumps(drift.check(a["home"], a["repo"], a["state"], a["logs"], a["now"], a.get("alert"), a.get("stall"))))`;
 
 function put(base, rel, content) {
   const p = join(base, rel);
@@ -43,8 +43,8 @@ function fixture(t) {
 }
 
 // Runs drift.check in Python with the given clock and returns the drifted file list.
-function check(f, now, alert) {
-  const args = JSON.stringify({ home: f.home, repo: f.repo, state: f.state, logs: f.logs, now, alert });
+function check(f, now, alert, stall) {
+  const args = JSON.stringify({ home: f.home, repo: f.repo, state: f.state, logs: f.logs, now, alert, stall });
   const r = spawnSync('python3', ['-c', DRIVER, host, args], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout);
@@ -130,4 +130,17 @@ test('RT_DRIFT_ALERT_CMD runs once with the drifted files when the ledger line i
   check(f, T0 + 24 * HOUR, alert);
   check(f, T0 + 25 * HOUR, alert);
   assert.equal(readFileSync(alerts, 'utf8'), 'bin/rt-x\n');
+});
+
+test('a stale copy raises the stall alert on first detection (no 24h wait), once per episode, with relative names only', (t) => {
+  const f = fixture(t);
+  const alerts = join(f.root, 'stall.txt');
+  put(f.home, 'rt-work.sh', 'echo stale\n');
+  const stall = `printf '%s|%s\\n' "$RT_STALL_KIND" "$RT_DRIFT_FILES" >> ${alerts}`;
+  assert.deepEqual(check(f, T0, undefined, stall), ['rt-work.sh']);
+  assert.equal(ledger(f).length, 0);
+  check(f, T0 + HOUR, undefined, stall);
+  const out = readFileSync(alerts, 'utf8');
+  assert.equal(out, 'host-drift|rt-work.sh\n');
+  assert.ok(!out.includes(f.root));
 });

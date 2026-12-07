@@ -43,7 +43,8 @@ ts=$(date +%Y%m%d-%H%M%S)
 logdir="$RT_HOME/logs/delegate"; mkdir -p "$logdir"
 log="$logdir/$(basename "$wd")-$role-$ts.log"
 echo "[rt-delegate] $(date +%Y-%m-%dT%H:%M:%S%z) role=$role wd=$wd card=$card harness=$HARNESS model=$MODEL log=$log" >&2
-loader="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/role-practices.mjs"  # repo-relative, resolved before cd: the target workspace has no scripts/
+self="${BASH_SOURCE[0]}"; if [ -L "$self" ]; then self="$(readlink "$self")"; fi   # a linked loop home (#808): resolve into the checkout
+loader="$(cd "$(dirname "$self")/../.." && pwd)/scripts/role-practices.mjs"  # repo-relative, resolved before cd: the target workspace has no scripts/
 cd "$wd" || exit 2
 focus=""
 if [ "$role" = reviewer ]; then

@@ -255,7 +255,7 @@ ISSUE_LABELS=$("$GH" issue view "$n" -R "$RT_REPO" --json labels --jq '.labels[]
 ISSUE_BODY=$("$GH" issue view "$n" -R "$RT_REPO" --json body --jq .body 2>/dev/null || true)
 has_label(){ printf '%s\n' "$ISSUE_LABELS" | grep -qx "$1"; }
 
-log "worker start pid=$$ slot=${RT_SLOT:-0} base=$BASE harness=$HARNESS_EFF model=$CHIEF_MODEL window=$("$RT_CODE_DIR/bin/rt-window")$([ "$GATE_ONLY" = 1 ] && echo ' mode=gate-only')"
+log "worker start pid=$$ slot=${RT_SLOT:-0} base=$BASE harness=$HARNESS_EFF model=$CHIEF_MODEL host=$(cat "$RT_HOME/state/host-commit" 2>/dev/null || echo none) window=$("$RT_CODE_DIR/bin/rt-window")$([ "$GATE_ONLY" = 1 ] && echo ' mode=gate-only')"
 { git -C "$REPO_DIR" fetch -q origin 2>/dev/null || { sleep 2; git -C "$REPO_DIR" fetch -q origin 2>/dev/null; }; } && sync_main || log "WARN git fetch failed"   # retry once: parallel workers share the repo
 "$RT_CODE_DIR/bin/rt-wt" "$n" "$BASE" >/dev/null || { log "worktree setup failed"; setstatus "$n" error 0 "worktree setup failed"; exit 1; }
 mkdir -p "$SD" "$WT/.roundtable/tickets" "$WT/.roundtable/scratch"

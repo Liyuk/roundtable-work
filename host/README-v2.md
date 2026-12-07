@@ -45,6 +45,7 @@ Standing roles: `chief`, `researcher`, `developer`, `fixer`, `reviewer`, `verifi
 `host/link-home.sh <RT_HOME>` links those files (and the modules they import) to this repo's `host/` files instead of copying them, so a fresh home has no drift. It is idempotent.
 If a target is a real file, it refuses and changes nothing; move that copy aside by hand, then re-run.
 Links follow the repo checkout, so a checkout that differs from `origin/main` shows as drift.
+Refresh (#808): when no worker is running, each scheduler cycle fetches the repo, fast-forwards its `main` to `origin/main` (if clean), and runs `host/link-home.sh` with `RT_LINK_REPLACE=1`, which moves a real copy to `state/host-copies/`. The commit is written to `state/host-commit` and logged to `logs/sched.log`; each `worker start` line carries it as `host=`. If the scheduler's own `rt-sched.py` changed, it re-execs. Drift that is present at the first check also runs `$RT_STALL_ALERT_CMD` once (`RT_STALL_KIND=host-drift`, `RT_DRIFT_FILES` as relative names), without waiting for the 24h ledger.
 
 ## Gate 2 (high-risk second pass)
 Gate 2 is the second pass of the reviewer role (`bin/rt-xcheck`, reviewer model from `rt-window --model reviewer`). It runs only when `bin/rt-risk <wt> origin/<base> <issue-title>` prints a reason; a low-risk diff gets one review pass (Gate 1) only. Triggers, checked in this order:

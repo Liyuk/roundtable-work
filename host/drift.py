@@ -2,6 +2,8 @@
 
 check() returns the drifted files. Drift that stays continuous for ALERT_AFTER seconds (a clean check resets it) appends
 one line to logs/drift-ledger.jsonl and runs the optional $RT_DRIFT_ALERT_CMD once (RT_DRIFT_FILES is set for it).
+The first check that finds drift also runs the optional stall alert $RT_STALL_ALERT_CMD once per episode (#808; RT_STALL_KIND=host-drift,
+RT_DRIFT_FILES are relative names), without waiting for ALERT_AFTER.
 """
 import glob
 import json
@@ -29,7 +31,7 @@ def drifted(home, repo, ref="origin/main"):
     return sorted(n for n in names if _deployed_bytes(home, n) != _ref_bytes(repo, ref, n))
 
 
-def check(home, repo, state, logs, now, alert_cmd=None):
+def check(home, repo, state, logs, now, alert_cmd=None, stall_cmd=None):
     files = drifted(home, repo)
     path = os.path.join(state, "drift.json")
     if not files:
@@ -37,6 +39,11 @@ def check(home, repo, state, logs, now, alert_cmd=None):
             os.remove(path)
         return files
     st = json.load(open(path)) if os.path.exists(path) else {"since": now, "ledgered": False}
+    if not st.get("stalled") and subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "-q", "origin/main"], capture_output=True).returncode == 0:
+        st["stalled"] = True   # only against a real origin/main: without one every file reads as drift
+        if stall_cmd:
+            subprocess.run(stall_cmd, shell=True, cwd="/", timeout=60, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, RT_STALL_KIND="host-drift", RT_DRIFT_FILES=",".join(files)))
     if not st["ledgered"] and now - st["since"] >= ALERT_AFTER:
         with open(os.path.join(logs, "drift-ledger.jsonl"), "a") as f:
             f.write(json.dumps({"epoch": now, "since": st["since"], "files": files}) + "\n")

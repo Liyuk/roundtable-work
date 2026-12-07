@@ -37,6 +37,19 @@ def load_cfg():
     return cfg
 
 
+def notify_env():  # box-local: the webhook secrets live in $RT_HOME/.notify.env and go to the outbox-bridge child only
+    e = dict(os.environ)
+    try:
+        for line in open(os.path.join(RT_HOME, ".notify.env"), encoding="utf-8"):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                e[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return e
+
+
 CFG = load_cfg()
 REPO = os.environ.get("RT_REPO") or CFG.get("RT_REPO", "Liyuk/roundtable-work")
 HANDS_OFF = {int(x) for x in re.split(r"[\s,]+", os.environ.get("RT_HANDS_OFF_PRS", CFG.get("RT_HANDS_OFF_PRS", ""))) if x.isdigit()}
@@ -153,7 +166,7 @@ def main(argv):
     if needs_close:
         gh(["pr", "edit", str(num), "-R", REPO, "--body-file", "-"], inp=(body.rstrip() + "\n\nCloses #%d\n" % n))
     # The squash goes through the durable outbox (enqueue, then gh); explicit body: no Co-authored-by trailers
-    r = subprocess.run(["node", os.path.join(HERE, "..", "outbox-bridge.mjs"), RT_HOME, REPO, "merge", str(n or ""), str(num), sha, "1" if g.get("risk") else "0"], capture_output=True, text=True)
+    r = subprocess.run(["node", os.path.join(HERE, "..", "outbox-bridge.mjs"), RT_HOME, REPO, "merge", str(n or ""), str(num), sha, "1" if g.get("risk") else "0"], capture_output=True, text=True, env=notify_env())
     if r.returncode != 0:
         out(1, "ERROR: merge via outbox failed: %s" % r.stderr.strip()[:200])
     v = json.loads(gh(["pr", "view", str(num), "-R", REPO, "--json", "state,mergeCommit"]).stdout)
