@@ -84,6 +84,7 @@ function makeHarness(layout, issueNumber, parentNumber, { reviewerResult }) {
     roleRuns: 0,
     reviewerCalls: 0,
     implementerCalls: 0,
+    checkedOutHead: null,
     headSha: IMPLEMENTER_HEAD,
     pullRequests: [],
     issues: new Map([
@@ -142,6 +143,10 @@ function makeHarness(layout, issueNumber, parentNumber, { reviewerResult }) {
       mkdirSync(worktree, { recursive: true });
       return worktree;
     },
+    checkoutHead: async (wt, headSha) => {
+      assert.equal(wt, worktree);
+      state.checkedOutHead = headSha;
+    },
     pushBranch: async () => {},
   };
 
@@ -179,13 +184,16 @@ test('a separate reviewer run journals a verdict keyed by head', async (t) => {
   });
 
   assert.equal(harness.state.reviewerCalls, 1);
+  assert.equal(harness.state.checkedOutHead, IMPLEMENTER_HEAD);
   const inbox = openInbox(layout.workspace);
   const reviewRow = inbox.row(reviewJournalId(IMPLEMENTER_HEAD));
+  const implRunRow = inbox.row('implementer:run:81');
   assert.ok(reviewRow);
+  assert.ok(implRunRow);
   assert.equal(reviewRow.body.verdict, 'pass');
-  assert.equal(reviewRow.body.runId, 'run-reviewer-other');
-  assert.equal(reviewRow.body.implementerRunId, IMPLEMENTER_RUN);
-  assert.equal(reviewPassesMergeGate(reviewRow, IMPLEMENTER_RUN), true);
+  assert.notEqual(reviewRow.body.runId, implRunRow.body.runId);
+  assert.equal(reviewRow.body.implementerRunId, implRunRow.body.runId);
+  assert.equal(reviewPassesMergeGate(reviewRow, implRunRow.body.runId), true);
 });
 
 test('a matching implementer runId does not satisfy the merge review gate', () => {
@@ -279,6 +287,7 @@ test('a new head can be reviewed after the branch advances', async (t) => {
 
   await runReviewerPullRequest(ctx, 83);
   assert.equal(harness.state.reviewerCalls, 2);
+  assert.equal(harness.state.checkedOutHead, heads[1]);
   assert.ok(openInbox(layout.workspace).row(reviewJournalId(heads[1])));
 });
 
@@ -325,6 +334,7 @@ test('reviewer adapter invocations use dontAsk, sandbox, and write false', async
     native: { run: async () => implementerResult },
   }, 84);
 
+  assert.equal(harness.state.checkedOutHead, IMPLEMENTER_HEAD);
   const reviewerCall = harness.calls.find((call) => call.args.includes('dontAsk'));
   assert.ok(reviewerCall);
   assert.ok(reviewerCall.args.includes('--sandbox'));

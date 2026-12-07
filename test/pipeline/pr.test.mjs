@@ -151,6 +151,10 @@ function makeHarness(layout, issueNumber, parentNumber) {
       mkdirSync(worktree, { recursive: true });
       return worktree;
     },
+    checkoutHead: async (wt, headSha) => {
+      assert.equal(wt, worktree);
+      state.checkedOutHead = headSha;
+    },
     pushBranch: async (b, wt) => {
       assert.equal(b, branch);
       assert.equal(wt, worktree);

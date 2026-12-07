@@ -25,6 +25,7 @@ export interface ForgeClient {
 export interface GitClient {
   ensureWorktree(issue: number, branch: string): Promise<string>;
   pushBranch(branch: string, worktree: string): Promise<void>;
+  checkoutHead(worktree: string, head: string): Promise<void>;
 }
 
 export type PollContext = PollHook & {

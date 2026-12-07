@@ -484,6 +484,7 @@ export async function runReviewerPullRequest(ctx: RunContext, issueNumber: numbe
   });
 
   const worktreePath = await git.ensureWorktree(issueNumber, branch);
+  await git.checkoutHead(worktreePath, head);
   const result = await adapter.run({
     role: 'reviewer',
     prompt: buildReviewPrompt(issue, { branch, head }),
@@ -566,6 +567,10 @@ function bareError(runId = ''): RoleResult {
     evidence: [],
     usage: null,
   };
+}
+
+function withAdapterRunId(runId: string, result: RoleResult): RoleResult {
+  return { ...result, runId };
 }
 
 function isString(value: unknown): value is string {
@@ -697,6 +702,7 @@ async function grokDispatch(
   deps: CreateAdapterDeps,
   request: RoleRequest,
 ): Promise<RoleResult> {
+  const runId = randomUUID();
   const { model } = assertDispatchTarget(deps.settings, request.role);
   const command = deps.grokCommand ?? 'grok';
   const safetyPaths = deps.settings.merge?.safetyPaths ?? [];
@@ -736,29 +742,29 @@ async function grokDispatch(
     );
 
     if (outcome.timedOut) {
-      return { ...bareError(), status: 'timeout' };
+      return withAdapterRunId(runId, { ...bareError(), status: 'timeout' });
     }
 
     const merged = `${outcome.stdout}\n${outcome.stderr}`;
     if (outcome.code !== 0) {
       if (isWeeklyLimit(merged)) {
-        return { ...bareError(), status: 'budget' };
+        return withAdapterRunId(runId, { ...bareError(), status: 'budget' });
       }
-      return bareError();
+      return withAdapterRunId(runId, bareError());
     }
 
     let parsed: unknown;
     try {
       parsed = JSON.parse(outcome.stdout);
     } catch {
-      return bareError();
+      return withAdapterRunId(runId, bareError());
     }
 
     if (!validateRoleResult(parsed)) {
-      return bareError(isString((parsed as Record<string, unknown>)?.runId) ? String((parsed as Record<string, unknown>).runId) : '');
+      return withAdapterRunId(runId, bareError());
     }
 
-    return parsed;
+    return withAdapterRunId(runId, parsed);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }
