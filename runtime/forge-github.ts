@@ -1,0 +1,392 @@
+/** Production GitHub forge client via the host `gh` binary (parent env token only). */
+import { execFile as execFileCb } from 'node:child_process';
+import { mkdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+import type {
+  CompletionForge,
+  ForgeCheckRun,
+  ForgePullRequest,
+} from './completion.ts';
+import {
+  defaultBranchPhase,
+  parseRequirementNumber,
+  pollMergeRequiredCheckNames,
+  stripHtmlComments,
+  type ForgeIssue,
+} from './intake.ts';
+import { loadSettings } from './pipeline.ts';
+
+const execFile = promisify(execFileCb);
+const BUF = 16 * 1024 * 1024;
+
+export type ForgeGitHubOptions = {
+  workspace: string;
+  gh?: string;
+  env?: NodeJS.ProcessEnv;
+};
+
+type RepoView = { owner: string; repo: string; defaultBranch: string };
+
+type GhIssue = {
+  number: number;
+  body: string;
+  labels: { name: string }[];
+  state?: string;
+};
+
+type GhPr = {
+  number: number;
+  body: string;
+  headRefName: string;
+  headRefOid: string;
+  isDraft: boolean;
+  mergedAt: string | null;
+  mergeCommit?: { oid: string } | null;
+};
+
+type RawCheckRun = {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  id: number;
+  started_at?: string;
+};
+
+function ghErrText(err: unknown): string {
+  if (!err || typeof err !== 'object') return String(err);
+  const e = err as { stderr?: string | Buffer; message?: string };
+  return String(e.stderr ?? e.message ?? err);
+}
+
+function isGhNotFound(err: unknown): boolean {
+  return /HTTP 404|\b404\b|Not Found/i.test(ghErrText(err));
+}
+
+function encodeRepoPath(path: string): string {
+  return path.split('/').filter(Boolean).map(encodeURIComponent).join('/');
+}
+
+function parseParentNumber(body: string): number | null {
+  const match = body.match(/^Parent:\s*#(\d+)\s*$/im);
+  if (!match) return null;
+  const num = Number(match[1]);
+  return Number.isFinite(num) ? num : null;
+}
+
+function issueMatchesParent(body: string, requirement: number): boolean {
+  const text = stripHtmlComments(body);
+  return parseRequirementNumber(text) === requirement || parseParentNumber(text) === requirement;
+}
+
+function newerCheckRun(a: RawCheckRun, b: RawCheckRun): boolean {
+  if (a.started_at && b.started_at) return a.started_at > b.started_at;
+  return a.id > b.id;
+}
+
+function dedupeCheckRuns(runs: RawCheckRun[]): ForgeCheckRun[] {
+  const byName = new Map<string, RawCheckRun>();
+  for (const run of runs) {
+    const prev = byName.get(run.name);
+    if (!prev || newerCheckRun(run, prev)) byName.set(run.name, run);
+  }
+  return [...byName.values()].map((r) => ({
+    name: r.name,
+    status: r.status as ForgeCheckRun['status'],
+    conclusion: r.conclusion as ForgeCheckRun['conclusion'],
+    runId: String(r.id),
+  }));
+}
+
+async function run(
+  cmd: string,
+  args: string[],
+  opts: ForgeGitHubOptions,
+  cwd?: string,
+): Promise<string> {
+  const { stdout } = await execFile(cmd, args, {
+    cwd: cwd ?? opts.workspace,
+    env: opts.env ?? process.env,
+    maxBuffer: BUF,
+  });
+  return stdout;
+}
+
+async function gh(args: string[], opts: ForgeGitHubOptions, cwd?: string): Promise<string> {
+  return run(opts.gh ?? 'gh', args, opts, cwd);
+}
+
+async function ghJson<T>(args: string[], opts: ForgeGitHubOptions, cwd?: string): Promise<T> {
+  return JSON.parse(await gh(args, opts, cwd)) as T;
+}
+
+function mapIssue(raw: GhIssue): ForgeIssue {
+  return { number: raw.number, body: raw.body, labels: raw.labels.map((l) => l.name) };
+}
+
+function mapPr(raw: GhPr): ForgePullRequest {
+  return {
+    number: raw.number,
+    headSha: raw.headRefOid,
+    headRef: raw.headRefName,
+    draft: raw.isDraft,
+    merged: raw.mergedAt != null,
+    body: raw.body,
+  };
+}
+
+export async function createForgeClient(opts: ForgeGitHubOptions): Promise<CompletionForge> {
+  let repoView: RepoView | null = null;
+  const repo = async (): Promise<RepoView> => {
+    if (repoView) return repoView;
+    const row = await ghJson<{ nameWithOwner: string; defaultBranchRef: { name: string } }>(
+      ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef'],
+      opts,
+    );
+    const [owner, name] = row.nameWithOwner.split('/');
+    repoView = { owner, repo: name, defaultBranch: row.defaultBranchRef.name };
+    return repoView;
+  };
+
+  const apiPath = async (tail: string) => {
+    const r = await repo();
+    return `repos/${r.owner}/${r.repo}/${tail}`;
+  };
+
+  const defaultOid = async (): Promise<string> => {
+    const r = await repo();
+    const ref = await ghJson<{ object: { oid: string } }>(
+      ['api', `repos/${r.owner}/${r.repo}/git/ref/heads/${r.defaultBranch}`, '--method', 'GET'],
+      opts,
+    );
+    return ref.object.oid;
+  };
+
+  const headQualifier = async (branch: string) => {
+    const r = await repo();
+    return `${r.owner}:${branch}`;
+  };
+
+  const remoteBranchExists = async (branch: string): Promise<boolean> => {
+    try {
+      await run('git', ['-C', opts.workspace, 'show-ref', '--verify', '--quiet', `refs/remotes/origin/${branch}`], opts);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const fetchAllCheckRuns = async (headSha: string): Promise<RawCheckRun[]> => {
+    const runs: RawCheckRun[] = [];
+    const base = await apiPath(`commits/${headSha}/check-runs`);
+    for (let page = 1; ; page += 1) {
+      const path = `${base}?per_page=100&page=${page}`;
+      const raw = await ghJson<{ check_runs: RawCheckRun[] }>(['api', path, '--method', 'GET'], opts);
+      runs.push(...raw.check_runs);
+      if (raw.check_runs.length < 100) break;
+    }
+    return runs;
+  };
+
+  const searchIssues = async (search: string): Promise<Array<{ number: number; body: string; state: string }>> => (
+    ghJson(
+      ['issue', 'list', '--state', 'all', '--search', search, '--json', 'number,body,state', '--limit', '100', '--paginate'],
+      opts,
+    )
+  );
+
+  return {
+    async listOpenIssues() {
+      const rows = await ghJson<GhIssue[]>(['issue', 'list', '--state', 'open', '--json', 'number,body,labels'], opts);
+      return rows.map(mapIssue);
+    },
+
+    async getIssue(number: number) {
+      try {
+        const row = await ghJson<GhIssue>(['issue', 'view', String(number), '--json', 'number,body,labels,state'], opts);
+        return mapIssue(row);
+      } catch {
+        return null;
+      }
+    },
+
+    async addComment(number: number, body: string) {
+      await gh(['issue', 'comment', String(number), '--body', body], opts);
+    },
+
+    async findPullRequestForBranch(branch: string) {
+      const head = await headQualifier(branch);
+      const rows = await ghJson<Array<{ number: number; headRefOid: string }>>(
+        ['pr', 'list', '--head', head, '--state', 'all', '--json', 'number,headRefOid', '--limit', '1'],
+        opts,
+      );
+      const hit = rows[0];
+      return hit ? { number: hit.number, headSha: hit.headRefOid } : null;
+    },
+
+    async createPullRequest(input: { branch: string; title: string; body: string }) {
+      const url = await gh(
+        ['pr', 'create', '--head', input.branch, '--title', input.title, '--body', input.body],
+        opts,
+      );
+      const num = Number((url.match(/\/(\d+)\s*$/) ?? [])[1]);
+      if (!Number.isFinite(num)) throw new Error('pull request create did not return a number');
+      return { number: num };
+    },
+
+    async getPullRequest(number: number) {
+      try {
+        const row = await ghJson<GhPr>(
+          ['pr', 'view', String(number), '--json', 'number,body,headRefName,headRefOid,isDraft,mergedAt'],
+          opts,
+        );
+        return mapPr(row);
+      } catch {
+        return null;
+      }
+    },
+
+    async getPullRequestDiff(number: number) {
+      return gh(['pr', 'diff', String(number)], opts);
+    },
+
+    async listPullRequestFiles(number: number) {
+      const row = await ghJson<{ files: Array<{ path: string }> }>(
+        ['pr', 'view', String(number), '--json', 'files'],
+        opts,
+      );
+      return row.files.map((f) => f.path);
+    },
+
+    async listCheckRuns(headSha: string) {
+      return dedupeCheckRuns(await fetchAllCheckRuns(headSha));
+    },
+
+    async listDefaultBranchCheckRuns() {
+      return this.listCheckRuns(await defaultOid());
+    },
+
+    async isDefaultBranchGreen() {
+      const settings = await loadSettings(opts.workspace);
+      const required = pollMergeRequiredCheckNames(settings);
+      const checks = await this.listDefaultBranchCheckRuns();
+      const phase = defaultBranchPhase(checks, required);
+      if (phase === 'green') return true;
+      if (phase === 'red') return false;
+      try {
+        const sha = await defaultOid();
+        const path = await apiPath(`commits/${sha}/status`);
+        const row = await ghJson<{ state: string }>(['api', path, '--method', 'GET'], opts);
+        return row.state === 'success';
+      } catch {
+        return false;
+      }
+    },
+
+    async isPullRequestMerged(number: number) {
+      const pr = await this.getPullRequest(number);
+      return pr?.merged ?? false;
+    },
+
+    async squashMerge(number: number, expectedHead: string) {
+      await gh(['pr', 'merge', String(number), '--squash', '--match-head-commit', expectedHead], opts);
+    },
+
+    async fileExistsOnDefaultBranch(path: string) {
+      const r = await repo();
+      const encoded = encodeRepoPath(path);
+      const url = `repos/${r.owner}/${r.repo}/contents/${encoded}?ref=${encodeURIComponent(r.defaultBranch)}`;
+      try {
+        await gh(['api', url, '--method', 'GET'], opts);
+        return true;
+      } catch (err) {
+        if (isGhNotFound(err)) return false;
+        throw err;
+      }
+    },
+
+    async defaultBranchContains(commit: string) {
+      const sha = await defaultOid();
+      const path = await apiPath(`compare/${sha}...${commit}`);
+      const row = await ghJson<{ status: string }>(['api', path, '--method', 'GET'], opts);
+      return row.status === 'identical' || row.status === 'behind';
+    },
+
+    async getSquashCommitSha(pull: number, _head: string) {
+      const row = await ghJson<GhPr>(
+        ['pr', 'view', String(pull), '--json', 'mergeCommit'],
+        opts,
+      );
+      return row.mergeCommit?.oid ?? null;
+    },
+
+    async prepareRevertBranch(mergeSha: string) {
+      const r = await repo();
+      const branch = `rt/revert-${mergeSha.slice(0, 7)}`;
+      await run('git', ['-C', opts.workspace, 'fetch', 'origin'], opts);
+      if (await remoteBranchExists(branch)) {
+        const headSha = (await run('git', ['-C', opts.workspace, 'rev-parse', `refs/remotes/origin/${branch}`], opts)).trim();
+        return { branch, headSha };
+      }
+      const stateDir = join(opts.workspace, '.roundtable', 'state');
+      const prepRoot = join(stateDir, 'revert-prep');
+      await mkdir(prepRoot, { recursive: true });
+      const prepDir = join(prepRoot, branch.replace(/\//g, '_'));
+      await run('git', ['-C', opts.workspace, 'worktree', 'add', '-B', branch, prepDir, `origin/${r.defaultBranch}`], opts);
+      try {
+        const gitUser = ['-c', 'user.email=roundtable@invalid', '-c', 'user.name=roundtable'];
+        await run('git', [...gitUser, '-C', prepDir, 'revert', '--no-edit', mergeSha], opts);
+        const headSha = (await run('git', ['-C', prepDir, 'rev-parse', 'HEAD'], opts)).trim();
+        await run('git', [...gitUser, '-C', prepDir, 'push', 'origin', `HEAD:refs/heads/${branch}`], opts);
+        return { branch, headSha };
+      } finally {
+        try {
+          await run('git', ['-C', opts.workspace, 'worktree', 'remove', '--force', prepDir], opts);
+        } catch {
+          await rm(prepDir, { recursive: true, force: true });
+        }
+      }
+    },
+
+    async rerunWorkflowRun(runId: string) {
+      await gh(['run', 'rerun', runId], opts);
+    },
+
+    async listChildIssues(requirement: number) {
+      const queries = [
+        `"Requirement: #${requirement}" in:body`,
+        `"Parent: #${requirement}" in:body`,
+      ];
+      const byNumber = new Map<number, { number: number; open: boolean }>();
+      for (const search of queries) {
+        const rows = await searchIssues(search);
+        for (const row of rows) {
+          if (!issueMatchesParent(row.body, requirement)) continue;
+          byNumber.set(row.number, { number: row.number, open: row.state === 'OPEN' });
+        }
+      }
+      return [...byNumber.values()];
+    },
+
+    async closeIssue(number: number) {
+      await gh(['issue', 'close', String(number)], opts);
+    },
+
+    async createIssue(input: { title: string; body: string; labels: readonly string[] }) {
+      const args = ['issue', 'create', '--title', input.title, '--body', input.body];
+      for (const label of input.labels) args.push('--label', label);
+      const url = await gh(args, opts);
+      const num = Number((url.match(/\/(\d+)\s*$/) ?? [])[1]);
+      if (!Number.isFinite(num)) throw new Error('issue create did not return a number');
+      return { number: num };
+    },
+
+    async addLabels(number: number, labels: readonly string[]) {
+      if (!labels.length) return;
+      const args = ['issue', 'edit', String(number)];
+      for (const label of labels) args.push('--add-label', label);
+      await gh(args, opts);
+    },
+  };
+}

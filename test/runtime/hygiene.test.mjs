@@ -74,6 +74,12 @@ test('runtime code never shells out or touches the network', async () => {
       assert.match(text, /node:child_process/);
       assert.match(text, /spawn\(/);
       assert.doesNotMatch(text, /\bexec(File)?\(|shell:/);
+    } else if (file === 'runtime/forge-github.ts' || file === 'runtime/git-github.ts') {
+      // D13b production forge/git clients invoke gh and git with argument arrays only; token stays in the parent env.
+      assert.match(text, /node:child_process/);
+      assert.match(text, /execFile/);
+      assert.doesNotMatch(text, /\bexec\(/);
+      assert.doesNotMatch(text, /shell:/);
     } else assert.doesNotMatch(text, /child_process/, file);
     assert.doesNotMatch(text, /\bgh\s+(issue|pr|api|repo|release|label)\b/, file);
     assert.doesNotMatch(text, /node:(https?|net|dgram|tls)\b|\bfetch\(/, file);
