@@ -129,12 +129,18 @@ function byAge(a: IssueCard, b: IssueCard): number {
   return a.number - b.number;
 }
 
+/** Exact name, or GitHub Actions matrix suffix (`check` ↔ `check (ubuntu-latest)`). */
+export function matchesRequiredCheck(checkName: string, required: string): boolean {
+  return checkName === required || checkName.startsWith(`${required} (`);
+}
+
 export function checksPhase(checks: CheckCard[], required: readonly string[]): 'pending' | 'red' | 'green' {
   if (!required.length) return 'green';
   for (const name of required) {
-    const hit = checks.find((check) => check.name === name);
-    if (!hit || hit.status !== 'completed') return 'pending';
-    if (hit.conclusion !== 'success') return 'red';
+    const hits = checks.filter((check) => matchesRequiredCheck(check.name, name));
+    if (!hits.length) return 'pending';
+    if (hits.some((check) => check.status !== 'completed')) return 'pending';
+    if (hits.some((check) => check.conclusion !== 'success')) return 'red';
   }
   return 'green';
 }
