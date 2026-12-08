@@ -6,8 +6,11 @@ import { delimiter, join, relative, resolve } from 'node:path';
 
 import {
   buildPrompt,
+  implementerFailsSinceReset,
+  implementerGeneration,
   INBOX_KIND,
   poll,
+  releaseClaimsForIssue,
   type ForgeClient,
   type ForgeIssue,
   type GitClient,
@@ -567,40 +570,47 @@ export async function runLoop(ctx: RunContext): Promise<number> {
 const IMPLEMENTER_BLOCK_COMMENT =
   'Roundtable: the implementer failed repeatedly. This issue is rt:blocked until owner intervention.';
 
-function implementerFailCount(inbox: InboxHandle, issueNumber: number): number {
-  return inbox.rows().filter(
-    (row) => row.kind === INBOX_KIND.implementerFail && row.body.issue === issueNumber,
-  ).length;
+function implementerStepId(issueNumber: number, generation: number): string {
+  return generation === 0
+    ? `implementer:issue:${issueNumber}`
+    : `implementer:issue:${issueNumber}:${generation}`;
 }
 
-function releaseIssueClaim(inbox: InboxHandle, issueNumber: number): void {
-  const claimId = `claim:issue:${issueNumber}`;
-  if (inbox.row(claimId) && !inbox.applied(claimId)) inbox.markApplied(claimId);
+function implementerFailRowId(issueNumber: number, generation: number, n: number): string {
+  return generation === 0
+    ? `implementer:fail:${issueNumber}:${n}`
+    : `implementer:fail:${issueNumber}:${generation}:${n}`;
+}
+
+function implementerBlockId(issueNumber: number, generation: number): string {
+  return generation === 0
+    ? `block:implementer:${issueNumber}`
+    : `block:implementer:${issueNumber}:${generation}`;
 }
 
 async function blockImplementerAtCap(
   ctx: RunContext,
   issueNumber: number,
   cap: number,
+  generation: number,
 ): Promise<void> {
   const forge = ctx.forge as ForgeClient & {
     addLabels?(number: number, labels: string[]): Promise<void>;
   };
   const workspace = ctx.workspace as string;
   const inbox = openInbox(workspace);
-  const blockId = `block:implementer:${issueNumber}`;
+  const blockId = implementerBlockId(issueNumber, generation);
   if (!inbox.row(blockId)) {
     inbox.append({
       id: blockId,
       kind: 'implementer_blocked',
-      body: { issue: issueNumber, cap },
+      body: { issue: issueNumber, cap, generation },
     });
     await forge.addComment(issueNumber, IMPLEMENTER_BLOCK_COMMENT);
     if (forge.addLabels) await forge.addLabels(issueNumber, ['rt:blocked']);
   }
-  const implId = `implementer:issue:${issueNumber}`;
-  inbox.markApplied(implId);
-  releaseIssueClaim(inbox, issueNumber);
+  inbox.markApplied(implementerStepId(issueNumber, generation));
+  releaseClaimsForIssue(inbox, issueNumber);
 }
 
 export async function runImplementerPullRequest(ctx: RunContext, issueNumber: number): Promise<void> {
@@ -630,12 +640,13 @@ export async function runImplementerPullRequest(ctx: RunContext, issueNumber: nu
 
   const settings = ctx.settings;
   const cap = settings.limits.implementerAttempts ?? DEFAULT_IMPLEMENTER_ATTEMPTS;
-  const implId = `implementer:issue:${issueNumber}`;
+  const generation = implementerGeneration(inbox, issueNumber);
+  const implId = implementerStepId(issueNumber, generation);
 
   if (!skipImplementer) {
-    const failsBeforeRun = implementerFailCount(inbox, issueNumber);
+    const failsBeforeRun = implementerFailsSinceReset(inbox, issueNumber);
     if (failsBeforeRun >= cap) {
-      await blockImplementerAtCap(ctx, issueNumber, cap);
+      await blockImplementerAtCap(ctx, issueNumber, cap, generation);
       return;
     }
 
@@ -662,14 +673,14 @@ export async function runImplementerPullRequest(ctx: RunContext, issueNumber: nu
         write: true,
       });
       if (result.status !== 'ok') {
-        const priorFails = implementerFailCount(inbox, issueNumber);
+        const priorFails = implementerFailsSinceReset(inbox, issueNumber);
         inbox.append({
-          id: `implementer:fail:${issueNumber}:${priorFails + 1}`,
+          id: implementerFailRowId(issueNumber, generation, priorFails + 1),
           kind: INBOX_KIND.implementerFail,
           body: implementerFailBody(issueNumber, result),
         });
         if (priorFails + 1 >= cap) {
-          await blockImplementerAtCap(ctx, issueNumber, cap);
+          await blockImplementerAtCap(ctx, issueNumber, cap, generation);
         }
         return;
       }

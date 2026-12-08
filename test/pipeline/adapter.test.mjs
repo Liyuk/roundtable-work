@@ -4,12 +4,15 @@ import { mkdtemp, mkdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { openInbox } from '../../runtime/inbox.ts';
+import { poll } from '../../runtime/intake.ts';
 import {
   assertDispatchTarget,
   appendCaptured,
   createAdapter,
   implementerFailBody,
   ROLE_PROMPTS,
+  runImplementerPullRequest,
   validateRoleResult,
 } from '../../runtime/pipeline.ts';
 
@@ -442,4 +445,88 @@ test('a failed run stores a redacted excerpt on the fail body', async () => {
   assert.match(body.detail, /permission required/);
   assert.doesNotMatch(body.detail, /hunter2/);
   assert.doesNotMatch(body.detail, /THISISASECRETTOKEN/);
+});
+
+test('owner unblock resets the fail count, reclaims once, and journals a redacted excerpt', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'rt-reset-'));
+  await mkdir(join(workspace, '.roundtable'), { recursive: true });
+  const worktree = await makeWorktree();
+  const issue = {
+    number: 40,
+    body: 'Requirement: #39\nExpected: exit 0\nTest: test/pipeline/adapter.test.mjs\n\nChild 40',
+    labels: ['rt:go', 'rt:blocked'],
+  };
+  const parent = { number: 39, body: 'Requirement root', labels: ['rt:requirement'] };
+  const seed = openInbox(workspace);
+  seed.append({ id: 'claim:issue:40', kind: 'claim', body: { issue: 40 } });
+  seed.markApplied('claim:issue:40');
+  seed.append({ id: 'implementer:issue:40', kind: 'implementer', body: { issue: 40 } });
+  seed.markApplied('implementer:issue:40');
+  for (let n = 1; n <= 3; n += 1) {
+    seed.append({
+      id: `implementer:fail:40:${n}`,
+      kind: 'implementer_fail',
+      body: { issue: 40, status: 'error', runId: `old-${n}`, usage: null },
+    });
+  }
+  seed.append({ id: 'block:implementer:40', kind: 'implementer_blocked', body: { issue: 40, cap: 3 } });
+
+  const forge = {
+    listOpenIssues: async () => [issue, parent],
+    getIssue: async (n) => (n === 40 ? issue : n === 39 ? parent : null),
+    addComment: async () => {},
+    addLabels: async (_n, labels) => { issue.labels.push(...labels); },
+  };
+  await poll({ workspace, forge });
+  assert.equal(openInbox(workspace).row('implementer_reset:40:1'), undefined);
+
+  issue.labels = ['rt:go'];
+  const claimed = await poll({ workspace, forge });
+  assert.equal(claimed.claimedIssue, 40);
+  let inbox = openInbox(workspace);
+  assert.ok(inbox.row('implementer_reset:40:1'));
+  assert.equal(inbox.applied('claim:issue:40'), true);
+  assert.equal(inbox.applied('claim:issue:40:1'), false);
+  await poll({ workspace, forge });
+  inbox = openInbox(workspace);
+  assert.equal(inbox.row('implementer_reset:40:2'), undefined);
+  assert.equal(inbox.rows().filter((row) => row.kind === 'claim' && !inbox.applied(row.id)).length, 1);
+
+  let runs = 0;
+  const spawn = mockSpawn(async (ctx) => {
+    runs += 1;
+    ctx.emitStderr('password=hunter2\nghp_THISISASECRETTOKEN\n');
+    ctx.emitStdout(JSON.stringify(grokEnvelope(
+      'permission required: Execute was not run, as a headless run cannot ask for approval',
+      { is_error: true, stopReason: 'cancelled' },
+    )));
+    return { code: 1 };
+  });
+  await runImplementerPullRequest({
+    workspace,
+    settings: {
+      ...BASE_SETTINGS,
+      limits: { implementerAttempts: 3, cycleDeadlineMs: 30_000, maxTurns: 2, reviewTimeoutMs: 30_000 },
+    },
+    forge,
+    git: {
+      ensureWorktree: async () => worktree,
+      pushBranch: async () => { throw new Error('must not push'); },
+      checkoutHead: async () => {},
+    },
+    spawn,
+    native: { run: async () => { throw new Error('native must not run'); } },
+  }, 40);
+
+  assert.equal(runs, 1);
+  assert.equal(issue.labels.includes('rt:blocked'), false);
+  inbox = openInbox(workspace);
+  const fresh = inbox.row('implementer:fail:40:1:1');
+  assert.equal(fresh.body.status, 'error');
+  assert.match(fresh.body.detail, /exit 1/);
+  assert.match(fresh.body.detail, /stopReason=cancelled/);
+  assert.match(fresh.body.detail, /permission required/);
+  assert.doesNotMatch(fresh.body.detail, /hunter2/);
+  assert.doesNotMatch(fresh.body.detail, /THISISASECRETTOKEN/);
+  assert.equal(implementerFailBody(40, { ...validResult(), status: 'error', detail: fresh.body.detail }).detail, fresh.body.detail);
 });
