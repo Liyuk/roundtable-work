@@ -56,6 +56,8 @@ export interface ForgePullRequest {
   draft: boolean;
   merged: boolean;
   body: string;
+  mergeable?: string;
+  mergeStateStatus?: string;
 }
 
 export interface ForgeCheckRun {

@@ -36,6 +36,8 @@ export async function createLaneServices(
         headSha: pr?.headSha ?? hit.headSha,
         merged: pr?.merged ?? false,
         body: pr?.body ?? '',
+        ...(pr?.mergeable != null ? { mergeable: pr.mergeable } : {}),
+        ...(pr?.mergeStateStatus != null ? { mergeStateStatus: pr.mergeStateStatus } : {}),
       };
     },
     openPull: (input) => gh.createPullRequest(input),
