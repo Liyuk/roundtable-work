@@ -1,0 +1,22 @@
+{
+  "id": "rt-main-monitor",
+  "version": 1,
+  "status": "queued",
+  "phase": null,
+  "checkpoint": null,
+  "heartbeatAt": null,
+  "lease": null,
+  "attempts": {
+    "developer": 0,
+    "reviewerUnavailable": 0,
+    "wakes": 0
+  },
+  "lastEvent": null,
+  "changedFiles": 0,
+  "artifacts": {},
+  "artifactHistory": [],
+  "lockEpoch": 1,
+  "recovery": null,
+  "ledger": [],
+  "mainMonitor": null
+}
