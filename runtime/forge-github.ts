@@ -368,6 +368,33 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
       await gh(['run', 'rerun', runId], opts);
     },
 
+    async getFailedCheckLog(runId: string) {
+      if (!/^\d+$/.test(runId)) return '';
+      const run = await ghJson<{
+        details_url?: string;
+        output?: { title?: string | null; summary?: string | null; text?: string | null };
+      }>(['api', await apiPath(`check-runs/${runId}`), '--method', 'GET'], opts);
+      const jobId = String(run.details_url ?? '').match(/\/job\/(\d+)/)?.[1];
+      if (jobId) {
+        try {
+          return await gh(['api', await apiPath(`actions/jobs/${jobId}/logs`), '--method', 'GET'], opts);
+        } catch {
+          // Fall through to annotations and the check-run output.
+        }
+      }
+      try {
+        const notes = await ghJson<Array<{ message?: string }>>(
+          ['api', await apiPath(`check-runs/${runId}/annotations`), '--method', 'GET'],
+          opts,
+        );
+        const text = notes.map((note) => note.message ?? '').filter(Boolean).join('\n');
+        if (text) return text;
+      } catch {
+        // The output fields are the last excerpt source.
+      }
+      return [run.output?.title, run.output?.summary, run.output?.text].filter(Boolean).join('\n');
+    },
+
     async listChildIssues(requirement: number) {
       const queries = [
         `"Requirement: #${requirement}" in:body`,
