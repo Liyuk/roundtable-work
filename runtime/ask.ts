@@ -119,6 +119,7 @@ export async function settleAsks(
         session,
         forge,
         slug: options?.slug,
+        mirrorLabels,
         now,
       });
       settled += outcome.resumed.length + outcome.blocked.length;
@@ -138,7 +139,7 @@ export async function settleAsks(
       if (mirrorLabels) {
         await forge.comment(entry.issue, `Resolved: default\n${entry.ask.defaultOption}`);
       }
-      await applySessionResolutions({ session, forge, slug: options?.slug, now });
+      await applySessionResolutions({ session, forge, slug: options?.slug, mirrorLabels, now });
       settled += 1;
     }
   }

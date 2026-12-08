@@ -115,7 +115,8 @@ function createSessionStore(
     if (line.type === 'enqueue') {
       if (!entries.has(line.entry.id)) order.push(line.entry.id);
       entries.set(line.entry.id, cloneEntry(line.entry));
-      seq += 1;
+      const tail = Number(line.entry.id.split(':').pop());
+      seq = Math.max(seq + 1, Number.isInteger(tail) ? tail : 0);
       return;
     }
     const existing = entries.get(line.id);
@@ -187,8 +188,8 @@ function createSessionStore(
       const existing = list({ status: 'pending', kind: input.kind, issue: input.issue, slug: input.slug })[0];
       if (existing) return existing;
       const at = input.createdAt ?? new Date(nowMs()).toISOString();
-      seq += 1;
-      const id = `${input.kind}:${input.slug ?? 'default'}:${input.issue}:${seq}`;
+      const nextSeq = seq + 1;
+      const id = `${input.kind}:${input.slug ?? 'default'}:${input.issue}:${nextSeq}`;
       const entry: SupervisorInboxEntry = {
         id,
         kind: input.kind,
@@ -267,6 +268,7 @@ export async function applySessionResolutions(input: {
   session: SupervisorSession;
   forge: LaneForge;
   slug?: string;
+  mirrorLabels?: boolean;
   now?: number;
 }): Promise<{ resumed: number[]; blocked: number[] }> {
   const pendingApply = input.session.list({
@@ -278,6 +280,7 @@ export async function applySessionResolutions(input: {
   const blocked: number[] = [];
   if (!pendingApply.length) return { resumed, blocked };
 
+  const mirrorLabels = input.mirrorLabels ?? true;
   const issues = await input.forge.listIssues();
   const appliedAt = new Date(input.now ?? Date.now()).toISOString();
 
@@ -294,7 +297,7 @@ export async function applySessionResolutions(input: {
         await input.forge.removeLabels(issue.number, toRemove);
         issue.labels = issue.labels.filter((label) => !toRemove.includes(label));
       }
-      if (!issue.labels.includes('rt:blocked')) {
+      if (mirrorLabels && !issue.labels.includes('rt:blocked')) {
         await input.forge.addLabels(issue.number, ['rt:blocked']);
         issue.labels = [...issue.labels, 'rt:blocked'];
       }
@@ -326,6 +329,7 @@ export async function unblockInSession(input: {
   action?: 'resume' | 'block';
   forge?: LaneForge;
   slug?: string;
+  mirrorLabels?: boolean;
   now?: number;
 }): Promise<{ entry: SupervisorInboxEntry | null; applied: boolean }> {
   const entry = input.session.reply(input.target, {
@@ -340,6 +344,7 @@ export async function unblockInSession(input: {
     session: input.session,
     forge: input.forge,
     slug: input.slug,
+    mirrorLabels: input.mirrorLabels,
     now: input.now,
   });
   return { entry: input.session.get(entry.id) ?? entry, applied: true };

@@ -156,7 +156,7 @@ test('lane block surfaces to persistent supervisor inbox and resumes on in-sessi
   const root = mkdtempSync(join(tmpdir(), 'rt-unblock-'));
   try {
     const ciRedRef = { red: true };
-    const { config, issues, pulls, forge, git } = makeTestProject(root, { ciRedRef });
+    const { config, issues, pulls, comments, forge, git } = makeTestProject(root, { ciRedRef });
     const state = emptyState(1);
 
     await runLaneCycle({
@@ -219,7 +219,7 @@ test('lane block works with mirrorLabels: false and resumes via owner-proxy in-s
   const root = mkdtempSync(join(tmpdir(), 'rt-unblock-nomirror-'));
   try {
     const ciRedRef = { red: true };
-    const { config, issues, pulls, forge, git } = makeTestProject(root, { ciRedRef });
+    const { config, issues, pulls, comments, forge, git } = makeTestProject(root, { ciRedRef });
     const state = emptyState(1);
     const session = createInMemorySupervisorSession();
 
@@ -235,9 +235,10 @@ test('lane block works with mirrorLabels: false and resumes via owner-proxy in-s
       mirrorLabels: false,
     });
 
-    // GitHub labels were not stamped with rt:blocked, yet the block is in the inbox.
+    // GitHub labels and comments were not stamped with rt:blocked, yet the block is in the inbox.
     assert.equal(issues.get(13).labels.includes('rt:blocked'), false);
     assert.equal(issues.get(13).labels.includes('rt:wip'), false);
+    assert.equal(comments.length, 0);
     assert.equal(session.hasPending(13, 'acme__widget'), true);
 
     // Running another cycle while pending in inbox must NOT re-claim #13.
@@ -264,6 +265,7 @@ test('lane block works with mirrorLabels: false and resumes via owner-proxy in-s
       by: 'owner-proxy',
       forge,
       slug: 'acme__widget',
+      mirrorLabels: false,
     });
     assert.equal(res.applied, true);
     assert.equal(res.entry?.resolution?.by, 'owner-proxy');
@@ -421,4 +423,27 @@ test('postAsk with mirrorLabels: false skips GitHub labels and still supports ti
   assert.equal(settled, 1);
   assert.equal(session.hasPending(40, 'acme__widget'), false);
   assert.equal(session.list({ issue: 40 })[0].resolution?.action, 'block');
+  assert.equal(issue.labels.includes('rt:blocked'), false);
+});
+
+test('openSupervisorSession preserves monotonic sequence IDs across reload without collisions', () => {
+  const root = mkdtempSync(join(tmpdir(), 'rt-seq-'));
+  try {
+    const first = openSupervisorSession(root);
+    const e1 = first.enqueue({ kind: 'block', issue: 1, slug: 'acme__widget', reason: 'r1' });
+    const e2 = first.enqueue({ kind: 'block', issue: 2, slug: 'acme__widget', reason: 'r2' });
+    assert.equal(e1.id, 'block:acme__widget:1:1');
+    assert.equal(e2.id, 'block:acme__widget:2:2');
+
+    first.reply(e2.id, { reply: 'go', by: 'owner' });
+
+    const reloaded = openSupervisorSession(root);
+    const e3 = reloaded.enqueue({ kind: 'block', issue: 2, slug: 'acme__widget', reason: 'r3' });
+    assert.equal(e3.id, 'block:acme__widget:2:3');
+    assert.equal(reloaded.list().length, 3);
+    assert.equal(reloaded.get(e2.id)?.status, 'resolved');
+    assert.equal(reloaded.get(e3.id)?.status, 'pending');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

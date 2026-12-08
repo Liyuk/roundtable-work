@@ -195,10 +195,10 @@ async function block(
     if (options.mirrorLabels ?? true) {
       await forge.addLabels(issue, ['rt:blocked']);
       await forge.removeLabels(issue, ['rt:wip', 'rt:go']);
+      await forge.comment(issue, blockedNote(reason));
     } else {
       await forge.removeLabels(issue, ['rt:wip']);
     }
-    await forge.comment(issue, blockedNote(reason));
     options.session?.enqueue({
       kind: 'block',
       issue,
@@ -299,7 +299,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
 
   if (deps.beforeClaim) await deps.beforeClaim();
   if (session) {
-    await applySessionResolutions({ session, forge, slug: deps.slug, now: nowMs() });
+    await applySessionResolutions({ session, forge, slug: deps.slug, mirrorLabels, now: nowMs() });
   }
 
   const pause = await applyQuota(deps, nowMs, log);
