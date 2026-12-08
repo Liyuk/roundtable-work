@@ -1,7 +1,7 @@
 /** v2 CLI: init, doctor, run, and status. */
 import { spawn } from 'node:child_process';
 import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { accessSync, constants } from 'node:fs';
+import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -112,7 +112,49 @@ export type CliDeps = {
 
 type UnitInput = { workspace: string; entry: string };
 
-export type LaunchdPlistInput = { workspace: string; releasesRoot: string; nodePath?: string };
+export type LaunchdPlistInput = {
+  workspace: string;
+  releasesRoot: string;
+  nodePath?: string;
+  env?: NodeJS.ProcessEnv;
+  home?: string;
+};
+
+const DEFAULT_LAUNCHD_PATH_DIRS = [
+  '/opt/homebrew/bin',
+  '/usr/local/bin',
+  '/usr/bin',
+  '/bin',
+  '/usr/sbin',
+  '/sbin',
+];
+
+function hasExecutable(dir: string, names: readonly string[]): boolean {
+  for (const name of names) {
+    const candidate = join(dir, name);
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (statSync(candidate).isFile()) return true;
+    } catch {
+      /* not executable or missing */
+    }
+  }
+  return false;
+}
+
+function buildLaunchdPath(nodePath: string, env: NodeJS.ProcessEnv, home: string): string {
+  const envDirs = (env.PATH ?? '').split(delimiter).filter(Boolean);
+  const cliDirs = envDirs.filter((dir) => hasExecutable(dir, ['grok', 'gh']));
+  const localBin = resolve(home, '.local', 'bin');
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const dir of [dirname(nodePath), ...cliDirs, localBin, ...DEFAULT_LAUNCHD_PATH_DIRS]) {
+    if (!dir || seen.has(dir)) continue;
+    seen.add(dir);
+    ordered.push(dir);
+  }
+  return ordered.join(':');
+}
 
 export function renderSystemdUnit(input: UnitInput, template = ''): string {
   const body = template || '';
@@ -134,9 +176,11 @@ export async function loadRollbackUnitTemplate(): Promise<string> {
 
 export function renderLaunchdPlist(input: LaunchdPlistInput): string {
   const nodePath = input.nodePath ?? process.execPath;
+  const env = input.env ?? process.env;
+  const home = input.home ?? env.HOME ?? homedir();
   const entry = unitEntryPath(input.releasesRoot);
   const args = [nodePath, entry, 'run', '--workspace', input.workspace];
-  const pathValue = `${dirname(nodePath)}:/usr/bin:/bin:/usr/sbin:/sbin`;
+  const pathValue = buildLaunchdPath(nodePath, env, home);
   const logDir = join(input.workspace, '.roundtable', 'state');
   const esc = (value: string) => value.replace(/[<>&]/g, (c) => `&#${c.charCodeAt(0)};`);
   const row = (s: string) => `\t<string>${esc(s)}</string>`;
@@ -147,8 +191,8 @@ export function renderLaunchdPlist(input: LaunchdPlistInput): string {
     ...args.map((a) => `\t\t${row(a)}`),
     '\t</array>',
     '\t<key>WorkingDirectory</key>', `\t${row(input.workspace)}`,
-    '\t<key>StandardOutPath</key>', `\t${row(join(logDir, 'roundtable.out.log'))}`,
-    '\t<key>StandardErrorPath</key>', `\t${row(join(logDir, 'roundtable.err.log'))}`,
+    '\t<key>StandardOutPath</key>', `\t${row(join(logDir, 'launchd.out.log'))}`,
+    '\t<key>StandardErrorPath</key>', `\t${row(join(logDir, 'launchd.err.log'))}`,
     '\t<key>RunAtLoad</key>', '\t<true/>',
     '\t<key>KeepAlive</key>',
     '\t<dict><key>SuccessfulExit</key><false/></dict>',
@@ -505,6 +549,8 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         workspace,
         releasesRoot,
         nodePath: process.execPath,
+        env,
+        home: deps.home,
       }));
       return 0;
     },

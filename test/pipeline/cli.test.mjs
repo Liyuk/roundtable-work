@@ -89,13 +89,67 @@ test('launchd plist starts with node, sets PATH, logs, supervisor env, and keep-
   const argsBlock = plist.split('<key>ProgramArguments</key>')[1].split('</array>')[0];
   assert.ok(argsBlock.includes(`<string>${nodePath}</string>`));
   assert.ok(argsBlock.includes(`<string>${entry}</string>`));
-  assert.match(plist, /<key>PATH<\/key>\s*<string>[^<]+\/usr\/bin:\/bin:\/usr\/sbin:\/sbin<\/string>/);
-  assert.match(plist, /<key>StandardOutPath<\/key>\s*<string>\/ws\/\.roundtable\/state\/roundtable\.out\.log<\/string>/);
-  assert.match(plist, /<key>StandardErrorPath<\/key>\s*<string>\/ws\/\.roundtable\/state\/roundtable\.err\.log<\/string>/);
+  assert.match(plist, /<key>PATH<\/key>\s*<string>[^<]+\/usr\/local\/bin:\/usr\/bin:\/bin:\/usr\/sbin:\/sbin<\/string>/);
+  const pathLine = plist.match(/<key>PATH<\/key>\s*<string>([^<]+)<\/string>/)?.[1] ?? '';
+  assert.ok(pathLine.split(':').includes('/opt/homebrew/bin'));
+  assert.ok(pathLine.includes('/.local/bin'));
+  assert.match(plist, /<key>StandardOutPath<\/key>\s*<string>\/ws\/\.roundtable\/state\/launchd\.out\.log<\/string>/);
+  assert.match(plist, /<key>StandardErrorPath<\/key>\s*<string>\/ws\/\.roundtable\/state\/launchd\.err\.log<\/string>/);
   assert.match(plist, /<key>KeepAlive<\/key>/);
   assert.match(plist, /<key>SuccessfulExit<\/key>\s*<false\/>/);
   assert.match(plist, /<key>ThrottleInterval<\/key>\s*<integer>720<\/integer>/);
   assert.match(plist, /<key>ROUNDTABLE_SUPERVISOR<\/key>\s*<string>launchd<\/string>/);
+});
+
+test('launchd plist PATH keeps grok/gh dirs, expanded local bin, and deduplicates', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'rt-cli-plist-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const nodeDir = join(root, 'cellar', 'bin');
+  const grokDir = join(root, 'grok-bin');
+  const ghDir = join(root, 'gh-bin');
+  const otherDir = join(root, 'other-bin');
+  const homeDir = join(root, 'home');
+  const localBin = join(homeDir, '.local', 'bin');
+  for (const d of [nodeDir, grokDir, ghDir, otherDir, localBin]) {
+    mkdirSync(d, { recursive: true });
+  }
+  const grokFile = join(grokDir, 'grok');
+  const ghFile = join(ghDir, 'gh');
+  const nonExecGrok = join(otherDir, 'grok');
+  writeFileSync(grokFile, '#!/bin/sh\nexit 0\n');
+  chmodSync(grokFile, 0o755);
+  writeFileSync(ghFile, '#!/bin/sh\nexit 0\n');
+  chmodSync(ghFile, 0o755);
+  writeFileSync(nonExecGrok, '#!/bin/sh\nexit 0\n');
+  chmodSync(nonExecGrok, 0o644);
+
+  const plist = renderLaunchdPlist({
+    workspace: '/ws',
+    releasesRoot: '/opt/pins',
+    nodePath: join(nodeDir, 'node'),
+    home: homeDir,
+    env: {
+      PATH: [otherDir, grokDir, nodeDir, ghDir, grokDir].join(':'),
+    },
+  });
+  const pathLine = plist.match(/<key>PATH<\/key>\s*<string>([^<]+)<\/string>/)?.[1];
+  assert.ok(pathLine);
+  assert.equal(
+    pathLine,
+    [
+      nodeDir,
+      grokDir,
+      ghDir,
+      localBin,
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      '/usr/bin',
+      '/bin',
+      '/usr/sbin',
+      '/sbin',
+    ].join(':'),
+  );
+  assert.ok(!pathLine.includes('~'));
 });
 
 test('launchd supervisor turns config refusal into exit 78 and a refused marker', async (t) => {
