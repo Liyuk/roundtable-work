@@ -77,7 +77,7 @@ export const DEFAULT_SETTINGS: Settings = {
     localCheckMs: 600000,
     pollMs: 300000,
     cycleDeadlineMs: 3600000,
-    maxTurns: 8,
+    maxTurns: 60,
     usagePausePercent: 90,
     implementerAttempts: 3,
   },

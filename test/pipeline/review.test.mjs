@@ -106,7 +106,8 @@ function makeHarness(layout, issueNumber, parentNumber, { reviewerResult }) {
       kill() {},
     };
     queueMicrotask(async () => {
-      const isReviewer = args.includes('dontAsk');
+      const modeAt = args.indexOf('--permission-mode');
+      const isReviewer = modeAt >= 0 && args[modeAt + 1] === 'auto';
       state.roleRuns += 1;
       if (isReviewer) state.reviewerCalls += 1;
       else state.implementerCalls += 1;
@@ -291,7 +292,7 @@ test('a new head can be reviewed after the branch advances', async (t) => {
   assert.ok(openInbox(layout.workspace).row(reviewJournalId(heads[1])));
 });
 
-test('reviewer adapter invocations use dontAsk, sandbox, and write false', async (t) => {
+test('reviewer adapter invocations use auto, sandbox enabled, and write false', async (t) => {
   const layout = pinLayout(t);
   const harness = makeHarness(layout, 84, 80, {
     reviewerResult: () => ({
@@ -335,9 +336,99 @@ test('reviewer adapter invocations use dontAsk, sandbox, and write false', async
   }, 84);
 
   assert.equal(harness.state.checkedOutHead, IMPLEMENTER_HEAD);
-  const reviewerCall = harness.calls.find((call) => call.args.includes('dontAsk'));
+  const reviewerCall = harness.calls.find((call) => {
+    const modeAt = call.args.indexOf('--permission-mode');
+    return modeAt >= 0 && call.args[modeAt + 1] === 'auto';
+  });
   assert.ok(reviewerCall);
-  assert.ok(reviewerCall.args.includes('--sandbox'));
+  const sandboxAt = reviewerCall.args.indexOf('--sandbox');
+  assert.equal(reviewerCall.args[sandboxAt + 1], 'enabled');
+  assert.equal(reviewerCall.args.includes('dontAsk'), false);
   assert.equal(reviewerCall.args.includes('acceptEdits'), false);
   assert.equal(reviewerCall.options.cwd, harness.worktree);
+});
+
+test('a non-terminal reviewer result journals review_fail and blocks at the attempt cap', async (t) => {
+  const layout = pinLayout(t);
+  const issueNumber = 85;
+  const branch = issueBranchName(issueNumber);
+  const worktree = join(layout.workspace, 'wt', String(issueNumber));
+  mkdirSync(worktree, { recursive: true });
+  const head = IMPLEMENTER_HEAD;
+  const comments = [];
+  const labels = [];
+  let spawns = 0;
+  const spawn = (command, args) => {
+    spawns += 1;
+    const listeners = { close: [], error: [] };
+    const stdoutListeners = [];
+    const stderrListeners = [];
+    const child = {
+      stdout: { on: (event, fn) => { if (event === 'data') stdoutListeners.push(fn); } },
+      stderr: { on: (event, fn) => { if (event === 'data') stderrListeners.push(fn); } },
+      on(event, fn) { listeners[event]?.push(fn); },
+      kill() {},
+    };
+    queueMicrotask(() => {
+      stderrListeners.forEach((fn) => fn(Buffer.from('password=hunter2\nghp_THISISASECRETTOKEN\npermission required\n')));
+      stdoutListeners.forEach((fn) => fn(Buffer.from(JSON.stringify({
+        is_error: true,
+        stopReason: 'cancelled',
+        text: 'headless approval was refused',
+      }))));
+      for (const fn of listeners.close) fn(1, null);
+    });
+    return child;
+  };
+  const forge = {
+    getIssue: async () => ({
+      number: issueNumber,
+      body: admittedBody(issueNumber, 80),
+      labels: ['rt:go'],
+    }),
+    findPullRequestForBranch: async () => ({ number: 871, headSha: head }),
+    addComment: async (_n, body) => { comments.push(body); },
+    addLabels: async (_n, next) => { labels.push(...next); },
+  };
+  const git = {
+    ensureWorktree: async () => worktree,
+    checkoutHead: async () => {},
+    pushBranch: async () => {},
+  };
+  const ctx = {
+    ...layout,
+    settings: { ...SETTINGS, limits: { ...SETTINGS.limits, implementerAttempts: 2 } },
+    forge,
+    git,
+    spawn,
+    native: { run: async () => implementerResult },
+  };
+
+  await runReviewerPullRequest(ctx, issueNumber);
+  let inbox = openInbox(layout.workspace);
+  assert.equal(spawns, 1);
+  assert.equal(inbox.row(reviewJournalId(head)), undefined);
+  const first = inbox.row(`review:fail:${head}:1`);
+  assert.equal(first.kind, 'review_fail');
+  assert.equal(first.body.head, head);
+  assert.equal(first.body.status, 'error');
+  assert.match(first.body.detail, /exit 1/);
+  assert.match(first.body.detail, /stopReason=cancelled/);
+  assert.match(first.body.detail, /permission required/);
+  assert.doesNotMatch(first.body.detail, /hunter2/);
+  assert.doesNotMatch(first.body.detail, /THISISASECRETTOKEN/);
+  assert.equal(comments.length, 0);
+
+  await runReviewerPullRequest(ctx, issueNumber);
+  inbox = openInbox(layout.workspace);
+  assert.equal(spawns, 2);
+  assert.ok(inbox.row(`review:fail:${head}:2`));
+  assert.ok(inbox.row(`block:review:${head}`));
+  assert.equal(comments.length, 1);
+  assert.match(comments[0], /rt:blocked/);
+  assert.deepEqual(labels, ['rt:blocked']);
+
+  await runReviewerPullRequest(ctx, issueNumber);
+  assert.equal(spawns, 2);
+  assert.equal(comments.length, 1);
 });

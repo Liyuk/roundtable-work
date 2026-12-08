@@ -85,7 +85,7 @@ function mockSpawn(handler, { captureEnv = false } = {}) {
           options,
           emitStdout: (text) => stdoutListeners.forEach((fn) => fn(Buffer.from(text))),
           emitStderr: (text) => stderrListeners.forEach((fn) => fn(Buffer.from(text))),
-          isReviewer: args.includes('dontAsk'),
+          isReviewer: args.indexOf('--permission-mode') >= 0 && args[args.indexOf('--permission-mode') + 1] === 'auto',
         });
         for (const fn of listeners.close) fn(result?.code ?? 0, null);
       } catch (err) {
@@ -213,7 +213,7 @@ function makeHarnessWithSpawn(layout, issueNumber, parentNumber, spawnHandler) {
           options,
           emitStdout: (text) => stdoutListeners.forEach((fn) => fn(Buffer.from(text))),
           emitStderr: (text) => stderrListeners.forEach((fn) => fn(Buffer.from(text))),
-          isReviewer: args.includes('dontAsk'),
+          isReviewer: args.indexOf('--permission-mode') >= 0 && args[args.indexOf('--permission-mode') + 1] === 'auto',
         });
         for (const fn of listeners.close) fn(result?.code ?? 0, null);
       } catch (err) {

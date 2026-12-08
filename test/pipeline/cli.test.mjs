@@ -231,6 +231,7 @@ test('init writes settings.json and an empty state directory', async (t) => {
   assert.equal(code, 0);
   const settings = JSON.parse(readFileSync(join(workspace, '.roundtable', 'settings.json'), 'utf8'));
   assert.equal(settings.version, 1);
+  assert.equal(settings.limits.maxTurns, 60);
   assert.ok(existsSync(join(workspace, '.roundtable', 'state')));
 });
 

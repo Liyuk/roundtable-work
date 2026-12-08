@@ -570,6 +570,30 @@ export async function runLoop(ctx: RunContext): Promise<number> {
 const IMPLEMENTER_BLOCK_COMMENT =
   'Roundtable: the implementer failed repeatedly. This issue is rt:blocked until owner intervention.';
 
+const REVIEW_BLOCK_COMMENT =
+  'Roundtable: the reviewer failed repeatedly. This issue is rt:blocked until owner intervention.';
+
+async function blockLabeled(
+  ctx: RunContext,
+  issueNumber: number,
+  blockId: string,
+  kind: string,
+  body: Record<string, unknown>,
+  comment: string,
+): Promise<void> {
+  const forge = ctx.forge as ForgeClient & {
+    addLabels?(number: number, labels: string[]): Promise<void>;
+  };
+  const workspace = ctx.workspace as string;
+  const inbox = openInbox(workspace);
+  if (!inbox.row(blockId)) {
+    inbox.append({ id: blockId, kind, body });
+    await forge.addComment(issueNumber, comment);
+    if (forge.addLabels) await forge.addLabels(issueNumber, ['rt:blocked']);
+  }
+  releaseClaimsForIssue(inbox, issueNumber);
+}
+
 function implementerStepId(issueNumber: number, generation: number): string {
   return generation === 0
     ? `implementer:issue:${issueNumber}`
@@ -594,23 +618,17 @@ async function blockImplementerAtCap(
   cap: number,
   generation: number,
 ): Promise<void> {
-  const forge = ctx.forge as ForgeClient & {
-    addLabels?(number: number, labels: string[]): Promise<void>;
-  };
   const workspace = ctx.workspace as string;
   const inbox = openInbox(workspace);
-  const blockId = implementerBlockId(issueNumber, generation);
-  if (!inbox.row(blockId)) {
-    inbox.append({
-      id: blockId,
-      kind: 'implementer_blocked',
-      body: { issue: issueNumber, cap, generation },
-    });
-    await forge.addComment(issueNumber, IMPLEMENTER_BLOCK_COMMENT);
-    if (forge.addLabels) await forge.addLabels(issueNumber, ['rt:blocked']);
-  }
+  await blockLabeled(
+    ctx,
+    issueNumber,
+    implementerBlockId(issueNumber, generation),
+    'implementer_blocked',
+    { issue: issueNumber, cap, generation },
+    IMPLEMENTER_BLOCK_COMMENT,
+  );
   inbox.markApplied(implementerStepId(issueNumber, generation));
-  releaseClaimsForIssue(inbox, issueNumber);
 }
 
 export async function runImplementerPullRequest(ctx: RunContext, issueNumber: number): Promise<void> {
@@ -786,6 +804,22 @@ export function reviewPassesMergeGate(
   return true;
 }
 
+function reviewFailCount(inbox: InboxHandle, head: string): number {
+  let count = 0;
+  for (const row of inbox.rows()) {
+    if (row.kind === INBOX_KIND.reviewFail && row.body.head === head) count += 1;
+  }
+  return count;
+}
+
+function reviewFailRowId(head: string, n: number): string {
+  return `review:fail:${head}:${n}`;
+}
+
+function reviewBlockId(head: string): string {
+  return `block:review:${head}`;
+}
+
 function buildReviewPrompt(issue: ForgeIssue, input: { branch: string; head: string }): string {
   return [
     `Review the open pull request on branch ${input.branch} at head ${input.head}.`,
@@ -817,6 +851,19 @@ export async function runReviewerPullRequest(ctx: RunContext, issueNumber: numbe
   if (!issue) return;
 
   const settings = ctx.settings;
+  const cap = settings.limits.implementerAttempts ?? DEFAULT_IMPLEMENTER_ATTEMPTS;
+  if (reviewFailCount(inbox, head) >= cap || inbox.row(reviewBlockId(head))) {
+    await blockLabeled(
+      ctx,
+      issueNumber,
+      reviewBlockId(head),
+      'review_blocked',
+      { issue: issueNumber, head, cap },
+      REVIEW_BLOCK_COMMENT,
+    );
+    return;
+  }
+
   const adapter = createAdapter({
     settings,
     native,
@@ -843,7 +890,25 @@ export async function runReviewerPullRequest(ctx: RunContext, issueNumber: numbe
     implementerRunId(inbox, issueNumber),
   );
 
-  if (!reviewIsTerminal({ id: reviewId, kind: INBOX_KIND.review, body } as InboxRow)) return;
+  if (!reviewIsTerminal({ id: reviewId, kind: INBOX_KIND.review, body } as InboxRow)) {
+    const prior = reviewFailCount(inbox, head);
+    inbox.append({
+      id: reviewFailRowId(head, prior + 1),
+      kind: INBOX_KIND.reviewFail,
+      body: { ...implementerFailBody(issueNumber, result), head },
+    });
+    if (prior + 1 >= cap) {
+      await blockLabeled(
+        ctx,
+        issueNumber,
+        reviewBlockId(head),
+        'review_blocked',
+        { issue: issueNumber, head, cap },
+        REVIEW_BLOCK_COMMENT,
+      );
+    }
+    return;
+  }
   if (!inbox.row(reviewId)) {
     inbox.append({ id: reviewId, kind: INBOX_KIND.review, body });
   }
@@ -999,7 +1064,7 @@ function buildGrokArgs(input: {
   ];
 
   if (input.role === 'reviewer') {
-    args.push('--permission-mode', 'dontAsk', '--sandbox');
+    args.push('--permission-mode', 'auto', '--sandbox', 'enabled');
   } else {
     // Headless grok cannot approve shell commands, so writers bypass the prompt.
     // Deny rules still apply under bypassPermissions.
@@ -1114,8 +1179,18 @@ function extractReplyObject(env: Record<string, unknown>): Record<string, unknow
   return null;
 }
 
+function reportedUsageMissingOrZero(usage: unknown): boolean {
+  if (usage == null) return true;
+  const record = asRecord(usage);
+  if (!record) return true;
+  const input = record.input;
+  const output = record.output;
+  if (typeof input !== 'number' || typeof output !== 'number') return true;
+  return input === 0 && output === 0;
+}
+
 function applyEnvelopeUsage(role: Record<string, unknown>, usage: unknown): void {
-  if (role.usage != null) return;
+  if (!reportedUsageMissingOrZero(role.usage)) return;
   const record = asRecord(usage);
   if (!record) return;
   if (typeof record.input_tokens !== 'number' || typeof record.output_tokens !== 'number') return;
