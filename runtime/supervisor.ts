@@ -226,7 +226,7 @@ async function applyPinUpgrade(deps: SuperviseDeps, checkout: string, sha: strin
     return;
   }
   const spawn = requireSpawn(deps.spawn);
-  const releasesRoot = deps.releasesRoot ?? (deps.entryPath ? releasesRootForEntry(deps.entryPath) : defaultReleasesRoot(checkout));
+  const releasesRoot = deps.releasesRoot ?? (deps.entryPath ? releasesRootForEntry(deps.entryPath) : defaultReleasesRoot(deps.home ?? homedir(), deps.env ?? process.env));
   if (await pinInstallIsCurrent(releasesRoot, sha)) return;
   const dest = candidateInstallDir(releasesRoot, sha);
   await extractPinFromGitArchive(checkout, sha, dest, spawn);

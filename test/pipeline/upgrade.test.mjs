@@ -12,6 +12,7 @@ import {
   candidateEntryPath,
   candidateInstallDir,
   CURRENT_LINK,
+  defaultReleasesRoot,
   extractPinFromGitArchive,
   LAUNCHD_START_BURST,
   PACKAGE_BIN,
@@ -235,6 +236,21 @@ test('releasesRootForEntry and resolvePinnedSha read the install layout', async 
   const root = releasesRootForEntry(layout.entryPath);
   assert.equal(root, layout.releases);
   assert.equal(await resolvePinnedSha(layout.entryPath, root), 'sha12345');
+});
+
+test('defaultReleasesRoot returns ~/.local/share/roundtable-v2/releases or honors XDG_DATA_HOME', () => {
+  assert.equal(
+    defaultReleasesRoot('/Users/alice', {}),
+    join('/Users/alice', '.local', 'share', 'roundtable-v2', 'releases'),
+  );
+  assert.equal(
+    defaultReleasesRoot('/Users/alice', { XDG_DATA_HOME: '' }),
+    join('/Users/alice', '.local', 'share', 'roundtable-v2', 'releases'),
+  );
+  assert.equal(
+    defaultReleasesRoot('/Users/alice', { XDG_DATA_HOME: '/var/data' }),
+    join('/var/data', 'roundtable-v2', 'releases'),
+  );
 });
 
 test('systemd unit template documents current entry and does not suppress upgrade restart exit', async () => {

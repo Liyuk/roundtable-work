@@ -54,7 +54,7 @@ const USAGE = `usage: roundtable <command> [--workspace <path>]
                                   extract a pin and point current/active at it (idempotent)
   launchd-plist --workspace <ws> [--releases <dir>]
                                   print a LaunchAgent plist to stdout (does not call launchctl)
-  launchd-plist --global --releases <dir> --log-dir <dir>
+  launchd-plist --global --log-dir <dir> [--releases <dir>]
                                   print the machine supervisor plist
   doctor [--workspace <path>]     validate settings, harness, and production dependencies (exit 78 on failure)
   run [--workspace <path>]        doctor, then the queue-draining daemon
@@ -644,7 +644,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         stderr.write('roundtable install: not a git work tree\n');
         return 2;
       }
-      const releasesRoot = resolve(parsed.values.releases ?? defaultReleasesRoot(repoRoot));
+      const releasesRoot = resolve(parsed.values.releases ?? defaultReleasesRoot(home, env));
       if (await pinInstallIsCurrent(releasesRoot, sha)) {
         stdout.write(`roundtable install: ${sha} already active\n`);
         return 0;
@@ -728,12 +728,12 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     async 'launchd-plist'() {
       if (parsed.values.global) {
         const logDir = parsed.values['log-dir'];
-        if (!parsed.values.releases || !logDir) {
-          stderr.write('roundtable launchd-plist: --global requires --releases and --log-dir\n');
+        if (!logDir) {
+          stderr.write('roundtable launchd-plist: --global requires --log-dir\n');
           return 2;
         }
         stdout.write(renderGlobalLaunchdPlist({
-          releasesRoot: resolve(parsed.values.releases),
+          releasesRoot: resolve(parsed.values.releases ?? defaultReleasesRoot(home, env)),
           logDir: resolve(logDir),
           nodePath: process.execPath,
         }));
@@ -744,7 +744,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         return 2;
       }
       const workspace = await resolveWorkspace(cwd, workspaceFlag);
-      const releasesRoot = resolve(parsed.values.releases ?? defaultReleasesRoot(workspace));
+      const releasesRoot = resolve(parsed.values.releases ?? defaultReleasesRoot(home, env));
       stdout.write(renderLaunchdPlist({
         workspace,
         releasesRoot,

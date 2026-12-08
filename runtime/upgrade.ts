@@ -1,6 +1,7 @@
 /** Pin upgrade one-shot and rollback helpers — D14. */
 import { access, mkdir, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
 import { openInbox, type InboxHandle } from './inbox.ts';
@@ -27,9 +28,11 @@ export function releasesRootForEntry(entryPath: string): string {
   return dirname(dirname(dirname(entryPath)));
 }
 
-/** Default `<parent-of-checkout>/releases` — same layout as `<releases>/current/bin/roundtable.ts`. */
-export function defaultReleasesRoot(repoRoot: string): string {
-  return join(dirname(repoRoot), 'releases');
+/** Default `~/.local/share/roundtable-v2/releases` (or `$XDG_DATA_HOME/roundtable-v2/releases`) — same layout as `<releases>/current/bin/roundtable.ts`. */
+export function defaultReleasesRoot(home: string = homedir(), env: NodeJS.ProcessEnv = process.env): string {
+  const dataHome = env.XDG_DATA_HOME?.trim();
+  const base = dataHome ? join(dataHome, 'roundtable-v2') : join(home, '.local', 'share', 'roundtable-v2');
+  return join(base, 'releases');
 }
 
 export function unitEntryPath(releasesRoot: string): string {
