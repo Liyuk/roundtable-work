@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { main } from '../../runtime/cli.ts';
 import { createHarness, parseSessionStdout } from '../../runtime/harness.ts';
+import {
+  formatProjectConfig,
+  loadGlobalConfig,
+  loadProjectConfig,
+  projectConfigFromSettings,
+  resolveSupervisorRole,
+} from '../../runtime/project-config.ts';
 import {
   clearSupervisorSession,
   loadSupervisorSession,
@@ -354,5 +362,100 @@ test('parseSessionStdout handles error envelopes and unsupported harnesses rejec
     );
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('project and global configs support optional supervisor role configuration', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-cfg-home-'));
+  const checkout = mkdtempSync(join(tmpdir(), 'rt-sup-cfg-repo-'));
+  try {
+    // Missing global config returns empty object.
+    assert.deepEqual(await loadGlobalConfig(home), {});
+
+    // Global config under ~/.roundtable/config.yml with roles.supervisor.
+    mkdirSync(join(home, '.roundtable'), { recursive: true });
+    writeFileSync(join(home, '.roundtable', 'config.yml'), [
+      'roles:',
+      '  supervisor:',
+      '    harness: agy',
+      '    model: gemini-global-sup',
+      '    effort: high',
+      '',
+    ].join('\n'));
+    const globalCfg = await loadGlobalConfig(home);
+    assert.deepEqual(globalCfg.supervisor, {
+      harness: 'agy',
+      model: 'gemini-global-sup',
+      effort: 'high',
+    });
+
+    // Project config without roles.supervisor leaves it undefined and resolves to global.
+    writeFileSync(join(checkout, '.roundtable.yml'), [
+      'checkCommand: npm test',
+      'lanes: 2',
+      'roles:',
+      '  implementer:',
+      '    harness: agy',
+      '    model: gemini-impl',
+      '',
+    ].join('\n'));
+    const withoutSup = await loadProjectConfig(checkout);
+    assert.equal(withoutSup.roles.supervisor, undefined);
+    assert.deepEqual(resolveSupervisorRole(withoutSup, globalCfg), globalCfg.supervisor);
+
+    // Project config with roles.supervisor overrides global and round-trips through formatProjectConfig.
+    writeFileSync(join(checkout, '.roundtable.yml'), [
+      'checkCommand: npm test',
+      'lanes: 2',
+      'roles:',
+      '  implementer:',
+      '    harness: agy',
+      '    model: gemini-impl',
+      '  supervisor:',
+      '    harness: command',
+      '    model: sup-custom',
+      '    command: "my-sup --session {sessionId}"',
+      '',
+    ].join('\n'));
+    const withSup = await loadProjectConfig(checkout);
+    assert.deepEqual(withSup.roles.supervisor, {
+      harness: 'command',
+      model: 'sup-custom',
+      command: 'my-sup --session {sessionId}',
+    });
+    assert.deepEqual(resolveSupervisorRole(withSup, globalCfg), withSup.roles.supervisor);
+
+    const formatted = formatProjectConfig(withSup);
+    assert.match(formatted, /supervisor:/);
+    writeFileSync(join(checkout, '.roundtable.yml'), formatted);
+    const reparsed = await loadProjectConfig(checkout);
+    assert.deepEqual(reparsed.roles.supervisor, withSup.roles.supervisor);
+
+    // Settings migration preserves optional supervisor role.
+    const migrated = projectConfigFromSettings({
+      roles: {
+        implementer: { harness: 'agy', model: 'm-impl' },
+        supervisor: { harness: 'agy', model: 'm-sup' },
+      },
+    });
+    assert.deepEqual(migrated.roles.supervisor, { harness: 'agy', model: 'm-sup' });
+
+    // CLI chat picks roles.supervisor over implementer/splitter.
+    const spawn = fakeSpawn(() => ({ code: 0, stdout: 'Supervisor online.' }));
+    const out = [];
+    const code = await main(['chat', 'Status?'], {
+      home,
+      cwd: checkout,
+      spawnFn: spawn,
+      stdout: { write: (s) => out.push(s) },
+      stderr: { write: () => {} },
+    });
+    assert.equal(code, 0);
+    assert.equal(spawn.calls[0].command, 'my-sup');
+    assert.equal(spawn.calls[0].options.env.ROUNDTABLE_MODEL, 'sup-custom');
+    assert.equal(out.join('').trim(), 'Supervisor online.');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(checkout, { recursive: true, force: true });
   }
 });

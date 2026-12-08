@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { createHarness, type HarnessAdapter } from './harness.ts';
 import type { LaneForge } from './lanes.ts';
-import { loadProjectConfig, type RoleConfig } from './project-config.ts';
+import { loadGlobalConfig, loadProjectConfig, resolveSupervisorRole, type RoleConfig } from './project-config.ts';
 import {
   dataRoot,
   loadRegistry,
@@ -211,18 +211,25 @@ async function bindingFromFile(home: string, deps: ControlDeps): Promise<Supervi
 
 async function bindingFromProjects(home: string, deps: ControlDeps): Promise<SupervisorBinding | null> {
   const registry = await loadRegistry(home);
+  const globalConfig = await loadGlobalConfig(home).catch(() => ({}));
   let fallback: { role: RoleConfig; worktree: string } | null = null;
   for (const project of registry.projects) {
     let config;
     try {
       config = await loadProjectConfig(project.checkout);
     } catch {
-      continue;
+      config = undefined;
     }
-    if (config.supervisor?.harness && config.supervisor.model) {
-      return bindingFromRole(config.supervisor, project.checkout, deps);
+    const supervisor = resolveSupervisorRole(config, globalConfig);
+    if (supervisor?.harness && supervisor.model) {
+      try {
+        return bindingFromRole(supervisor, project.checkout, deps);
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('does not support resumable sessions')) continue;
+        throw err;
+      }
     }
-    if (!fallback && config.roles.implementer.harness && config.roles.implementer.model) {
+    if (!fallback && config?.roles.implementer.harness && config.roles.implementer.model) {
       fallback = { role: config.roles.implementer, worktree: project.checkout };
     }
   }

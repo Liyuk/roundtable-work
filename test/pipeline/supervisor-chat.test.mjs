@@ -260,9 +260,11 @@ test('lane block is surfaced to the session and an owner-proxy reply resumes it'
     });
     assert.equal(code, 0, stderr.join(''));
     const printed = chunks.join('');
-    assert.match(printed, new RegExp(`session ${opened.sessionId}`));
-    assert.match(printed, /resumed true/);
-    assert.match(printed, /applied hold/);
+    assert.match(printed, /roundtable-directives/);
+    assert.match(printed, /"type":"hold"/);
+    const stored = await (await import('../../runtime/registry.ts')).loadSupervisorSession(home);
+    assert.equal(stored?.sessionId, opened.sessionId);
+    assert.equal(stored?.turnCount, 2);
 
     const statusChunks = [];
     const statusCode = await main(['status'], {

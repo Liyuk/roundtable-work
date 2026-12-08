@@ -11,7 +11,7 @@ The v2 control plane is one persistent supervisor (Chief) agent session per mach
 | `~/.roundtable/supervisor-session.json` | Durable session id, turn count, harness, and last error. A later `roundtable chat` resumes this id. |
 | `~/.roundtable/supervisor-session/inbox.jsonl` | Blocks and asks the session is holding for the owner. |
 | `~/.roundtable/supervisor-session/transcript.jsonl` | Recent owner and supervisor lines included in the next prompt. |
-| `~/.roundtable/supervisor.json` | Harness binding for the session (see below). |
+| `~/.roundtable/supervisor.json` | Optional harness binding for the session. A project `roles.supervisor`, or `roles.supervisor` in `~/.roundtable/config.yml`, is used when this file is absent. |
 
 GitHub labels `rt:ask` and `rt:blocked` may mirror that inbox. They are not the only way to unblock. A reply in the session is enough, including from an owner-proxy.
 
@@ -27,7 +27,7 @@ Write `~/.roundtable/supervisor.json`:
 }
 ```
 
-`harness` must support a resumable session (`agy`, or `command` with `{sessionId}` and `{resume}` in the template). `grok` lane workers do not. If this file is absent, the first registered project role named `supervisor` is used, then that project's implementer when its harness can resume. With no resumable harness, `roundtable supervise` logs the error and does not run a lane cycle.
+`harness` must support a resumable session (`agy`, or `command` with `{sessionId}` and `{resume}` in the template). `grok` lane workers do not. If this file is absent, `roles.supervisor` on a project or in `~/.roundtable/config.yml` is used, then that project's implementer when its harness can resume. `roundtable chat` with no binding still opens an `agy` session. `roundtable supervise` logs the error and does not run a lane cycle until a resumable harness is configured.
 
 A command binding looks like this:
 

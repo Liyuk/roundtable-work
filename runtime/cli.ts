@@ -10,6 +10,7 @@ import { parseArgs } from 'node:util';
 import { INBOX_KIND } from './intake.ts';
 import { openInbox } from './inbox.ts';
 import type { GitClient } from './intake.ts';
+import type { HarnessAdapter } from './harness.ts';
 import {
   CONFIG_REFUSAL,
   ConfigRefusal,
@@ -43,7 +44,7 @@ import {
   type UpgradeHooks,
 } from './upgrade.ts';
 
-const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'add', 'supervise', 'chat']);
+const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'add', 'supervise', 'chat', 'supervisor']);
 
 const USAGE = `usage: roundtable <command> [--workspace <path>]
   init [--workspace <path>] [--e2e-command <cmd>] [--required-check <name>]...
@@ -58,7 +59,9 @@ const USAGE = `usage: roundtable <command> [--workspace <path>]
   doctor [--workspace <path>]     validate settings, harness, and production dependencies (exit 78 on failure)
   run [--workspace <path>]        doctor, then the queue-draining daemon
   supervise                       keep the supervisor session alive (liveness, crash-restart, pin upgrade)
-  chat [message...]               open or resume the supervisor session and send one instruction
+  chat [<message>] [--workspace <path>] [--harness <name>] [--model <name>] [--effort <level>] [--reset] [--stop]
+                                  open, resume, or message the persistent supervisor session
+  supervisor                      alias of chat
   rollback [--workspace <path>]   restore the previous pin after a failed upgrade (oneshot)
   status                          list every project and lane
   status [--workspace <path>]     print the pinned version, the last journal record, and counters (starts no role)
@@ -120,6 +123,7 @@ export type CliDeps = {
   resolveProductionClients?: typeof resolveProductionClients;
   /** Test hook: supervisor harness for `chat` and `supervise`. */
   supervisorBinding?: SupervisorBinding;
+  supervisorAdapter?: HarnessAdapter;
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
   now?: () => number;
 };
@@ -416,6 +420,132 @@ async function printStatus(
   return 0;
 }
 
+function pickSupervisorRole(
+  config: import('./project-config.ts').ProjectConfig | undefined,
+  globalConfig?: import('./project-config.ts').GlobalConfig,
+) {
+  const explicit = config?.roles.supervisor ?? globalConfig?.supervisor;
+  if (explicit && (explicit.harness === 'agy' || explicit.harness === 'command' || Boolean(explicit.command))) {
+    return explicit;
+  }
+  if (!config) return undefined;
+  for (const name of ['splitter', 'implementer'] as const) {
+    const role = config.roles[name];
+    if (role.harness === 'agy' || role.harness === 'command' || Boolean(role.command)) return role;
+  }
+  return undefined;
+}
+
+type SupervisorChatOptions = {
+  home: string;
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  stdout: NodeJS.WriteStream;
+  stderr: NodeJS.WriteStream;
+  spawnFn: ProcessSpawn;
+  workspaceFlag?: string;
+  prompt: string;
+  harness?: string;
+  model?: string;
+  effort?: string;
+  reset?: boolean;
+  stop?: boolean;
+  supervisorAdapter?: HarnessAdapter;
+  supervisorBinding?: SupervisorBinding;
+  openForge?: (project: ProjectRecord) => Promise<LaneForge>;
+};
+
+async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Promise<number> {
+  const { createSupervisorSessionRunner, resetSupervisorSession } = await import('./supervisor-session.ts');
+  if (opts.reset) {
+    await resetSupervisorSession(opts.home);
+    opts.stdout.write('supervisor session reset\n');
+    return 0;
+  }
+
+  const { loadRegistry, loadSupervisorSession } = await import('./registry.ts');
+  const { loadGlobalConfig, loadProjectConfig } = await import('./project-config.ts');
+  const { createHarness } = await import('./harness.ts');
+
+  const [existing, registry, globalConfig] = await Promise.all([
+    loadSupervisorSession(opts.home),
+    loadRegistry(opts.home),
+    loadGlobalConfig(opts.home).catch(() => ({})),
+  ]);
+  const worktree = opts.workspaceFlag
+    ? await resolveWorkspace(opts.cwd, opts.workspaceFlag)
+    : (registry.projects[0]?.checkout ?? opts.cwd);
+
+  let projectConfig;
+  try {
+    projectConfig = await loadProjectConfig(worktree);
+  } catch {
+    projectConfig = undefined;
+  }
+
+  const roleConfig = pickSupervisorRole(projectConfig, globalConfig);
+  const harness = opts.harness?.trim() || existing?.harness || roleConfig?.harness || 'agy';
+  const model = opts.model?.trim() || existing?.model || roleConfig?.model || 'gemini-2.5-pro';
+  const effort = opts.effort?.trim() || roleConfig?.effort;
+  const adapter = opts.supervisorBinding?.adapter ?? opts.supervisorAdapter ?? createHarness({
+    role: { harness, model, effort, command: roleConfig?.command, jsonSchema: roleConfig?.jsonSchema },
+    spawn: opts.spawnFn,
+    env: opts.env,
+  });
+
+  const runner = createSupervisorSessionRunner({
+    home: opts.home,
+    adapter,
+    worktree,
+    model,
+    effort,
+  });
+
+  if (opts.stop) {
+    const stopped = await runner.stop();
+    opts.stdout.write(stopped ? `supervisor session ${stopped.sessionId} stopped\n` : 'supervisor session: none\n');
+    return 0;
+  }
+
+  if (!opts.prompt) {
+    const { session, resumed } = await runner.startOrResume();
+    const { formatRegistryStatus } = await import('./supervisor.ts');
+    opts.stdout.write(
+      `supervisor session: ${session.sessionId} (${resumed ? 'resumed' : 'opened'}, status=${session.status}, turns=${session.turnCount}, harness=${session.harness ?? harness}, model=${session.model ?? model})\n`,
+    );
+    opts.stdout.write((await formatRegistryStatus(opts.home)).replaceAll(opts.home, '~'));
+    return 0;
+  }
+
+  const binding: SupervisorBinding = opts.supervisorBinding ?? { adapter, model, effort, worktree };
+  const { runSupervisorChat: talk } = await import('./supervisor-control.ts');
+  const { formatRegistryStatus } = await import('./supervisor.ts');
+  try {
+    const result = await talk({
+      home: opts.home,
+      message: opts.prompt,
+      status: await formatRegistryStatus(opts.home),
+      deps: {
+        binding,
+        spawn: opts.spawnFn,
+        env: opts.env,
+        openForge: opts.openForge,
+        advance: async () => {
+          const { runRegisteredCycles } = await import('./supervisor.ts');
+          return runRegisteredCycles(opts.home, { home: opts.home, env: opts.env, spawn: opts.spawnFn });
+        },
+      },
+    });
+    if (result.text) {
+      opts.stdout.write(result.text.endsWith('\n') ? result.text : `${result.text}\n`);
+    }
+    return 0;
+  } catch (err) {
+    opts.stderr.write(`roundtable ${cmd}: ${err instanceof Error ? err.message : String(err)}\n`);
+    return 1;
+  }
+}
+
 export async function main(argv: string[], deps: CliDeps = {}): Promise<number> {
   const env = deps.env ?? process.env;
   const cwd = deps.cwd ?? process.cwd();
@@ -460,6 +590,12 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         'required-check': { type: 'string', multiple: true },
         global: { type: 'boolean', default: false },
         'log-dir': { type: 'string' },
+        harness: { type: 'string' },
+        model: { type: 'string' },
+        effort: { type: 'string' },
+        message: { type: 'string', short: 'm' },
+        reset: { type: 'boolean', default: false },
+        stop: { type: 'boolean', default: false },
       },
       allowPositionals: true,
       strict: true,
@@ -567,28 +703,27 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       });
     },
     async chat() {
-      const { formatRegistryStatus } = await import('./supervisor.ts');
-      const { formatChatResult, runSupervisorChat } = await import('./supervisor-control.ts');
-      const message = parsed.positionals.slice(1).join(' ').trim();
-      const status = await formatRegistryStatus(home);
-      const result = await runSupervisorChat({
+      return runSupervisorChat(cmd, {
         home,
-        message,
-        status,
-        deps: {
-          spawn: spawnFn,
-          env,
-          now: deps.now,
-          binding: deps.supervisorBinding,
-          openForge: deps.openForge,
-          advance: async () => {
-            const { runRegisteredCycles } = await import('./supervisor.ts');
-            return runRegisteredCycles(home, { home, env, spawn: spawnFn, now: deps.now });
-          },
-        },
+        cwd,
+        env,
+        stdout,
+        stderr,
+        spawnFn,
+        workspaceFlag,
+        prompt: (parsed.values.message ?? parsed.positionals.slice(1).join(' ')).trim(),
+        harness: parsed.values.harness,
+        model: parsed.values.model,
+        effort: parsed.values.effort,
+        reset: parsed.values.reset,
+        stop: parsed.values.stop,
+        supervisorAdapter: deps.supervisorAdapter,
+        supervisorBinding: deps.supervisorBinding,
+        openForge: deps.openForge,
       });
-      stdout.write(formatChatResult(result).replaceAll(home, '~'));
-      return 0;
+    },
+    async supervisor() {
+      return commands.chat();
     },
     async 'launchd-plist'() {
       if (parsed.values.global) {
