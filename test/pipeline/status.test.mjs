@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -55,13 +55,18 @@ function pinLayout(t) {
   mkdirSync(join(install, 'bin'), { recursive: true });
   const entryPath = join(install, 'bin', 'roundtable');
   writeFileSync(entryPath, '#!/usr/bin/env node\n');
+  const grokBin = mkdtempSync(join(tmpdir(), 'rt-status-grok-'));
+  const grok = join(grokBin, 'grok');
+  writeFileSync(grok, '#!/bin/sh\nexit 0\n');
+  chmodSync(grok, 0o755);
   mkdirSync(join(workspace, '.roundtable', 'state'), { recursive: true });
   writeFileSync(join(workspace, '.roundtable', 'settings.json'), JSON.stringify({ version: 1 }));
   t.after(() => {
     rmSync(workspace, { recursive: true, force: true });
     rmSync(install, { recursive: true, force: true });
+    rmSync(grokBin, { recursive: true, force: true });
   });
-  return { workspace, entryPath };
+  return { workspace, entryPath, pathEntries: [grokBin] };
 }
 
 function appendInboxRow(workspace, row, at) {
@@ -322,6 +327,7 @@ test('unpaused poll resolves stale usage_pause rows under older window keys idem
   const pollOpts = {
     workspace: layout.workspace,
     entryPath: layout.entryPath,
+    pathEntries: layout.pathEntries,
     settings,
     forge: { listOpenIssues: async () => [], getIssue: async () => null, addComment: async () => {} },
     stdout: { write: () => {} },
@@ -331,8 +337,8 @@ test('unpaused poll resolves stale usage_pause rows under older window keys idem
     native: { run: async () => { throw new Error('must not run role'); } },
   };
 
-  await runLoop(pollOpts);
-  await runLoop(pollOpts);
+  assert.equal(await runLoop(pollOpts), 0);
+  assert.equal(await runLoop(pollOpts), 0);
 
   const after = openInbox(layout.workspace);
   const rows = after.rows();
