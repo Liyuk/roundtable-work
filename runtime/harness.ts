@@ -366,7 +366,7 @@ function agyAdapter(input: { role: RoleConfig; spawn: ProcessSpawn; env?: NodeJS
         '--output-format', 'json',
         '--json-schema', schema,
         '--dangerously-skip-permissions',
-        '--print-timeout', String(request.timeoutSec),
+        '--print-timeout', `${request.timeoutSec}s`,
       ];
       if (!request.write) args.push('--mode', 'plan');
       const collected = await collect(input.spawn, bin, args, { cwd: request.worktree, env: input.env }, request.timeoutSec);

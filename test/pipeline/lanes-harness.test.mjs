@@ -118,6 +118,7 @@ test('agy accepts any model id, passes the verified flags, and retries once', as
   assert.ok(args.includes('--json-schema'));
   assert.ok(args.includes('--dangerously-skip-permissions'));
   assert.ok(args.includes('--print-timeout'));
+  assert.equal(args[args.indexOf('--print-timeout') + 1], '30s');
   assert.ok(args.includes('--mode'));
   assert.ok(args.includes('plan'));
 });
