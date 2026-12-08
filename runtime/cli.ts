@@ -177,7 +177,7 @@ export async function loadRollbackUnitTemplate(): Promise<string> {
 export function renderLaunchdPlist(input: LaunchdPlistInput): string {
   const nodePath = input.nodePath ?? process.execPath;
   const env = input.env ?? process.env;
-  const home = input.home ?? env.HOME ?? homedir();
+  const home = input.home || env.HOME || homedir();
   const entry = unitEntryPath(input.releasesRoot);
   const args = [nodePath, entry, 'run', '--workspace', input.workspace];
   const pathValue = buildLaunchdPath(nodePath, env, home);

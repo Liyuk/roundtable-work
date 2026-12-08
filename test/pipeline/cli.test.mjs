@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -150,6 +150,30 @@ test('launchd plist PATH keeps grok/gh dirs, expanded local bin, and deduplicate
     ].join(':'),
   );
   assert.ok(!pathLine.includes('~'));
+});
+
+test('launchd-plist CLI command uses env PATH and falls back when HOME is empty', async (t) => {
+  const layout = pinLayout(t);
+  const root = mkdtempSync(join(tmpdir(), 'rt-cli-cmd-plist-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const grokDir = join(root, 'grok-bin');
+  mkdirSync(grokDir, { recursive: true });
+  const grokFile = join(grokDir, 'grok');
+  writeFileSync(grokFile, '#!/bin/sh\nexit 0\n');
+  chmodSync(grokFile, 0o755);
+
+  let out = '';
+  const code = await main(['launchd-plist', '--workspace', layout.workspace], {
+    env: { PATH: grokDir, HOME: '' },
+    stdout: { write: (text) => { out += text; } },
+  });
+  assert.equal(code, 0);
+  const pathLine = out.match(/<key>PATH<\/key>\s*<string>([^<]+)<\/string>/)?.[1] ?? '';
+  const dirs = pathLine.split(':');
+  assert.ok(dirs.includes(grokDir));
+  assert.ok(dirs.includes(join(homedir(), '.local', 'bin')));
+  assert.match(out, /<key>StandardOutPath<\/key>\s*<string>[^<]+\/\.roundtable\/state\/launchd\.out\.log<\/string>/);
+  assert.match(out, /<key>StandardErrorPath<\/key>\s*<string>[^<]+\/\.roundtable\/state\/launchd\.err\.log<\/string>/);
 });
 
 test('launchd supervisor turns config refusal into exit 78 and a refused marker', async (t) => {
