@@ -1,5 +1,8 @@
 # Supervisor heartbeat (read side)
 
+> [!NOTE]
+> **v1 observe-only split architecture (superseded in v2):** This document describes the v1 observe-only supervisor (`runtime/supervise.mjs`, `runtime/supervisor/*`, systemd templates) that is kept strictly separate from the v1 front Chief session (`docs/front-chief.md`). In **v2** ([docs/design/v2.md](design/v2.md)), this split is superseded: the control plane is a single persistent supervisor (Chief) agent session (`~/.roundtable/supervisor-session.json`), wrapped by `roundtable supervise` (`runtime/supervisor.ts`) for `launchd` liveness, crash-restart/rollback, and pin upgrades only.
+
 The supervisor watches two things: the daemon and the front Chief session. Both report through one heartbeat file. This document covers the heartbeat schema, the parser and writer, the read-only collector, the observe-only entrypoint and its systemd unit template. Watchdog rules, ledger and actuator internals are out of scope here.
 
 Code: [heartbeat.mjs](../runtime/supervisor/heartbeat.mjs) (schema, `parseHeartbeat`, `writeHeartbeat`), [collect.mjs](../runtime/supervisor/collect.mjs) (`collect`), [supervise.mjs](../runtime/supervise.mjs) (entrypoint: `runCycle`, `parseArgs`, `main`) and [rt-supervisor.service](../deploy/systemd/rt-supervisor.service) (unit template).
