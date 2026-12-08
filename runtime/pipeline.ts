@@ -96,6 +96,9 @@ export type RunContext = DoctorDeps & PollContext & {
   stderr?: NodeJS.WriteStream;
 };
 
+const ROUNDTABLE_GIT_NAME = 'roundtable';
+const ROUNDTABLE_GIT_EMAIL = 'roundtable@users.noreply.github.com';
+
 const FORBIDDEN_ENV_EXACT = new Set([
   'GH_TOKEN',
   'GITHUB_TOKEN',
@@ -132,6 +135,10 @@ export async function isolatedChildEnv(
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: gitConfigGlobal,
     GIT_TERMINAL_PROMPT: '0',
+    GIT_AUTHOR_NAME: ROUNDTABLE_GIT_NAME,
+    GIT_AUTHOR_EMAIL: ROUNDTABLE_GIT_EMAIL,
+    GIT_COMMITTER_NAME: ROUNDTABLE_GIT_NAME,
+    GIT_COMMITTER_EMAIL: ROUNDTABLE_GIT_EMAIL,
   };
   return {
     env,
@@ -711,12 +718,15 @@ export function implementerRunBody(issueNumber: number, result: RoleResult): Rec
 }
 
 export function implementerFailBody(issueNumber: number, result: RoleResult): Record<string, unknown> {
-  return {
+  const body: Record<string, unknown> = {
     issue: issueNumber,
     status: result.status,
     runId: result.runId,
     usage: result.usage,
   };
+  const detail = (result as { detail?: unknown }).detail;
+  if (typeof detail === 'string' && detail.length > 0) body.detail = detail;
+  return body;
 }
 
 export function reviewJournalBody(
@@ -857,10 +867,23 @@ const ROLE_RESULT_SCHEMA = {
   },
 };
 
+const ROLE_RESULT_CONTRACT = [
+  'Reply with only a RoleResult JSON object, no prose and no code fence.',
+  'Keys: runId (string), status ("ok" | "timeout" | "error" | "budget"), verdict ("pass" | "reject" | "block" | null), head (string | null), artifacts (string[]), evidence (string[]), usage ({ input: number, output: number, parseOk: boolean } | null).',
+].join('\n');
+
+const WRITER_TASK = [
+  'Implement the issue in the current worktree.',
+  'Run the test named on the issue\'s Test: line, and run `node scripts/run-tests.mjs` if it is fast.',
+  'Commit all changes on the current branch with an English message.',
+  'Do not push. Do not open pull requests.',
+  'Then reply with only the RoleResult JSON. Set status to "ok" and set head to the output of `git rev-parse HEAD`.',
+].join('\n');
+
 const ROLE_PROMPTS: Record<RoleName, string> = {
-  implementer: 'You are the implementer for Roundtable v2.',
-  reviewer: 'You are the reviewer for Roundtable v2.',
-  fixer: 'You are the fixer for Roundtable v2.',
+  implementer: `You are the implementer for Roundtable v2.\n${WRITER_TASK}\n${ROLE_RESULT_CONTRACT}`,
+  reviewer: `You are the reviewer for Roundtable v2.\n${ROLE_RESULT_CONTRACT}`,
+  fixer: `You are the fixer for Roundtable v2.\n${WRITER_TASK}\n${ROLE_RESULT_CONTRACT}`,
 };
 
 const CAPTURE_LIMIT_BYTES = 1024 * 1024;
@@ -948,7 +971,6 @@ export function assertDispatchTarget(
 function buildGrokArgs(input: {
   promptFile: string;
   systemPromptFile: string;
-  schemaFile: string;
   cwd: string;
   model: string;
   maxTurns: number;
@@ -960,7 +982,6 @@ function buildGrokArgs(input: {
     '--system-prompt-file', input.systemPromptFile,
     '--cwd', input.cwd,
     '--output-format', 'json',
-    '--json-schema', input.schemaFile,
     '-m', input.model,
     '--max-turns', String(input.maxTurns),
     '--no-memory',
@@ -969,11 +990,163 @@ function buildGrokArgs(input: {
   if (input.role === 'reviewer') {
     args.push('--permission-mode', 'dontAsk', '--sandbox');
   } else {
-    args.push('--permission-mode', 'acceptEdits');
+    // Headless grok cannot approve shell commands, so writers bypass the prompt.
+    // Deny rules still apply under bypassPermissions.
+    args.push('--permission-mode', 'bypassPermissions');
     for (const p of input.safetyPaths) args.push('--deny', p);
   }
 
   return args;
+}
+
+const EXCERPT_LIMIT = 500;
+
+function redactSecrets(text: string): string {
+  return text
+    .replace(/\bgithub_pat_[A-Za-z0-9_]+/g, '[redacted]')
+    .replace(/\bgh[pousr]_[A-Za-z0-9_]+/g, '[redacted]')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, '[redacted]')
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, '[redacted]')
+    .replace(/\bBearer\s+\S+/gi, '[redacted]')
+    .replace(/\b(?:token|secret|password|api[_-]?key)\s*[:=]\s*["']?\S+/gi, '[redacted]');
+}
+
+function clipRedacted(text: string, max = EXCERPT_LIMIT): string {
+  const clean = redactSecrets(text).trim();
+  return clean.length <= max ? clean : clean.slice(-max);
+}
+
+function failureExcerpt(input: {
+  code: number | null;
+  stderr: string;
+  stopReason?: string;
+  message?: string;
+}): string {
+  const parts = [`exit ${input.code ?? 'null'}`];
+  if (input.stopReason) parts.push(`stopReason=${input.stopReason}`);
+  if (input.message) parts.push(clipRedacted(input.message));
+  const stderr = clipRedacted(input.stderr);
+  if (stderr) parts.push(stderr);
+  return parts.join('\n').slice(0, EXCERPT_LIMIT * 3);
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+function scanJsonObjectEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+function extractLastJsonObject(text: string): Record<string, unknown> | null {
+  const candidates: string[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.startsWith('```', i)) {
+      i += 2;
+      continue;
+    }
+    if (text[i] !== '{') continue;
+    const end = scanJsonObjectEnd(text, i);
+    if (end <= i) continue;
+    candidates.push(text.slice(i, end));
+    i = end - 1;
+  }
+  for (let n = candidates.length - 1; n >= 0; n -= 1) {
+    try {
+      const value = asRecord(JSON.parse(candidates[n]));
+      if (value) return value;
+    } catch {
+      // The last well-formed object wins; skip fragments.
+    }
+  }
+  return null;
+}
+
+function extractReplyObject(env: Record<string, unknown>): Record<string, unknown> | null {
+  for (const source of [env.text, env.result]) {
+    if (typeof source === 'string' && source.trim()) {
+      const extracted = extractLastJsonObject(source);
+      if (extracted) return extracted;
+    } else {
+      const record = asRecord(source);
+      if (record) return record;
+    }
+  }
+  return null;
+}
+
+function applyEnvelopeUsage(role: Record<string, unknown>, usage: unknown): void {
+  if (role.usage != null) return;
+  const record = asRecord(usage);
+  if (!record) return;
+  if (typeof record.input_tokens !== 'number' || typeof record.output_tokens !== 'number') return;
+  role.usage = { input: record.input_tokens, output: record.output_tokens, parseOk: true };
+}
+
+function stdoutRecord(stdout: string): Record<string, unknown> | null {
+  try {
+    return asRecord(JSON.parse(stdout));
+  } catch {
+    return null;
+  }
+}
+
+function envelopeFailure(stdout: string): { stopReason?: string; message?: string } | null {
+  const env = stdoutRecord(stdout);
+  if (!env || validateRoleResult(env)) return null;
+  const stopReason = typeof env.stopReason === 'string' ? env.stopReason : undefined;
+  const isError = env.is_error === true;
+  const badStop = stopReason !== undefined && stopReason !== 'end_turn';
+  if (!isError && !badStop) return null;
+  let message: string | undefined;
+  if (typeof env.message === 'string' && env.message.trim()) message = env.message.trim();
+  else if (typeof env.text === 'string' && env.text.trim()) message = env.text.trim();
+  else if (typeof env.result === 'string' && env.result.trim()) message = env.result.trim();
+  return { stopReason, message };
+}
+
+function roleResultFromOutput(stdout: string): RoleResult | null {
+  const env = stdoutRecord(stdout);
+  if (!env) return null;
+  if (validateRoleResult(env)) return env;
+  const reply = extractReplyObject(env);
+  if (!reply) return null;
+  applyEnvelopeUsage(reply, env.usage);
+  return validateRoleResult(reply) ? reply : null;
+}
+
+function errorResult(runId: string, status: RoleResult['status'], detail: string): RoleResult {
+  const result = withAdapterRunId(runId, { ...bareError(), status });
+  if (detail) Object.assign(result, { detail });
+  return result;
 }
 
 async function runGrokProcess(
@@ -1028,17 +1201,14 @@ async function grokDispatch(
 
   const promptFile = join(tmpDir, 'prompt.txt');
   const systemPromptFile = join(tmpDir, 'system-prompt.txt');
-  const schemaFile = join(tmpDir, 'role-result.schema.json');
 
   try {
     await writeFile(promptFile, request.prompt, 'utf8');
     await writeFile(systemPromptFile, ROLE_PROMPTS[request.role], 'utf8');
-    await writeFile(schemaFile, `${JSON.stringify(ROLE_RESULT_SCHEMA)}\n`, 'utf8');
 
     const args = buildGrokArgs({
       promptFile,
       systemPromptFile,
-      schemaFile,
       cwd: request.worktree,
       model,
       maxTurns: request.maxTurns,
@@ -1059,30 +1229,35 @@ async function grokDispatch(
       deps.parentEnv,
     );
 
-    if (outcome.timedOut) {
-      return withAdapterRunId(runId, { ...bareError(), status: 'timeout' });
-    }
+    const failure = envelopeFailure(outcome.stdout);
+    const detail = failureExcerpt({
+      code: outcome.code,
+      stderr: outcome.stderr,
+      stopReason: failure?.stopReason,
+      message: failure?.message,
+    });
 
-    const merged = `${outcome.stdout}\n${outcome.stderr}`;
+    if (outcome.timedOut) return errorResult(runId, 'timeout', detail);
+
     if (outcome.code !== 0) {
-      if (isWeeklyLimit(merged)) {
-        return withAdapterRunId(runId, { ...bareError(), status: 'budget' });
+      if (isWeeklyLimit(`${outcome.stdout}\n${outcome.stderr}`)) {
+        return errorResult(runId, 'budget', detail);
       }
-      return withAdapterRunId(runId, bareError());
+      return errorResult(runId, 'error', detail);
     }
 
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(outcome.stdout);
-    } catch {
-      return withAdapterRunId(runId, bareError());
+    if (failure) return errorResult(runId, 'error', detail);
+
+    const role = roleResultFromOutput(outcome.stdout);
+    if (!role) {
+      return errorResult(runId, 'error', failureExcerpt({
+        code: outcome.code,
+        stderr: outcome.stderr,
+        message: 'invalid role result',
+      }));
     }
 
-    if (!validateRoleResult(parsed)) {
-      return withAdapterRunId(runId, bareError());
-    }
-
-    return withAdapterRunId(runId, parsed);
+    return withAdapterRunId(runId, role);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }
