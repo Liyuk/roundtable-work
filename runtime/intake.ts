@@ -148,6 +148,87 @@ export function isAdmittedChild(issue: ForgeIssue, parent: ForgeIssue | null): b
   return issueHasLabel(parent, 'rt:requirement');
 }
 
+function rowIssue(row: InboxRow): number | null {
+  return typeof row.body.issue === 'number' ? row.body.issue : null;
+}
+
+export function implementerGeneration(
+  inbox: { rows(): readonly InboxRow[] },
+  issueNumber: number,
+): number {
+  let generation = 0;
+  for (const row of inbox.rows()) {
+    if (row.kind !== 'implementer_reset' || rowIssue(row) !== issueNumber) continue;
+    const value = row.body.generation;
+    if (typeof value === 'number' && value > generation) generation = value;
+  }
+  return generation;
+}
+
+export function implementerFailsSinceReset(
+  inbox: { rows(): readonly InboxRow[] },
+  issueNumber: number,
+): number {
+  const rows = inbox.rows();
+  let resetAt = -1;
+  for (let i = 0; i < rows.length; i += 1) {
+    if (rows[i].kind === 'implementer_reset' && rowIssue(rows[i]) === issueNumber) resetAt = i;
+  }
+  let count = 0;
+  for (let i = resetAt + 1; i < rows.length; i += 1) {
+    if (rows[i].kind === INBOX_KIND.implementerFail && rowIssue(rows[i]) === issueNumber) count += 1;
+  }
+  return count;
+}
+
+export function claimIdForIssue(
+  inbox: { rows(): readonly InboxRow[] },
+  issueNumber: number,
+): string {
+  const generation = implementerGeneration(inbox, issueNumber);
+  return generation === 0 ? `claim:issue:${issueNumber}` : `claim:issue:${issueNumber}:${generation}`;
+}
+
+export function releaseClaimsForIssue(
+  inbox: {
+    rows(): readonly InboxRow[];
+    applied(id: string): boolean;
+    markApplied(id: string): void;
+  },
+  issueNumber: number,
+): void {
+  for (const row of inbox.rows()) {
+    if (row.kind !== 'claim' || rowIssue(row) !== issueNumber) continue;
+    if (!inbox.applied(row.id)) inbox.markApplied(row.id);
+  }
+}
+
+/** Owner removed rt:blocked after an implementer cap. Append one reset generation. */
+export function noteOwnerImplementerReset(
+  inbox: { rows(): readonly InboxRow[]; append(row: InboxRow): boolean },
+  issueNumber: number,
+): void {
+  const rows = inbox.rows();
+  let lastBlock = -1;
+  let lastReset = -1;
+  let resets = 0;
+  for (let i = 0; i < rows.length; i += 1) {
+    if (rowIssue(rows[i]) !== issueNumber) continue;
+    if (rows[i].kind === 'implementer_blocked') lastBlock = i;
+    if (rows[i].kind === 'implementer_reset') {
+      lastReset = i;
+      resets += 1;
+    }
+  }
+  if (lastBlock < 0 || lastReset > lastBlock) return;
+  const generation = resets + 1;
+  inbox.append({
+    id: `implementer_reset:${issueNumber}:${generation}`,
+    kind: 'implementer_reset',
+    body: { issue: issueNumber, generation },
+  });
+}
+
 export async function poll(ctx: PollContext = {}): Promise<PollCycleStats> {
   const stats: PollCycleStats = { eligibleCount: 0, claimedIssue: null };
   if (ctx.polled) ctx.polled.value = true;
@@ -190,7 +271,8 @@ export async function poll(ctx: PollContext = {}): Promise<PollCycleStats> {
     stats.eligibleCount += 1;
     if (hasActiveClaim(inbox)) return stats;
 
-    const claimId = `claim:issue:${issue.number}`;
+    noteOwnerImplementerReset(inbox, issue.number);
+    const claimId = claimIdForIssue(inbox, issue.number);
     if (
       inbox.append({
         id: claimId,

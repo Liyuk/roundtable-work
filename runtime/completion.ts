@@ -23,6 +23,7 @@ import {
   pathMatches,
   parseRequirementNumber,
   parseTestField,
+  releaseClaimsForIssue,
   stripHtmlComments,
   usageCapSpent,
   type ForgeClient,
@@ -396,9 +397,7 @@ async function readMergeSnapshot(
 }
 
 function releaseClaim(workspace: string, issueNumber: number): void {
-  const inbox = openInbox(workspace);
-  const claimId = `claim:issue:${issueNumber}`;
-  if (inbox.row(claimId) && !inbox.applied(claimId)) inbox.markApplied(claimId);
+  releaseClaimsForIssue(openInbox(workspace), issueNumber);
 }
 
 async function squashIfHeadMatches(
