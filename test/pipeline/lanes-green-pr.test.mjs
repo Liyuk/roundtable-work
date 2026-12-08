@@ -76,7 +76,7 @@ test('fixer failure short-circuits to review/merge when open PR is already CI-gr
     branch: 'rt/866',
     headSha: 'sha-green-1',
     merged: false,
-    body: 'Closes #866\n\n— 鹿目圆\n',
+    body: 'Closes #866\n',
     mergeable: 'MERGEABLE',
     mergeStateStatus: 'CLEAN',
   };
@@ -191,7 +191,7 @@ test('fixer failure blocks with rt:blocked when CI is still red', async () => {
     branch: 'rt/865',
     headSha: 'sha-red-1',
     merged: false,
-    body: 'Closes #865\n\n— 鹿目圆\n',
+    body: 'Closes #865\n',
     mergeable: 'MERGEABLE',
     mergeStateStatus: 'UNSTABLE',
   };
