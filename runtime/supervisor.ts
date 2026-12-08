@@ -236,7 +236,7 @@ async function applyPinUpgrade(
   const resolvedCheckout = checkout || (await loadRegistry(home)).projects[0]?.checkout || '';
   if (!resolvedCheckout) throw new Error('upgrade requires a repository checkout');
   const spawn = requireSpawn(deps.spawn);
-  const releasesRoot = deps.releasesRoot ?? (deps.entryPath ? releasesRootForEntry(deps.entryPath) : defaultReleasesRoot(resolvedCheckout));
+  const releasesRoot = deps.releasesRoot ?? (deps.entryPath ? releasesRootForEntry(deps.entryPath) : defaultReleasesRoot(deps.home ?? homedir(), deps.env ?? process.env));
   if (await pinInstallIsCurrent(releasesRoot, sha)) return;
   const dest = candidateInstallDir(releasesRoot, sha);
   await extractPinFromGitArchive(resolvedCheckout, sha, dest, spawn);

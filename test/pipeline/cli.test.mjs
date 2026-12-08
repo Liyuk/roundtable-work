@@ -146,6 +146,60 @@ test('install extracts a pin, updates active previous and current, and repeat is
   assert.equal(await main(['install', '--sha', sha2, '--repo', repo, '--releases', releases], { stdout }), 0);
 });
 
+test('install without --releases defaults to global share releases dir and not dirname(repo)/releases', async (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'rt-install-default-'));
+  const repo = join(base, 'repo');
+  const home = mkdtempSync(join(tmpdir(), 'rt-install-home-'));
+  const xdg = mkdtempSync(join(tmpdir(), 'rt-install-xdg-'));
+  mkdirSync(repo, { recursive: true });
+  gitInit(repo);
+  writeFileSync(join(repo, 'marker.txt'), 'v1\n');
+  execFileSync('git', ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'add', 'marker.txt'], { cwd: repo });
+  execFileSync('git', ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-q', '-m', 'add marker'], { cwd: repo });
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  t.after(() => {
+    rmSync(base, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+    rmSync(xdg, { recursive: true, force: true });
+  });
+  const stdout = { write: () => {} };
+  assert.equal(await main(['install', '--sha', sha, '--repo', repo], { home, env: { ...process.env, XDG_DATA_HOME: '' }, stdout }), 0);
+  const defaultRoot = join(home, '.local', 'share', 'roundtable-v2', 'releases');
+  assert.equal(await readActiveSha(defaultRoot), sha);
+  assert.equal(existsSync(join(base, 'releases')), false);
+
+  assert.equal(await main(['install', '--sha', sha, '--repo', repo], { home, env: { ...process.env, XDG_DATA_HOME: xdg }, stdout }), 0);
+  const xdgRoot = join(xdg, 'roundtable-v2', 'releases');
+  assert.equal(await readActiveSha(xdgRoot), sha);
+});
+
+test('launchd-plist uses global default releases root unless --releases overrides it', async (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'rt-plist-default-'));
+  const ws = join(base, 'repo');
+  const home = mkdtempSync(join(tmpdir(), 'rt-plist-home-'));
+  const customReleases = join(base, 'custom-releases');
+  mkdirSync(ws, { recursive: true });
+  gitInit(ws);
+  t.after(() => {
+    rmSync(base, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  let out = '';
+  const stdout = { write: (s) => { out += s; } };
+  assert.equal(await main(['launchd-plist', '--workspace', ws], { home, env: { ...process.env, XDG_DATA_HOME: '' }, stdout }), 0);
+  assert.ok(out.includes(join(home, '.local', 'share', 'roundtable-v2', 'releases', CURRENT_LINK, PACKAGE_BIN)));
+  assert.equal(out.includes(join(base, 'releases')), false);
+
+  out = '';
+  assert.equal(await main(['launchd-plist', '--workspace', ws, '--releases', customReleases], { home, env: { ...process.env, XDG_DATA_HOME: '' }, stdout }), 0);
+  assert.ok(out.includes(join(customReleases, CURRENT_LINK, PACKAGE_BIN)));
+
+  out = '';
+  assert.equal(await main(['launchd-plist', '--global', '--log-dir', join(home, 'logs')], { home, env: { ...process.env, XDG_DATA_HOME: '' }, stdout }), 0);
+  assert.ok(out.includes(join(home, '.local', 'share', 'roundtable-v2', 'releases', CURRENT_LINK, PACKAGE_BIN)));
+});
+
 test('init flags seed e2e command and required checks', async (t) => {
   const workspace = mkdtempSync(join(tmpdir(), 'rt-cli-init-flags-'));
   gitInit(workspace);
