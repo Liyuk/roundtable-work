@@ -29,11 +29,16 @@ function tarballPaths(tarball) {
     .filter(Boolean);
 }
 
+function packFilename(stdout) {
+  const parsed = JSON.parse(stdout);
+  const entry = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
+  return entry.filename;
+}
+
 test('npm pack includes the TypeScript entry and no emit directory', () => {
   const pack = spawnSync('npm', ['pack', '--json', '--silent'], { cwd: root, encoding: 'utf8' });
   assert.equal(pack.status, 0, pack.stderr || pack.stdout);
-  const { filename } = JSON.parse(pack.stdout)[0];
-  const tarball = join(root, filename);
+  const tarball = join(root, packFilename(pack.stdout));
   try {
     const files = tarballPaths(tarball);
     const main = pkg.main ?? pkg.exports?.['.'];
@@ -66,8 +71,7 @@ test('node runs the bin without starting a compiler process', (t) => {
 
   const pack = spawnSync('npm', ['pack', '--json', '--silent'], { cwd: root, encoding: 'utf8' });
   assert.equal(pack.status, 0, pack.stderr || pack.stdout);
-  const { filename } = JSON.parse(pack.stdout)[0];
-  const tarball = join(root, filename);
+  const tarball = join(root, packFilename(pack.stdout));
   const installRoot = mkdtempSync(join(tmpdir(), 'rt-pack-install-'));
   t.after(() => {
     rmSync(tarball, { force: true });
