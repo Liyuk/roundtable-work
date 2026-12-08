@@ -168,7 +168,7 @@ export function renderGlobalLaunchdPlist(input: { releasesRoot: string; logDir: 
     '\t<key>RunAtLoad</key>', '\t<true/>',
     '\t<key>KeepAlive</key>',
     '\t<dict><key>SuccessfulExit</key><false/></dict>',
-    '\t<key>ThrottleInterval</key>', '\t<integer>720</integer>',
+    '\t<key>ThrottleInterval</key>', '\t<integer>10</integer>',
     '\t<key>EnvironmentVariables</key>', '\t<dict>',
     '\t\t<key>ROUNDTABLE_SUPERVISOR</key>', '\t\t<string>launchd</string>',
     '\t\t<key>PATH</key>', `\t\t${row(pathValue)}`,
@@ -699,6 +699,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         once: deps.runOnce,
         now: deps.now,
         supervisorBinding: deps.supervisorBinding,
+        openForge: deps.openForge,
         releasesRoot: parsed.values.releases ? resolve(parsed.values.releases) : undefined,
       });
     },
