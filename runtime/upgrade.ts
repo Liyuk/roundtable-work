@@ -320,7 +320,7 @@ export type RollbackDeps = {
   workspace: string;
   releasesRoot: string;
   failedSha: string;
-  forge: UpgradeForge;
+  forge?: UpgradeForge;
   inbox?: InboxHandle;
 };
 
@@ -335,15 +335,17 @@ export async function runPinRollback(deps: RollbackDeps): Promise<boolean> {
   await runJournalStep(inbox, { id: journalId, kind: 'upgrade_rollback', body: { previous, failedSha: deps.failedSha } }, async () => {
     await writeActiveSha(deps.releasesRoot, previous);
     await swapCurrentSymlink(deps.releasesRoot, previous);
-    await deps.forge.createIssue({
-      title: 'Roundtable pin rolled back after restart budget',
-      body: [
-        'The upgraded pin exhausted the unit start limit.',
-        `Failed pin: ${deps.failedSha}`,
-        `Active pin restored to: ${previous}`,
-      ].join('\n\n'),
-      labels: ['type:bug', 'rt:self'],
-    });
+    if (deps.forge) {
+      await deps.forge.createIssue({
+        title: 'Roundtable pin rolled back after restart budget',
+        body: [
+          'The upgraded pin exhausted the unit start limit.',
+          `Failed pin: ${deps.failedSha}`,
+          `Active pin restored to: ${previous}`,
+        ].join('\n\n'),
+        labels: ['type:bug', 'rt:self'],
+      });
+    }
   });
   return true;
 }
