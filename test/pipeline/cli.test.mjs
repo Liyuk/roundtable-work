@@ -329,4 +329,163 @@ test('node runs the package bin and prints v2 usage', () => {
   assert.match(r.stderr, /\bdoctor\b/);
   assert.match(r.stderr, /\brun\b/);
   assert.match(r.stderr, /\bstatus\b/);
+  assert.match(r.stderr, /\bchat\b/);
+});
+
+test('chat opens, messages, resumes, stops, and resets the persistent supervisor session', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-cli-chat-home-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'rt-cli-chat-ws-'));
+  gitInit(workspace);
+  t.after(() => {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  });
+
+  const { addProject, emptyState, loadSupervisorSession, saveState } = await import('../../runtime/registry.ts');
+  await addProject(home, {
+    slug: 'acme__widget',
+    owner: 'acme',
+    repo: 'widget',
+    checkout: workspace,
+  });
+  const state = emptyState(2);
+  state.lanes[0].issue = 42;
+  state.lanes[0].title = 'Fix lane status';
+  state.lanes[0].stage = 'implementing';
+  await saveState(home, 'acme__widget', state);
+
+  const spawnCalls = [];
+  const spawnFn = (command, args, options) => {
+    spawnCalls.push({ command, args, options });
+    const turn = spawnCalls.length;
+    const handle = {
+      stdout: { on(event, fn) { if (event === 'data') handle.onOut = fn; } },
+      stderr: { on(event, fn) { if (event === 'data') handle.onErr = fn; } },
+      on(event, fn) { if (event === 'close') handle.onClose = fn; },
+      kill() {},
+    };
+    queueMicrotask(() => {
+      handle.onOut?.(Buffer.from(JSON.stringify({
+        status: 'SUCCESS',
+        conversation_id: 'sup-conv-891',
+        response: `Supervisor reply #${turn}`,
+        usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 },
+      })));
+      handle.onClose?.(0, null);
+    });
+    return handle;
+  };
+
+  // 1. Open/attach with no message: creates session and prints project/lane status.
+  const openOut = [];
+  assert.equal(await main(['chat'], {
+    home,
+    cwd: workspace,
+    spawnFn,
+    stdout: { write: (text) => openOut.push(text) },
+    stderr: { write: () => {} },
+  }), 0);
+  const openText = openOut.join('');
+  assert.match(openText, /^supervisor session: .+ \(opened,/m);
+  assert.match(openText, /^acme\/widget$/m);
+  assert.match(openText, /^lane 1\s+#42\s+Fix lane status/m);
+  assert.equal(spawnCalls.length, 0);
+
+  // 2. First natural-language turn: no --conversation yet, updates sessionId from harness reply.
+  const turn1Out = [];
+  assert.equal(await main(['chat', 'Check', 'lane', '1'], {
+    home,
+    cwd: workspace,
+    spawnFn,
+    stdout: { write: (text) => turn1Out.push(text) },
+    stderr: { write: () => {} },
+  }), 0);
+  assert.equal(turn1Out.join('').trim(), 'Supervisor reply #1');
+  assert.equal(spawnCalls[0].command, 'agy');
+  assert.equal(spawnCalls[0].args.includes('--conversation'), false);
+  assert.equal((await loadSupervisorSession(home))?.sessionId, 'sup-conv-891');
+
+  // 3. Second turn via `supervisor` alias: resumes the persisted conversation.
+  const turn2Out = [];
+  assert.equal(await main(['supervisor', '-m', 'Prioritize #42'], {
+    home,
+    cwd: workspace,
+    spawnFn,
+    stdout: { write: (text) => turn2Out.push(text) },
+    stderr: { write: () => {} },
+  }), 0);
+  assert.equal(turn2Out.join('').trim(), 'Supervisor reply #2');
+  const convIdx = spawnCalls[1].args.indexOf('--conversation');
+  assert.notEqual(convIdx, -1);
+  assert.equal(spawnCalls[1].args[convIdx + 1], 'sup-conv-891');
+  assert.equal((await loadSupervisorSession(home))?.turnCount, 2);
+
+  // 4. Stop and reset commands manage session lifecycle.
+  const stopOut = [];
+  assert.equal(await main(['chat', '--stop'], {
+    home,
+    cwd: workspace,
+    spawnFn,
+    stdout: { write: (text) => stopOut.push(text) },
+    stderr: { write: () => {} },
+  }), 0);
+  assert.match(stopOut.join(''), /supervisor session sup-conv-891 stopped/);
+  assert.equal((await loadSupervisorSession(home))?.status, 'stopped');
+
+  const resetOut = [];
+  assert.equal(await main(['chat', '--reset'], {
+    home,
+    cwd: workspace,
+    spawnFn,
+    stdout: { write: (text) => resetOut.push(text) },
+    stderr: { write: () => {} },
+  }), 0);
+  assert.match(resetOut.join(''), /supervisor session reset/);
+  assert.equal(await loadSupervisorSession(home), null);
+});
+
+test('status without --workspace still reports registered projects and lanes', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-cli-reg-status-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'rt-cli-reg-ws-'));
+  gitInit(workspace);
+  t.after(() => {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  });
+
+  const { addProject, emptyState, saveState, saveSupervisorSession } = await import('../../runtime/registry.ts');
+  await addProject(home, {
+    slug: 'acme__demo',
+    owner: 'acme',
+    repo: 'demo',
+    checkout: workspace,
+  });
+  const state = emptyState(2);
+  state.lanes[0].issue = 99;
+  state.lanes[0].title = 'Keep status intact';
+  state.lanes[0].stage = 'reviewing';
+  await saveState(home, 'acme__demo', state);
+  await saveSupervisorSession(home, {
+    sessionId: 'sess-keep-status',
+    lastTurnAt: '2026-12-08T10:00:00.000Z',
+    status: 'idle',
+    createdAt: '2026-12-08T09:55:00.000Z',
+    turnCount: 3,
+    harness: 'agy',
+    model: 'gemini-2.5-pro',
+    lastError: null,
+  });
+
+  const lines = [];
+  const code = await main(['status'], {
+    home,
+    stdout: { write: (text) => lines.push(text) },
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, 0);
+  const out = lines.join('');
+  assert.match(out, /^acme\/demo$/m);
+  assert.match(out, /^lane 1\s+#99\s+Keep status intact/m);
+  assert.match(out, /^lane 2\s+idle$/m);
+  assert.match(out, /^supervisor\s+idle\s+sess-keep-status\s+turns=3$/m);
 });

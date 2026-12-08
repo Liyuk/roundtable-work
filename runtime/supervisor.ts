@@ -10,6 +10,7 @@ import {
   dataRoot,
   loadRegistry,
   loadState,
+  loadSupervisorSession,
   projectDir,
   readPendingPin,
   saveState,
@@ -58,17 +59,24 @@ export function formatProjectStatus(record: Pick<ProjectRecord, 'owner' | 'repo'
 
 export async function formatRegistryStatus(home: string): Promise<string> {
   const registry = await loadRegistry(home);
-  if (!registry.projects.length) return 'projects: none\n';
   const blocks: string[] = [];
-  for (const project of registry.projects) {
-    let config;
-    try {
-      config = await loadProjectConfig(project.checkout);
-    } catch {
-      config = undefined;
+  if (!registry.projects.length) {
+    blocks.push('projects: none');
+  } else {
+    for (const project of registry.projects) {
+      let config;
+      try {
+        config = await loadProjectConfig(project.checkout);
+      } catch {
+        config = undefined;
+      }
+      const state = await loadState(home, project.slug, config);
+      blocks.push(formatProjectStatus(project, state).trimEnd());
     }
-    const state = await loadState(home, project.slug, config);
-    blocks.push(formatProjectStatus(project, state).trimEnd());
+  }
+  const session = await loadSupervisorSession(home);
+  if (session) {
+    blocks.push(`supervisor  ${session.status}  ${session.sessionId}  turns=${session.turnCount}`);
   }
   return `${blocks.join('\n')}\n`;
 }
