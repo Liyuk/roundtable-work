@@ -1,14 +1,49 @@
 /** Persistent supervisor session runner backed by ~/.roundtable/supervisor-session.json. */
 import { randomUUID } from 'node:crypto';
+import { mkdirSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 
 import type { HarnessAdapter, SessionTurnOutcome } from './harness.ts';
 import {
   clearSupervisorSession,
+  dataRoot,
   loadSupervisorSession,
   saveSupervisorSession,
   type SupervisorSession,
 } from './registry.ts';
+
+const TURN_LOCK_STALE_MS = 20 * 60 * 1000;
+
+function turnLockDir(home: string): string {
+  return join(dataRoot(home), 'supervisor-session.lock');
+}
+
+/** One turn at a time across processes. A lock older than the turn budget is discarded. */
+function acquireTurnLock(home: string): void {
+  const dir = turnLockDir(home);
+  mkdirSync(dirname(dir), { recursive: true });
+  try {
+    mkdirSync(dir);
+    return;
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? err.code : undefined;
+    if (code !== 'EEXIST') throw err;
+  }
+  let stale = false;
+  try {
+    stale = Date.now() - statSync(dir).mtimeMs > TURN_LOCK_STALE_MS;
+  } catch {
+    stale = true;
+  }
+  if (!stale) throw new Error('supervisor session turn already in progress');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir);
+}
+
+function releaseTurnLock(home: string): void {
+  rmSync(turnLockDir(home), { recursive: true, force: true });
+}
 
 export type SupervisorSessionOptions = {
   home?: string;
@@ -76,7 +111,10 @@ export function createSupervisorSessionRunner(options: SupervisorSessionOptions)
       }
       inFlight = true;
       let current: SupervisorSession | null = null;
+      let locked = false;
       try {
+        acquireTurnLock(home);
+        locked = true;
         const { session, resumed } = await startOrResume();
         current = session;
         const shouldResume = session.turnCount > 0;
@@ -119,6 +157,7 @@ export function createSupervisorSessionRunner(options: SupervisorSessionOptions)
         }
         throw err;
       } finally {
+        if (locked) releaseTurnLock(home);
         inFlight = false;
       }
     },

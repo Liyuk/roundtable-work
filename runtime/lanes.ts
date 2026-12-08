@@ -7,6 +7,7 @@ import { diffHasSecret, oneLine, redactDiff } from './redact.ts';
 import { assertLanePush } from './git-github.ts';
 import { settleAsks } from './ask.ts';
 import { splitOpenRequirements } from './split.ts';
+import { applyInboxResolutions, openSupervisorInbox, type SupervisorInbox } from './supervisor-inbox.ts';
 import type { ProcessSpawn } from './types.ts';
 
 export const PR_SIGN_OFF = '— 鹿目圆';
@@ -117,6 +118,7 @@ export type LaneCycleDeps = {
   log?: (line: string) => void;
   home?: string;
   slug?: string;
+  inbox?: SupervisorInbox;
   crashAfter?: (lane: LaneState, finishedStage: string) => boolean;
   installPin?: (sha: string) => Promise<void>;
   beforeClaim?: () => Promise<void>;
@@ -187,14 +189,32 @@ async function release(forge: LaneForge, lane: LaneState): Promise<void> {
   lane.alive = false;
 }
 
-async function block(forge: LaneForge, lane: LaneState, reason: string): Promise<void> {
+async function block(
+  forge: LaneForge,
+  lane: LaneState,
+  reason: string,
+  inbox?: SupervisorInbox,
+  slug?: string,
+  now?: number,
+): Promise<void> {
   const issue = lane.issue;
+  const title = lane.title;
+  const laneId = lane.id;
   lane.lastLog = oneLine(reason);
   lane.stage = 'blocked';
   if (issue != null) {
     await forge.addLabels(issue, ['rt:blocked']);
     await forge.removeLabels(issue, ['rt:wip', 'rt:go']);
     await forge.comment(issue, blockedNote(reason));
+    inbox?.enqueue({
+      kind: 'block',
+      issue,
+      slug,
+      laneId,
+      title,
+      reason: oneLine(reason),
+      createdAt: now != null ? new Date(now).toISOString() : undefined,
+    });
   }
   lane.issue = null;
   lane.title = '';
@@ -260,6 +280,8 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
   const nowMs = () => deps.now?.() ?? Date.now();
   const log = (line: string) => deps.log?.(oneLine(line));
   const { config, forge, git, state } = deps;
+  const inbox = deps.inbox ?? (deps.home ? openSupervisorInbox(deps.home, { now: deps.now }) : undefined);
+  const blockLane = (lane: LaneState, reason: string) => block(forge, lane, reason, inbox, deps.slug, nowMs());
   let saving: Promise<void> = Promise.resolve();
   const save = () => {
     saving = saving.then(() => deps.save());
@@ -276,13 +298,14 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
   }
   await save();
 
+  if (inbox) await applyInboxResolutions({ inbox, forge, slug: deps.slug, now: nowMs() });
   if (deps.beforeClaim) await deps.beforeClaim();
 
   const pause = await applyQuota(deps, nowMs, log);
   const issues = await forge.listIssues();
   const open = issues.filter((issue) => issue.state === 'open').sort(byAge);
-  await adoptOrphans(forge, state, open, new Date(nowMs()).toISOString());
-  if (!pause && config.checkCommand) await claimFree(forge, state, open, new Date(nowMs()).toISOString(), log);
+  await adoptOrphans(forge, state, open, new Date(nowMs()).toISOString(), inbox, deps.slug);
+  if (!pause && config.checkCommand) await claimFree(forge, state, open, new Date(nowMs()).toISOString(), log, inbox, deps.slug);
   else if (pause) log(state.pauseReason ?? 'quota pause');
   else if (!config.checkCommand) log('skipping claims: check command is empty');
   await save();
@@ -369,7 +392,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       if (phase === 'pending') { lane.stage = 'ci-wait'; return; }
       if (phase === 'red') {
         if (lane.fixRound >= config.maxFixRounds) {
-          await block(forge, lane, 'CI stayed red after 3 fixer rounds');
+          await blockLane(lane, 'CI stayed red after 3 fixer rounds');
           return;
         }
         lane.stage = 'fix';
@@ -416,7 +439,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
   async function blockOrRecover(lane: LaneState, reason: string): Promise<Step> {
     const recovered = await tryRecoverGreenPull(lane);
     if (recovered) return recovered;
-    await block(forge, lane, reason);
+    await blockLane(lane, reason);
     return 'stop';
   }
 
@@ -498,7 +521,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     if (diffHasSecret(diff)) {
       excerpts.set(lane.id, 'secret scan refused the diff');
       if (lane.fixRound >= config.maxFixRounds) {
-        await block(forge, lane, 'secret scan refused the diff');
+        await blockLane(lane, 'secret scan refused the diff');
         return 'stop';
       }
       lane.fixRound += 1;
@@ -597,13 +620,13 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     }, { fallbackModel: config.fallbackModel, escalationModel: config.escalationModel, failedRounds: lane.failedRounds });
     await remember(lane, 'review', outcome);
     if (outcome.result.status !== 'ok' || outcome.result.verdict === 'block') {
-      await block(forge, lane, outcome.result.verdict === 'block' ? 'reviewer blocked' : 'reviewer failed');
+      await blockLane(lane, outcome.result.verdict === 'block' ? 'reviewer blocked' : 'reviewer failed');
       return 'stop';
     }
     if (outcome.result.verdict !== 'pass' || (lane.writerRunId && outcome.result.runId === lane.writerRunId)) {
       excerpts.set(lane.id, outcome.result.evidence.join('\n') || 'review rejected');
       if (lane.fixRound >= config.maxFixRounds) {
-        await block(forge, lane, 'review rejected after 3 fixer rounds');
+        await blockLane(lane, 'review rejected after 3 fixer rounds');
         return 'stop';
       }
       lane.fixRound += 1;
@@ -629,7 +652,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     if (updated.status === 'conflict') {
       excerpts.set(lane.id, 'merge from the default branch conflicted');
       if (lane.fixRound >= config.maxFixRounds) {
-        await block(forge, lane, 'update from the default branch conflicted');
+        await blockLane(lane, 'update from the default branch conflicted');
         return 'stop';
       }
       lane.fixRound += 1;
@@ -712,11 +735,18 @@ async function applyQuota(deps: LaneCycleDeps, nowMs: () => number, log: (line: 
   return true;
 }
 
-async function adoptOrphans(forge: LaneForge, state: ProjectState, issues: IssueCard[], now: string): Promise<void> {
+async function adoptOrphans(
+  forge: LaneForge,
+  state: ProjectState,
+  issues: IssueCard[],
+  now: string,
+  inbox?: SupervisorInbox,
+  slug?: string,
+): Promise<void> {
   const held = new Set(state.lanes.map((lane) => lane.issue).filter((issue): issue is number => issue != null));
   for (const issue of issues) {
     if (!hasLabel(issue, 'rt:wip') || !hasLabel(issue, 'rt:go')) continue;
-    if (hasLabel(issue, 'rt:blocked') || hasLabel(issue, 'rt:ask') || hasLabel(issue, 'rt:requirement')) continue;
+    if (hasLabel(issue, 'rt:blocked') || hasLabel(issue, 'rt:ask') || hasLabel(issue, 'rt:requirement') || inbox?.hasPending(issue.number, slug)) continue;
     if (held.has(issue.number)) continue;
     const free = state.lanes.find((lane) => lane.issue == null);
     if (!free) return;
@@ -732,11 +762,13 @@ async function claimFree(
   issues: IssueCard[],
   now: string,
   log: (line: string) => void,
+  inbox?: SupervisorInbox,
+  slug?: string,
 ): Promise<void> {
   const held = new Set(state.lanes.map((lane) => lane.issue).filter((issue): issue is number => issue != null));
   for (const issue of issues) {
     if (!hasLabel(issue, 'rt:go')) continue;
-    if (hasLabel(issue, 'rt:blocked') || hasLabel(issue, 'rt:ask') || hasLabel(issue, 'rt:requirement')) continue;
+    if (hasLabel(issue, 'rt:blocked') || hasLabel(issue, 'rt:ask') || hasLabel(issue, 'rt:requirement') || inbox?.hasPending(issue.number, slug)) continue;
     if (held.has(issue.number)) continue;
     if (hasLabel(issue, 'rt:wip')) continue;
     const free = state.lanes.find((lane) => lane.issue == null);
@@ -752,6 +784,7 @@ async function claimFree(
 /** Run one supervisor-directed project cycle: split open requirements, settle timed-out asks, and advance lanes. */
 export async function runProjectCycle(deps: LaneCycleDeps & { checkout: string }): Promise<{ restart: boolean }> {
   const prior = deps.beforeClaim;
+  const inbox = deps.inbox ?? (deps.home ? openSupervisorInbox(deps.home, { now: deps.now }) : undefined);
   const splitter = createHarness({
     role: deps.config.roles.splitter.harness ? deps.config.roles.splitter : deps.config.roles.implementer,
     spawn: deps.spawn,
@@ -760,12 +793,15 @@ export async function runProjectCycle(deps: LaneCycleDeps & { checkout: string }
   });
   return runLaneCycle({
     ...deps,
+    inbox,
     beforeClaim: async () => {
       await splitOpenRequirements({
         config: deps.config,
         forge: deps.forge,
         harness: splitter,
         worktree: deps.checkout,
+        inbox,
+        slug: deps.slug,
       });
       await settleAsks(deps.forge, deps.now?.() ?? Date.now());
       if (prior) await prior();

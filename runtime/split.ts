@@ -3,6 +3,7 @@ import { runWithPolicy, type HarnessAdapter } from './harness.ts';
 import { listedPaths, type IssueCard, type LaneForge } from './lanes.ts';
 import type { ProjectConfig } from './project-config.ts';
 import { postAsk, type Ask } from './ask.ts';
+import type { SupervisorInbox } from './supervisor-inbox.ts';
 import type { RoleResult } from './types.ts';
 
 export type ChildSpec = { title: string; body: string; files: string[] };
@@ -51,13 +52,15 @@ export async function splitOpenRequirements(input: {
   forge: LaneForge;
   harness: HarnessAdapter;
   worktree: string;
+  inbox?: SupervisorInbox;
+  slug?: string;
 }): Promise<number> {
   let filed = 0;
   const issues = await input.forge.listIssues();
   for (const issue of issues) {
     if (issue.state !== 'open') continue;
     if (!issue.labels.includes('rt:requirement') || !issue.labels.includes('rt:go')) continue;
-    if (issue.labels.includes('rt:ask') || issue.labels.includes('rt:blocked')) continue;
+    if (issue.labels.includes('rt:ask') || issue.labels.includes('rt:blocked') || input.inbox?.hasPending(issue.number, input.slug)) continue;
     const outcome = await runWithPolicy(input.harness, {
       role: 'splitter',
       prompt: splitterPrompt(issue),
@@ -74,7 +77,11 @@ export async function splitOpenRequirements(input: {
     if (outcome.result.status !== 'ok') continue;
     const payload = parseSplitPayload(outcome.result);
     if (payload.ask && !payload.children.length) {
-      await postAsk(input.forge, issue.number, payload.ask);
+      await postAsk(input.forge, issue.number, payload.ask, {
+        inbox: input.inbox,
+        slug: input.slug,
+        title: issue.title,
+      });
       continue;
     }
     for (const child of payload.children) {
