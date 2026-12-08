@@ -226,6 +226,10 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
       await gh(['issue', 'comment', String(number), '--body', body], opts);
     },
 
+    async updateIssueBody(number: number, body: string) {
+      await gh(['issue', 'edit', String(number), '--body', body], opts);
+    },
+
     async findPullRequestForBranch(branch: string) {
       const head = await headQualifier(branch);
       const rows = await ghJson<Array<{ number: number; headRefOid: string }>>(

@@ -91,6 +91,7 @@ export interface ForgeClient {
   findPullRequestForBranch(branch: string): Promise<{ number: number; headSha: string } | null>;
   createPullRequest(input: { branch: string; title: string; body: string }): Promise<{ number: number }>;
   listDefaultBranchCheckRuns?(): Promise<DefaultBranchCheck[]>;
+  updateIssueBody?(number: number, body: string): Promise<void>;
 }
 
 export interface GitClient {
