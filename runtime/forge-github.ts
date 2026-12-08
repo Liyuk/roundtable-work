@@ -62,8 +62,18 @@ function fortyHex(value: unknown): string | null {
 
 function ghErrText(err: unknown): string {
   if (!err || typeof err !== 'object') return String(err);
-  const e = err as { stderr?: string | Buffer; message?: string };
-  return String(e.stderr ?? e.message ?? err);
+  const e = err as { stderr?: string | Buffer; stdout?: string | Buffer; message?: string };
+  return [e.stderr, e.stdout, e.message]
+    .filter((v) => v != null && String(v).length > 0)
+    .map(String)
+    .join('\n') || String(err);
+}
+
+function parseExistingPullNumber(errText: string): number | null {
+  const match = errText.match(/\/pull\/(\d+)/);
+  if (!match) return null;
+  const num = Number(match[1]);
+  return Number.isFinite(num) && num > 0 ? num : null;
 }
 
 function isGhNotFound(err: unknown): boolean {
@@ -207,6 +217,23 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
     )
   );
 
+  const findPullByHead = async (head: string): Promise<{ number: number; headSha: string } | null> => {
+    const rows = await ghJson<Array<{ number: number; headRefOid: string }>>(
+      ['pr', 'list', '--head', head, '--state', 'all', '--json', 'number,headRefOid', '--limit', '1'],
+      opts,
+    );
+    const hit = rows[0];
+    return hit ? { number: hit.number, headSha: hit.headRefOid } : null;
+  };
+
+  const findPullRequestForBranch = async (branch: string): Promise<{ number: number; headSha: string } | null> => {
+    const bare = await findPullByHead(branch);
+    if (bare) return bare;
+    const head = await headQualifier(branch);
+    if (head === branch) return null;
+    return findPullByHead(head);
+  };
+
   return {
     async listOpenIssues() {
       const rows = await ghJson<GhIssue[]>(['issue', 'list', '--state', 'open', '--json', 'number,body,labels'], opts);
@@ -230,21 +257,25 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
       await gh(['issue', 'edit', String(number), '--body', body], opts);
     },
 
-    async findPullRequestForBranch(branch: string) {
-      const head = await headQualifier(branch);
-      const rows = await ghJson<Array<{ number: number; headRefOid: string }>>(
-        ['pr', 'list', '--head', head, '--state', 'all', '--json', 'number,headRefOid', '--limit', '1'],
-        opts,
-      );
-      const hit = rows[0];
-      return hit ? { number: hit.number, headSha: hit.headRefOid } : null;
-    },
+    findPullRequestForBranch,
 
     async createPullRequest(input: { branch: string; title: string; body: string }) {
-      const url = await gh(
-        ['pr', 'create', '--head', input.branch, '--title', input.title, '--body', input.body],
-        opts,
-      );
+      let url: string;
+      try {
+        url = await gh(
+          ['pr', 'create', '--head', input.branch, '--title', input.title, '--body', input.body],
+          opts,
+        );
+      } catch (err) {
+        const text = ghErrText(err);
+        if (/already exists/i.test(text)) {
+          const parsed = parseExistingPullNumber(text);
+          if (parsed != null) return { number: parsed };
+          const existing = await findPullRequestForBranch(input.branch);
+          if (existing) return { number: existing.number };
+        }
+        throw err;
+      }
       const num = Number((url.match(/\/(\d+)\s*$/) ?? [])[1]);
       if (!Number.isFinite(num)) throw new Error('pull request create did not return a number');
       return { number: num };
