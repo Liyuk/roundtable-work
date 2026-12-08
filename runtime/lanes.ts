@@ -5,6 +5,11 @@ import type { ProjectConfig } from './project-config.ts';
 import { writePendingPin, type LaneState, type ProjectState } from './registry.ts';
 import { diffHasSecret, oneLine, redactDiff } from './redact.ts';
 import { assertLanePush } from './git-github.ts';
+import {
+  applySessionResolutions,
+  openSupervisorSession,
+  type SupervisorSession,
+} from './supervisor-session.ts';
 import type { ProcessSpawn } from './types.ts';
 
 export const PR_SIGN_OFF = '— 鹿目圆';
@@ -113,6 +118,8 @@ export type LaneCycleDeps = {
   log?: (line: string) => void;
   home?: string;
   slug?: string;
+  session?: SupervisorSession;
+  mirrorLabels?: boolean;
   crashAfter?: (lane: LaneState, finishedStage: string) => boolean;
   installPin?: (sha: string) => Promise<void>;
   beforeClaim?: () => Promise<void>;
@@ -174,14 +181,33 @@ async function release(forge: LaneForge, lane: LaneState): Promise<void> {
   lane.alive = false;
 }
 
-async function block(forge: LaneForge, lane: LaneState, reason: string): Promise<void> {
+async function block(
+  forge: LaneForge,
+  lane: LaneState,
+  reason: string,
+  options: { session?: SupervisorSession; slug?: string; mirrorLabels?: boolean; now?: number } = {},
+): Promise<void> {
   const issue = lane.issue;
+  const title = lane.title;
   lane.lastLog = oneLine(reason);
   lane.stage = 'blocked';
   if (issue != null) {
-    await forge.addLabels(issue, ['rt:blocked']);
-    await forge.removeLabels(issue, ['rt:wip', 'rt:go']);
+    if (options.mirrorLabels ?? true) {
+      await forge.addLabels(issue, ['rt:blocked']);
+      await forge.removeLabels(issue, ['rt:wip', 'rt:go']);
+    } else {
+      await forge.removeLabels(issue, ['rt:wip']);
+    }
     await forge.comment(issue, blockedNote(reason));
+    options.session?.enqueue({
+      kind: 'block',
+      issue,
+      slug: options.slug,
+      laneId: lane.id,
+      title,
+      reason: oneLine(reason),
+      createdAt: options.now != null ? new Date(options.now).toISOString() : undefined,
+    });
   }
   lane.issue = null;
   lane.title = '';
@@ -247,6 +273,14 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
   const nowMs = () => deps.now?.() ?? Date.now();
   const log = (line: string) => deps.log?.(oneLine(line));
   const { config, forge, git, state } = deps;
+  const session = deps.session ?? (deps.home ? openSupervisorSession(deps.home, { now: deps.now }) : undefined);
+  const mirrorLabels = deps.mirrorLabels ?? true;
+  const blockLane = (lane: LaneState, reason: string) => block(forge, lane, reason, {
+    session,
+    slug: deps.slug,
+    mirrorLabels,
+    now: nowMs(),
+  });
   let saving: Promise<void> = Promise.resolve();
   const save = () => {
     saving = saving.then(() => deps.save());
@@ -264,12 +298,15 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
   await save();
 
   if (deps.beforeClaim) await deps.beforeClaim();
+  if (session) {
+    await applySessionResolutions({ session, forge, slug: deps.slug, now: nowMs() });
+  }
 
   const pause = await applyQuota(deps, nowMs, log);
   const issues = await forge.listIssues();
   const open = issues.filter((issue) => issue.state === 'open').sort(byAge);
-  await adoptOrphans(forge, state, open, new Date(nowMs()).toISOString());
-  if (!pause && config.checkCommand) await claimFree(forge, state, open, new Date(nowMs()).toISOString(), log);
+  await adoptOrphans(forge, state, open, new Date(nowMs()).toISOString(), session, deps.slug);
+  if (!pause && config.checkCommand) await claimFree(forge, state, open, new Date(nowMs()).toISOString(), log, session, deps.slug);
   else if (pause) log(state.pauseReason ?? 'quota pause');
   else if (!config.checkCommand) log('skipping claims: check command is empty');
   await save();
@@ -356,7 +393,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       if (phase === 'pending') { lane.stage = 'ci-wait'; return; }
       if (phase === 'red') {
         if (lane.fixRound >= config.maxFixRounds) {
-          await block(forge, lane, 'CI stayed red after 3 fixer rounds');
+          await blockLane(lane, 'CI stayed red after 3 fixer rounds');
           return;
         }
         lane.stage = 'fix';
@@ -404,7 +441,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       lane.failedRounds += 1;
       lane.lastLog = oneLine(`implementer ${outcome.result.status}`);
       if (lane.failedRounds >= config.maxFixRounds) {
-        await block(forge, lane, 'implementer failed after the retry budget');
+        await blockLane(lane, 'implementer failed after the retry budget');
         return 'stop';
       }
       return 'pause';
@@ -414,7 +451,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     lane.lastLog = `implemented #${issue.number}`;
     lane.stage = (await git.ahead(worktree, `origin/${base}`)) ? 'local-check' : 'implement';
     if (lane.stage === 'implement') {
-      await block(forge, lane, 'implementer produced no commit');
+      await blockLane(lane, 'implementer produced no commit');
       return 'stop';
     }
     return 'continue';
@@ -442,7 +479,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
   async function failCheck(lane: LaneState, output: string): Promise<Step> {
     excerpts.set(lane.id, output);
     if (lane.fixRound >= config.maxFixRounds) {
-      await block(forge, lane, 'local check stayed red');
+      await blockLane(lane, 'local check stayed red');
       return 'stop';
     }
     lane.fixRound += 1;
@@ -463,7 +500,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     if (diffHasSecret(diff)) {
       excerpts.set(lane.id, 'secret scan refused the diff');
       if (lane.fixRound >= config.maxFixRounds) {
-        await block(forge, lane, 'secret scan refused the diff');
+        await blockLane(lane, 'secret scan refused the diff');
         return 'stop';
       }
       lane.fixRound += 1;
@@ -509,7 +546,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       }
       excerpts.set(lane.id, logs.join('\n') || 'required CI failed');
       if (lane.fixRound >= config.maxFixRounds) {
-        await block(forge, lane, 'CI stayed red after 3 fixer rounds');
+        await blockLane(lane, 'CI stayed red after 3 fixer rounds');
         return 'stop';
       }
       lane.fixRound += 1;
@@ -539,7 +576,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     }, { fallbackModel: config.fallbackModel, escalationModel: config.escalationModel, failedRounds: lane.failedRounds });
     await remember(lane, 'fix', outcome);
     if (outcome.result.status !== 'ok') {
-      await block(forge, lane, 'fixer failed');
+      await blockLane(lane, 'fixer failed');
       return 'stop';
     }
     lane.head = await git.commitAll(worktree, `rt: fix #${issue.number} round ${lane.fixRound}`.slice(0, 72));
@@ -564,13 +601,13 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     }, { fallbackModel: config.fallbackModel, escalationModel: config.escalationModel, failedRounds: lane.failedRounds });
     await remember(lane, 'review', outcome);
     if (outcome.result.status !== 'ok' || outcome.result.verdict === 'block') {
-      await block(forge, lane, outcome.result.verdict === 'block' ? 'reviewer blocked' : 'reviewer failed');
+      await blockLane(lane, outcome.result.verdict === 'block' ? 'reviewer blocked' : 'reviewer failed');
       return 'stop';
     }
     if (outcome.result.verdict !== 'pass' || (lane.writerRunId && outcome.result.runId === lane.writerRunId)) {
       excerpts.set(lane.id, outcome.result.evidence.join('\n') || 'review rejected');
       if (lane.fixRound >= config.maxFixRounds) {
-        await block(forge, lane, 'review rejected after 3 fixer rounds');
+        await blockLane(lane, 'review rejected after 3 fixer rounds');
         return 'stop';
       }
       lane.fixRound += 1;
@@ -596,7 +633,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     if (updated.status === 'conflict') {
       excerpts.set(lane.id, 'merge from the default branch conflicted');
       if (lane.fixRound >= config.maxFixRounds) {
-        await block(forge, lane, 'update from the default branch conflicted');
+        await blockLane(lane, 'update from the default branch conflicted');
         return 'stop';
       }
       lane.fixRound += 1;
@@ -679,11 +716,18 @@ async function applyQuota(deps: LaneCycleDeps, nowMs: () => number, log: (line: 
   return true;
 }
 
-async function adoptOrphans(forge: LaneForge, state: ProjectState, issues: IssueCard[], now: string): Promise<void> {
+async function adoptOrphans(
+  forge: LaneForge,
+  state: ProjectState,
+  issues: IssueCard[],
+  now: string,
+  session?: SupervisorSession,
+  slug?: string,
+): Promise<void> {
   const held = new Set(state.lanes.map((lane) => lane.issue).filter((issue): issue is number => issue != null));
   for (const issue of issues) {
     if (!hasLabel(issue, 'rt:wip') || !hasLabel(issue, 'rt:go')) continue;
-    if (hasLabel(issue, 'rt:blocked') || hasLabel(issue, 'rt:ask') || hasLabel(issue, 'rt:requirement')) continue;
+    if (hasLabel(issue, 'rt:blocked') || hasLabel(issue, 'rt:ask') || hasLabel(issue, 'rt:requirement') || session?.hasPending(issue.number, slug)) continue;
     if (held.has(issue.number)) continue;
     const free = state.lanes.find((lane) => lane.issue == null);
     if (!free) return;
@@ -699,11 +743,13 @@ async function claimFree(
   issues: IssueCard[],
   now: string,
   log: (line: string) => void,
+  session?: SupervisorSession,
+  slug?: string,
 ): Promise<void> {
   const held = new Set(state.lanes.map((lane) => lane.issue).filter((issue): issue is number => issue != null));
   for (const issue of issues) {
     if (!hasLabel(issue, 'rt:go')) continue;
-    if (hasLabel(issue, 'rt:blocked') || hasLabel(issue, 'rt:ask') || hasLabel(issue, 'rt:requirement')) continue;
+    if (hasLabel(issue, 'rt:blocked') || hasLabel(issue, 'rt:ask') || hasLabel(issue, 'rt:requirement') || session?.hasPending(issue.number, slug)) continue;
     if (held.has(issue.number)) continue;
     if (hasLabel(issue, 'rt:wip')) continue;
     const free = state.lanes.find((lane) => lane.issue == null);

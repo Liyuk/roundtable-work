@@ -18,6 +18,7 @@ import {
 } from './registry.ts';
 import { settleAsks } from './ask.ts';
 import { splitOpenRequirements } from './split.ts';
+import { openSupervisorSession } from './supervisor-session.ts';
 import { oneLine } from './redact.ts';
 import {
   activateInstalledPin,
@@ -75,6 +76,7 @@ export async function formatRegistryStatus(home: string): Promise<string> {
 
 export async function runProjectCycle(deps: LaneCycleDeps & { checkout: string }): Promise<{ restart: boolean }> {
   const prior = deps.beforeClaim;
+  const session = deps.session ?? (deps.home ? openSupervisorSession(deps.home, { now: deps.now }) : undefined);
   const splitter = createHarness({
     role: deps.config.roles.splitter.harness ? deps.config.roles.splitter : deps.config.roles.implementer,
     spawn: deps.spawn,
@@ -83,14 +85,22 @@ export async function runProjectCycle(deps: LaneCycleDeps & { checkout: string }
   });
   return runLaneCycle({
     ...deps,
+    session,
     beforeClaim: async () => {
       await splitOpenRequirements({
         config: deps.config,
         forge: deps.forge,
         harness: splitter,
         worktree: deps.checkout,
+        session,
+        slug: deps.slug,
+        mirrorLabels: deps.mirrorLabels,
       });
-      await settleAsks(deps.forge, deps.now?.() ?? Date.now());
+      await settleAsks(deps.forge, deps.now?.() ?? Date.now(), {
+        session,
+        slug: deps.slug,
+        mirrorLabels: deps.mirrorLabels,
+      });
       if (prior) await prior();
     },
   });
