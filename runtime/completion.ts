@@ -1,11 +1,5 @@
 /** Merge tiers, action journal, and idempotent squash — D9. */
-import {
-  closeSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  writeSync,
-} from 'node:fs';
+import { closeSync, fsyncSync, mkdirSync, openSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { issueBranchName, type Settings } from './pipeline.ts';
@@ -56,6 +50,8 @@ export interface ForgePullRequest {
   draft: boolean;
   merged: boolean;
   body: string;
+  mergeable?: string;
+  mergeStateStatus?: string;
 }
 
 export interface ForgeCheckRun {

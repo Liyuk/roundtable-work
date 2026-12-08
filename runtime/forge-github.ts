@@ -44,6 +44,8 @@ type GhPr = {
   isDraft: boolean;
   mergedAt: string | null;
   mergeCommit?: { oid: string } | null;
+  mergeable?: string;
+  mergeStateStatus?: string;
 };
 
 type RawCheckRun = {
@@ -149,6 +151,8 @@ function mapPr(raw: GhPr): ForgePullRequest {
     draft: raw.isDraft,
     merged: raw.mergedAt != null,
     body: raw.body,
+    ...(raw.mergeable != null ? { mergeable: raw.mergeable } : {}),
+    ...(raw.mergeStateStatus != null ? { mergeStateStatus: raw.mergeStateStatus } : {}),
   };
 }
 
@@ -284,7 +288,7 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
     async getPullRequest(number: number) {
       try {
         const row = await ghJson<GhPr>(
-          ['pr', 'view', String(number), '--json', 'number,body,headRefName,headRefOid,isDraft,mergedAt'],
+          ['pr', 'view', String(number), '--json', 'number,body,headRefName,headRefOid,isDraft,mergedAt,mergeable,mergeStateStatus'],
           opts,
         );
         return mapPr(row);
