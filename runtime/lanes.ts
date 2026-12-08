@@ -246,6 +246,153 @@ function runSpawn(spawn: ProcessSpawn, command: string, args: string[], cwd: str
 }
 
 export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: boolean }> {
+  const runner = createLaneRunner(deps);
+  await runner.resumeCrashed();
+
+  if (deps.beforeClaim) await deps.beforeClaim();
+
+  const pause = await applyQuota(deps, runner.nowMs, runner.log);
+  const issues = await deps.forge.listIssues();
+  const open = issues.filter((issue) => issue.state === 'open').sort(byAge);
+  const nowIso = new Date(runner.nowMs()).toISOString();
+  await adoptOrphans(deps.forge, deps.state, open, nowIso);
+  if (!pause && deps.config.checkCommand) await claimFree(deps.forge, deps.state, open, nowIso, runner.log);
+  else if (pause) runner.log(deps.state.pauseReason ?? 'quota pause');
+  else if (!deps.config.checkCommand) runner.log('skipping claims: check command is empty');
+  await runner.save();
+
+  await runner.advanceTarget();
+  return runner.checkPinUpgrade();
+}
+
+/** Claim a specific issue (or eligible open issues) onto a lane under supervisor direction. */
+export async function claimLaneIssue(
+  deps: LaneCycleDeps,
+  options: { issue?: number; laneId?: string } = {},
+): Promise<{ claimed: Array<{ laneId: string; issue: number }> }> {
+  const nowMs = () => deps.now?.() ?? Date.now();
+  const log = (line: string) => deps.log?.(oneLine(line));
+  const nowIso = new Date(nowMs()).toISOString();
+  const issues = await deps.forge.listIssues();
+  const open = issues.filter((issue) => issue.state === 'open').sort(byAge);
+  const claimed: Array<{ laneId: string; issue: number }> = [];
+
+  if (options.issue != null) {
+    const issue = open.find((row) => row.number === options.issue);
+    if (!issue) {
+      log(`claim skipped: issue #${options.issue} not open`);
+      return { claimed };
+    }
+    const alreadyHeld = deps.state.lanes.find((lane) => lane.issue === issue.number);
+    if (alreadyHeld) return { claimed };
+    const target = options.laneId
+      ? deps.state.lanes.find((lane) => lane.id === options.laneId && lane.issue == null)
+      : deps.state.lanes.find((lane) => lane.issue == null);
+    if (!target) {
+      log(`claim skipped: no free lane for #${issue.number}`);
+      return { claimed };
+    }
+    if (!hasLabel(issue, 'rt:wip')) {
+      await deps.forge.addLabels(issue.number, ['rt:wip']);
+      issue.labels = [...issue.labels, 'rt:wip'];
+    }
+    assign(target, issue, nowIso);
+    claimed.push({ laneId: target.id, issue: issue.number });
+    log(`lane ${target.id} claimed #${issue.number}`);
+    await deps.save();
+    return { claimed };
+  }
+
+  const pause = await applyQuota(deps, nowMs, log);
+  await adoptOrphans(deps.forge, deps.state, open, nowIso);
+  if (!pause && deps.config.checkCommand) {
+    const before = new Set(deps.state.lanes.filter((l) => l.issue != null).map((l) => l.id));
+    await claimFree(deps.forge, deps.state, open, nowIso, log);
+    for (const lane of deps.state.lanes) {
+      if (lane.issue != null && !before.has(lane.id)) {
+        claimed.push({ laneId: lane.id, issue: lane.issue });
+      }
+    }
+  } else if (pause) {
+    log(deps.state.pauseReason ?? 'quota pause');
+  } else if (!deps.config.checkCommand) {
+    log('skipping claims: check command is empty');
+  }
+  await deps.save();
+  return { claimed };
+}
+
+/** Advance one or all active lanes under supervisor direction, spawning worker harness sessions. */
+export async function advanceLanes(
+  deps: LaneCycleDeps,
+  options: { laneId?: string } = {},
+): Promise<{ restart: boolean }> {
+  const runner = createLaneRunner(deps);
+  await runner.resumeCrashed();
+  await runner.advanceTarget(options.laneId);
+  return runner.checkPinUpgrade();
+}
+
+/** Unblock an issue/lane or clear a project pause under supervisor direction. */
+export async function unblockLaneIssue(
+  deps: Pick<LaneCycleDeps, 'forge' | 'state' | 'save' | 'log'>,
+  options: { issue?: number; laneId?: string; reason?: string } = {},
+): Promise<void> {
+  const log = (line: string) => deps.log?.(oneLine(line));
+  deps.state.pauseReason = null;
+  deps.state.pauseUntil = null;
+  if (options.issue != null) {
+    try { await deps.forge.removeLabels(options.issue, ['rt:blocked', 'rt:ask']); } catch { /* already gone */ }
+    await deps.forge.addLabels(options.issue, ['rt:go']);
+    if (options.reason) {
+      await deps.forge.comment(options.issue, blockedNote(`unblocked: ${options.reason}`));
+    }
+  }
+  const lane = options.laneId
+    ? deps.state.lanes.find((row) => row.id === options.laneId)
+    : options.issue != null
+      ? deps.state.lanes.find((row) => row.issue === options.issue)
+      : undefined;
+  if (lane && lane.stage === 'blocked') {
+    lane.stage = 'implement';
+    lane.lastLog = oneLine(options.reason ?? 'unblocked by supervisor');
+  }
+  log(options.issue != null ? `unblocked #${options.issue}` : 'cleared project pause');
+  await deps.save();
+}
+
+/** Pause a project under supervisor direction. */
+export async function pauseProject(
+  deps: Pick<LaneCycleDeps, 'state' | 'save' | 'log'>,
+  options: { reason: string; until?: string | null },
+): Promise<void> {
+  const log = (line: string) => deps.log?.(oneLine(line));
+  deps.state.pauseReason = oneLine(options.reason);
+  deps.state.pauseUntil = options.until ?? null;
+  log(`paused: ${deps.state.pauseReason}`);
+  await deps.save();
+}
+
+/** Run splitter and settle timed-out asks for a project under supervisor direction. */
+export async function splitProjectRequirements(
+  deps: Pick<LaneCycleDeps, 'config' | 'forge' | 'spawn' | 'env' | 'now'> & { checkout: string },
+): Promise<void> {
+  const splitter = createHarness({
+    role: deps.config.roles.splitter.harness ? deps.config.roles.splitter : deps.config.roles.implementer,
+    spawn: deps.spawn,
+    sensitivePaths: deps.config.sensitivePaths,
+    env: deps.env,
+  });
+  await splitOpenRequirements({
+    config: deps.config,
+    forge: deps.forge,
+    harness: splitter,
+    worktree: deps.checkout,
+  });
+  await settleAsks(deps.forge, deps.now?.() ?? Date.now());
+}
+
+function createLaneRunner(deps: LaneCycleDeps) {
   const nowMs = () => deps.now?.() ?? Date.now();
   const log = (line: string) => deps.log?.(oneLine(line));
   const { config, forge, git, state } = deps;
@@ -255,26 +402,6 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     return saving;
   };
   const excerpts = new Map<string, string>();
-
-  for (const lane of state.lanes) {
-    if (lane.alive) {
-      lane.alive = false;
-      lane.lastLog = 'resumed after lane process died';
-      log(`lane ${lane.id} resumed after lane process died`);
-    }
-  }
-  await save();
-
-  if (deps.beforeClaim) await deps.beforeClaim();
-
-  const pause = await applyQuota(deps, nowMs, log);
-  const issues = await forge.listIssues();
-  const open = issues.filter((issue) => issue.state === 'open').sort(byAge);
-  await adoptOrphans(forge, state, open, new Date(nowMs()).toISOString());
-  if (!pause && config.checkCommand) await claimFree(forge, state, open, new Date(nowMs()).toISOString(), log);
-  else if (pause) log(state.pauseReason ?? 'quota pause');
-  else if (!config.checkCommand) log('skipping claims: check command is empty');
-  await save();
 
   const harnesses = new Map<string, HarnessAdapter>();
   const harnessFor = (role: keyof ProjectConfig['roles']) => {
@@ -290,31 +417,56 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     return created;
   };
 
-  await Promise.all(state.lanes.filter((lane) => lane.issue != null).map(async (lane) => {
-    try {
-      await advance(lane);
-    } catch (err) {
-      if (err instanceof LaneCrashed) return;
-      lane.alive = false;
-      lane.lastLog = oneLine(err instanceof Error ? err.message : String(err));
-      log(lane.lastLog);
-      await save();
+  async function resumeCrashed(): Promise<void> {
+    for (const lane of state.lanes) {
+      if (lane.alive) {
+        lane.alive = false;
+        lane.lastLog = 'resumed after lane process died';
+        log(`lane ${lane.id} resumed after lane process died`);
+      }
     }
-  }));
-
-  if (config.pinAfterMerge && state.pendingPin && state.lanes.every((lane) => !lane.alive) && deps.installPin) {
-    const sha = state.pendingPin;
-    const issue = state.pendingPinIssue;
-    if (deps.home && deps.slug && issue != null) {
-      await writePendingPin(deps.home, { sha, slug: deps.slug, issue });
-    }
-    await deps.installPin(sha);
-    state.pendingPin = null;
     await save();
-    log(`installed pin ${sha}`);
-    return { restart: true };
   }
-  return { restart: false };
+
+  async function advanceTarget(laneId?: string): Promise<void> {
+    const targets = state.lanes.filter((lane) => lane.issue != null && (!laneId || lane.id === laneId));
+    await Promise.all(targets.map(async (lane) => {
+      try {
+        await advance(lane);
+      } catch (err) {
+        if (err instanceof LaneCrashed) return;
+        lane.alive = false;
+        lane.lastLog = oneLine(err instanceof Error ? err.message : String(err));
+        log(lane.lastLog);
+        await save();
+      }
+    }));
+  }
+
+  async function checkPinUpgrade(): Promise<{ restart: boolean }> {
+    if (config.pinAfterMerge && state.pendingPin && state.lanes.every((lane) => !lane.alive) && deps.installPin) {
+      const sha = state.pendingPin;
+      const issue = state.pendingPinIssue;
+      if (deps.home && deps.slug && issue != null) {
+        await writePendingPin(deps.home, { sha, slug: deps.slug, issue });
+      }
+      await deps.installPin(sha);
+      state.pendingPin = null;
+      await save();
+      log(`installed pin ${sha}`);
+      return { restart: true };
+    }
+    return { restart: false };
+  }
+
+  return {
+    nowMs,
+    log,
+    save,
+    resumeCrashed,
+    advanceTarget,
+    checkPinUpgrade,
+  };
 
   async function advance(lane: LaneState): Promise<void> {
     lane.alive = true;
@@ -721,22 +873,10 @@ async function claimFree(
 /** Run one supervisor-directed project cycle: split open requirements, settle timed-out asks, and advance lanes. */
 export async function runProjectCycle(deps: LaneCycleDeps & { checkout: string }): Promise<{ restart: boolean }> {
   const prior = deps.beforeClaim;
-  const splitter = createHarness({
-    role: deps.config.roles.splitter.harness ? deps.config.roles.splitter : deps.config.roles.implementer,
-    spawn: deps.spawn,
-    sensitivePaths: deps.config.sensitivePaths,
-    env: deps.env,
-  });
   return runLaneCycle({
     ...deps,
     beforeClaim: async () => {
-      await splitOpenRequirements({
-        config: deps.config,
-        forge: deps.forge,
-        harness: splitter,
-        worktree: deps.checkout,
-      });
-      await settleAsks(deps.forge, deps.now?.() ?? Date.now());
+      await splitProjectRequirements(deps);
       if (prior) await prior();
     },
   });
