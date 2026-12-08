@@ -5,7 +5,7 @@ import { assembleRolePrompt } from '../../../runtime/lib/role-prompt.mjs';
 
 const CHIEF = await readFile(new URL('../../../.agents/skills/roundtable-work/prompts/roles/chief.md', import.meta.url), 'utf8');
 const SUPERVISOR = await readFile(new URL('../../../runtime/prompts/supervisor.md', import.meta.url), 'utf8');
-const SUPERVISOR_MARKER = '# Supervisor instructions';
+const SUPERVISOR_MARKER = '# Supervisor control plane instructions';
 
 test('chief prompt is the chief role file and carries no supervisor instructions', async () => {
   const prompt = await assembleRolePrompt('chief');
@@ -17,7 +17,7 @@ test('supervisor prompt is assembled from runtime/prompts/supervisor.md and carr
   const prompt = await assembleRolePrompt('supervisor');
   assert.equal(prompt, SUPERVISOR);
   assert.ok(prompt.includes(SUPERVISOR_MARKER));
-  assert.match(prompt, /observe-only/);
+  assert.match(prompt, /lane control plane/);
 });
 
 test('assembleRolePrompt reads through the injected readFile at the module-relative path', async () => {
