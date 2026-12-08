@@ -1,0 +1,471 @@
+/** Harness adapters. Model ids are opaque strings. Vendor rules live in repo config, not here. */
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+import type { RoleName, Settings } from './pipeline.ts';
+import { createAdapter, roleResultSchema, validateRoleResult } from './pipeline.ts';
+import type { NativeRunner, ProcessSpawn, RoleResult } from './types.ts';
+import type { RoleConfig } from './project-config.ts';
+import { clipRedacted } from './redact.ts';
+
+export type TokenUse = {
+  input: number;
+  output: number;
+  thinking: number;
+  cacheRead: number;
+  total: number;
+};
+
+export type UsageProbe = {
+  fiveHourRemaining: number | null;
+  weeklyRemaining: number | null;
+  fiveHourReset: string | null;
+  weeklyReset: string | null;
+};
+
+export type HarnessRequest = {
+  role: string;
+  prompt: string;
+  worktree: string;
+  write: boolean;
+  model: string;
+  effort?: string;
+  timeoutSec: number;
+};
+
+export type HarnessOutcome = {
+  result: RoleResult;
+  retryable: boolean;
+  tokens: TokenUse;
+};
+
+export type HarnessAdapter = {
+  name: string;
+  supportsJsonSchema: boolean;
+  run(request: HarnessRequest): Promise<HarnessOutcome>;
+  usage?(): Promise<UsageProbe | null>;
+};
+
+export const ROLE_RESULT_CONTRACT = [
+  'Reply with only a RoleResult JSON object, no prose and no code fence.',
+  'Keys: runId (string), status ("ok" | "timeout" | "error" | "budget"), verdict ("pass" | "reject" | "block" | null), head (string | null), artifacts (string[]), evidence (string[]), usage ({ input: number, output: number, parseOk: boolean } | null).',
+].join('\n');
+
+const ZERO_TOKENS: TokenUse = { input: 0, output: 0, thinking: 0, cacheRead: 0, total: 0 };
+
+export function emptyTokens(): TokenUse {
+  return { ...ZERO_TOKENS };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function num(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+export function tokensFromUsage(value: unknown): TokenUse {
+  const rec = asRecord(value);
+  if (!rec) return emptyTokens();
+  const input = num(rec.input_tokens ?? rec.input);
+  const output = num(rec.output_tokens ?? rec.output);
+  const thinking = num(rec.thinking_tokens ?? rec.thinking);
+  const cacheRead = num(rec.cache_read_tokens ?? rec.cacheRead);
+  const total = num(rec.total_tokens ?? rec.total) || input + output + thinking;
+  return { input, output, thinking, cacheRead, total };
+}
+
+export function roleUsage(tokens: TokenUse, parseOk: boolean): NonNullable<RoleResult['usage']> {
+  return { input: tokens.input, output: tokens.output, parseOk };
+}
+
+function bare(status: RoleResult['status'], detail: string): RoleResult {
+  return {
+    runId: randomUUID(),
+    status,
+    verdict: null,
+    head: null,
+    artifacts: [],
+    evidence: detail ? [clipRedacted(detail, 500)] : [],
+    usage: null,
+  };
+}
+
+/** A line `AGY_ERROR:` may carry retryable=true or a JSON object with retryable. */
+export function agyErrorRetryable(stderr: string): boolean {
+  for (const line of stderr.split(/\r?\n/)) {
+    if (!line.startsWith('AGY_ERROR:')) continue;
+    const rest = line.slice('AGY_ERROR:'.length).trim();
+    if (/retryable["']?\s*[:=]\s*true/i.test(rest)) return true;
+    try {
+      const parsed = JSON.parse(rest) as { retryable?: boolean };
+      if (parsed?.retryable === true) return true;
+    } catch { /* not json */ }
+  }
+  return false;
+}
+
+export function isTransientModelMiss(text: string): boolean {
+  return /model[^\n]{0,80}not found|unknown model|model_not_found|no such model/i.test(text);
+}
+
+function extractJsonObject(text: string): Record<string, unknown> | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    return asRecord(parsed);
+  } catch { /* fall through to the first object */ }
+  const start = trimmed.indexOf('{');
+  if (start < 0) return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = start; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (inStr) {
+      if (esc) { esc = false; continue; }
+      if (ch === '\\') { esc = true; continue; }
+      if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        try {
+          return asRecord(JSON.parse(trimmed.slice(start, i + 1)) as unknown);
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+export function parseHarnessStdout(stdout: string, stderr: string): HarnessOutcome {
+  const retryableFlag = agyErrorRetryable(stderr);
+  const direct = extractJsonObject(stdout);
+  if (!direct) {
+    return { result: bare('error', stderr || stdout || 'empty harness output'), retryable: retryableFlag, tokens: emptyTokens() };
+  }
+  const envelopeTokens = tokensFromUsage(direct.usage);
+  const structured = asRecord(direct.structured_output) ?? asRecord(direct.structuredOutput);
+  const responseText = typeof direct.response === 'string' ? direct.response
+    : typeof direct.text === 'string' ? direct.text
+      : typeof direct.result === 'string' ? direct.result
+        : '';
+  const candidate = (structured && validateRoleResult(structured) ? structured : null)
+    ?? (validateRoleResult(direct) ? direct : null)
+    ?? (() => {
+      const nested = responseText ? extractJsonObject(responseText) : null;
+      return nested && validateRoleResult(nested) ? nested : null;
+    })();
+  const statusText = typeof direct.status === 'string' ? direct.status : '';
+  const failed = statusText.toUpperCase() === 'ERROR' || direct.is_error === true;
+  if (!candidate) {
+    const detail = typeof direct.error === 'string' ? direct.error : (responseText || stderr || 'harness reply missed RoleResult');
+    const retryable = retryableFlag || isTransientModelMiss(detail);
+    return { result: bare('error', detail), retryable, tokens: envelopeTokens };
+  }
+  const result = candidate as RoleResult;
+  if (result.usage == null && (envelopeTokens.input || envelopeTokens.output || envelopeTokens.total)) {
+    result.usage = roleUsage(envelopeTokens, true);
+  }
+  const tokens = result.usage
+    ? { ...envelopeTokens, input: result.usage.input, output: result.usage.output, total: envelopeTokens.total || result.usage.input + result.usage.output }
+    : envelopeTokens;
+  if (failed && result.status === 'ok') result.status = 'error';
+  const blob = `${stderr}\n${typeof direct.error === 'string' ? direct.error : ''}\n${result.evidence.join('\n')}`;
+  const retryable = retryableFlag || isTransientModelMiss(blob);
+  return { result, retryable, tokens };
+}
+
+export function parseAgyUsage(text: string): UsageProbe {
+  const probe: UsageProbe = {
+    fiveHourRemaining: null,
+    weeklyRemaining: null,
+    fiveHourReset: null,
+    weeklyReset: null,
+  };
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const parts = line.split('\t');
+    if (parts.length < 3) continue;
+    const label = parts[1] ?? '';
+    const percent = Number((parts[2] ?? '').replace('%', '').trim());
+    if (!Number.isFinite(percent)) continue;
+    const reset = (parts[3] ?? '').trim() || null;
+    if (/five hour/i.test(label)) {
+      probe.fiveHourRemaining = percent;
+      probe.fiveHourReset = reset;
+    } else if (/weekly/i.test(label)) {
+      probe.weeklyRemaining = percent;
+      probe.weeklyReset = reset;
+    }
+  }
+  return probe;
+}
+
+export function quotaDecision(
+  probe: UsageProbe | null,
+  limits: { fiveHourMin: number; weeklyMin: number },
+  now: number,
+): { pause: boolean; until: string | null; reason: string | null } {
+  if (!probe) return { pause: false, until: null, reason: null };
+  const reasons: string[] = [];
+  let until: string | null = null;
+  const later = (iso: string | null) => {
+    if (!iso) return;
+    if (!until || Date.parse(iso) > Date.parse(until)) until = iso;
+  };
+  if (probe.fiveHourRemaining != null && probe.fiveHourRemaining < limits.fiveHourMin) {
+    reasons.push(`five-hour remaining ${probe.fiveHourRemaining}% < ${limits.fiveHourMin}%`);
+    later(probe.fiveHourReset);
+  }
+  if (probe.weeklyRemaining != null && probe.weeklyRemaining < limits.weeklyMin) {
+    reasons.push(`weekly remaining ${probe.weeklyRemaining}% < ${limits.weeklyMin}%`);
+    later(probe.weeklyReset);
+  }
+  if (!reasons.length) return { pause: false, until: null, reason: null };
+  if (until && Date.parse(until) <= now) until = null;
+  return { pause: true, until, reason: reasons.join('; ') };
+}
+
+export function splitCommand(template: string, vars: Record<string, string>): string[] {
+  const replaced = template.replace(/\{(\w+)\}/g, (_, key: string) => vars[key] ?? '');
+  const args: string[] = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(replaced))) args.push(match[1] ?? match[2] ?? match[3] ?? '');
+  return args.filter((part) => part !== '');
+}
+
+type Collected = { code: number; stdout: string; stderr: string };
+
+function collect(spawn: ProcessSpawn, command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv }, timeoutSec: number): Promise<Collected> {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (code: number) => {
+      if (settled) return;
+      settled = true;
+      resolve({ code, stdout, stderr });
+    };
+    let child: ReturnType<ProcessSpawn>;
+    try {
+      child = spawn(command, args, options);
+    } catch (err) {
+      stderr = err instanceof Error ? err.message : String(err);
+      finish(1);
+      return;
+    }
+    const timer = setTimeout(() => {
+      stderr += '\nroundtable: harness timed out';
+      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      finish(124);
+    }, Math.max(1, timeoutSec) * 1000);
+    child.stdout?.on('data', (chunk) => { stdout += chunk.toString(); });
+    child.stderr?.on('data', (chunk) => { stderr += chunk.toString(); });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      stderr += err.message;
+      finish(1);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      finish(code ?? 1);
+    });
+  });
+}
+
+function shouldRetry(outcome: HarnessOutcome): boolean {
+  return outcome.retryable || isTransientModelMiss(`${outcome.result.evidence.join('\n')}\n${outcome.result.status}`);
+}
+
+export async function runWithPolicy(
+  adapter: HarnessAdapter,
+  request: HarnessRequest,
+  policy: { fallbackModel?: string; escalationModel?: string; failedRounds: number },
+): Promise<HarnessOutcome> {
+  let model = request.model;
+  if (policy.failedRounds >= 2 && policy.escalationModel) model = policy.escalationModel;
+  const once = (next: string) => adapter.run({ ...request, model: next });
+  let outcome = await once(model);
+  if (outcome.result.status === 'ok' || !shouldRetry(outcome)) return outcome;
+  outcome = await once(model);
+  if (outcome.result.status === 'ok') return outcome;
+  if (policy.fallbackModel && policy.fallbackModel !== model) outcome = await once(policy.fallbackModel);
+  return outcome;
+}
+
+function grokSettings(model: string, sensitivePaths: string[]): Settings {
+  const row = { mode: 'dispatch' as const, harness: 'grok', model };
+  return {
+    version: 1,
+    e2e: { command: 'true', timeoutMs: 600_000, checkName: 'e2e' },
+    roles: { implementer: { ...row }, reviewer: { ...row }, fixer: { ...row } },
+    limits: {
+      usageCap: 100_000,
+      acceptanceRounds: 3,
+      reviewTimeoutMs: 600_000,
+      localCheckMs: 600_000,
+      pollMs: 300_000,
+      cycleDeadlineMs: 3_600_000,
+      maxTurns: 60,
+      usagePausePercent: 90,
+      implementerAttempts: 3,
+    },
+    merge: { autoPaths: [], silentPaths: [], testGlobs: [], safetyPaths: sensitivePaths, requiredChecks: [] },
+    upgrade: { follow: false },
+  };
+}
+
+function grokRole(role: string): RoleName {
+  if (role === 'reviewer' || role === 'fixer') return role;
+  return 'implementer';
+}
+
+export function createHarness(input: {
+  role: RoleConfig;
+  spawn: ProcessSpawn;
+  sensitivePaths?: string[];
+  native?: NativeRunner;
+  env?: NodeJS.ProcessEnv;
+  commandName?: string;
+}): HarnessAdapter {
+  const harness = input.role.harness;
+  if (harness === 'agy') return agyAdapter(input);
+  if (harness === 'grok') return grokAdapter(input);
+  if (harness === 'command' || input.role.command) return commandAdapter(input);
+  throw new Error(`unsupported harness: ${harness || '(empty)'}`);
+}
+
+function agyAdapter(input: { role: RoleConfig; spawn: ProcessSpawn; env?: NodeJS.ProcessEnv; commandName?: string }): HarnessAdapter {
+  const bin = input.commandName ?? 'agy';
+  return {
+    name: 'agy',
+    supportsJsonSchema: true,
+    async usage() {
+      const collected = await collect(input.spawn, bin, ['usage'], { env: input.env }, 30);
+      if (collected.code !== 0 && !collected.stdout.trim()) return null;
+      return parseAgyUsage(collected.stdout);
+    },
+    async run(request) {
+      const schema = JSON.stringify(roleResultSchema());
+      const args = [
+        '-p', request.prompt,
+        '--model', request.model,
+        '--effort', request.effort ?? input.role.effort ?? 'medium',
+        '--output-format', 'json',
+        '--json-schema', schema,
+        '--dangerously-skip-permissions',
+        '--print-timeout', String(request.timeoutSec),
+      ];
+      if (!request.write) args.push('--mode', 'plan');
+      const collected = await collect(input.spawn, bin, args, { cwd: request.worktree, env: input.env }, request.timeoutSec);
+      if (collected.code === 124) {
+        return { result: bare('timeout', 'agy timed out'), retryable: false, tokens: emptyTokens() };
+      }
+      return parseHarnessStdout(collected.stdout, collected.stderr);
+    },
+  };
+}
+
+function commandAdapter(input: { role: RoleConfig; spawn: ProcessSpawn; env?: NodeJS.ProcessEnv }): HarnessAdapter {
+  const template = input.role.command;
+  if (!template) throw new Error('command harness requires a command template');
+  const supportsJsonSchema = input.role.jsonSchema === true;
+  return {
+    name: 'command',
+    supportsJsonSchema,
+    async run(request) {
+      const prompt = supportsJsonSchema ? request.prompt : `${request.prompt}\n\n${ROLE_RESULT_CONTRACT}`;
+      const dir = await mkdtemp(join(tmpdir(), 'rt-prompt-'));
+      const promptFile = join(dir, 'prompt.txt');
+      try {
+        await writeFile(promptFile, prompt);
+        const mode = request.write ? 'write' : 'plan';
+        const schema = supportsJsonSchema ? JSON.stringify(roleResultSchema()) : '';
+        const args = splitCommand(template, {
+          model: request.model,
+          effort: request.effort ?? input.role.effort ?? '',
+          mode,
+          schema,
+          worktree: request.worktree,
+          timeout: String(request.timeoutSec),
+          promptFile,
+        });
+        const [command, ...rest] = args;
+        if (!command) return { result: bare('error', 'empty command template'), retryable: false, tokens: emptyTokens() };
+        const env = {
+          ...(input.env ?? process.env),
+          ROUNDTABLE_PROMPT: prompt,
+          ROUNDTABLE_MODEL: request.model,
+          ROUNDTABLE_MODE: mode,
+          ROUNDTABLE_SCHEMA: schema,
+          ROUNDTABLE_WORKTREE: request.worktree,
+          ROUNDTABLE_ROLE: request.role,
+        };
+        const collected = await collect(input.spawn, command, rest, { cwd: request.worktree, env }, request.timeoutSec);
+        if (collected.code === 124) {
+          return { result: bare('timeout', 'command harness timed out'), retryable: false, tokens: emptyTokens() };
+        }
+        return parseHarnessStdout(collected.stdout, collected.stderr);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
+function grokAdapter(input: { role: RoleConfig; spawn: ProcessSpawn; sensitivePaths?: string[]; native?: NativeRunner; env?: NodeJS.ProcessEnv }): HarnessAdapter {
+  const native = input.native ?? { run: async () => { throw new Error('grok role is dispatch'); } };
+  return {
+    name: 'grok',
+    supportsJsonSchema: false,
+    async usage() {
+      const collected = await collect(input.spawn, 'grok', ['usage', '--json'], { env: input.env }, 30);
+      if (!collected.stdout.trim()) return null;
+      try {
+        const parsed = JSON.parse(collected.stdout) as { plan?: { weeklyLimit?: { percent?: number; reset?: string } }; usedPercent?: number };
+        const used = typeof parsed.usedPercent === 'number'
+          ? parsed.usedPercent
+          : parsed.plan?.weeklyLimit?.percent;
+        if (typeof used !== 'number') return null;
+        return {
+          fiveHourRemaining: null,
+          weeklyRemaining: Math.max(0, 100 - used),
+          fiveHourReset: null,
+          weeklyReset: typeof parsed.plan?.weeklyLimit?.reset === 'string' ? parsed.plan.weeklyLimit.reset : null,
+        };
+      } catch {
+        return null;
+      }
+    },
+    async run(request) {
+      const settings = grokSettings(request.model, input.sensitivePaths ?? []);
+      const adapter = createAdapter({ settings, native, spawn: input.spawn, parentEnv: input.env });
+      const prompt = `${request.prompt}\n\n${ROLE_RESULT_CONTRACT}`;
+      const result = await adapter.run({
+        role: grokRole(request.role),
+        prompt,
+        worktree: request.worktree,
+        timeoutMs: request.timeoutSec * 1000,
+        maxTurns: 60,
+        write: request.write,
+      });
+      const tokens = result.usage
+        ? { input: result.usage.input, output: result.usage.output, thinking: 0, cacheRead: 0, total: result.usage.input + result.usage.output }
+        : emptyTokens();
+      const retryable = result.status === 'error' && isTransientModelMiss(result.evidence.join('\n'));
+      return { result, retryable, tokens };
+    },
+  };
+}

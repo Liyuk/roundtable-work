@@ -39,18 +39,23 @@ import {
   type UpgradeHooks,
 } from './upgrade.ts';
 
-const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist']);
+const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'add', 'supervise']);
 
 const USAGE = `usage: roundtable <command> [--workspace <path>]
   init [--workspace <path>] [--e2e-command <cmd>] [--required-check <name>]...
                                   write .roundtable/settings.json and an empty state directory
+  add <repo-path-or-owner/repo>   register a project and migrate settings once
   install --sha <sha> --repo <checkout> [--releases <dir>]
                                   extract a pin and point current/active at it (idempotent)
   launchd-plist --workspace <ws> [--releases <dir>]
                                   print a LaunchAgent plist to stdout (does not call launchctl)
+  launchd-plist --global --releases <dir> --log-dir <dir>
+                                  print the machine supervisor plist
   doctor [--workspace <path>]     validate settings, harness, and production dependencies (exit 78 on failure)
   run [--workspace <path>]        doctor, then the queue-draining daemon
+  supervise                       run the lane supervisor for every registered project
   rollback [--workspace <path>]   restore the previous pin after a failed upgrade (oneshot)
+  status                          list every project and lane
   status [--workspace <path>]     print the pinned version, the last journal record, and counters (starts no role)
 `;
 
@@ -130,6 +135,33 @@ export async function loadUnitTemplate(): Promise<string> {
 
 export async function loadRollbackUnitTemplate(): Promise<string> {
   return readFile(fileURLToPath(ROLLBACK_UNIT_TEMPLATE_URL), 'utf8');
+}
+
+export function renderGlobalLaunchdPlist(input: { releasesRoot: string; logDir: string; nodePath?: string }): string {
+  const nodePath = input.nodePath ?? process.execPath;
+  const entry = unitEntryPath(input.releasesRoot);
+  const args = [nodePath, entry, 'supervise'];
+  const pathValue = `${dirname(nodePath)}:/usr/bin:/bin:/usr/sbin:/sbin`;
+  const esc = (value: string) => value.replace(/[<>&]/g, (c) => `&#${c.charCodeAt(0)};`);
+  const row = (s: string) => `\t<string>${esc(s)}</string>`;
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>',
+    '\t<key>Label</key>', row('io.roundtable.supervisor'),
+    '\t<key>ProgramArguments</key>', '\t<array>',
+    ...args.map((a) => `\t\t${row(a)}`),
+    '\t</array>',
+    '\t<key>StandardOutPath</key>', `\t${row(join(input.logDir, 'supervisor.out.log'))}`,
+    '\t<key>StandardErrorPath</key>', `\t${row(join(input.logDir, 'supervisor.err.log'))}`,
+    '\t<key>RunAtLoad</key>', '\t<true/>',
+    '\t<key>KeepAlive</key>',
+    '\t<dict><key>SuccessfulExit</key><false/></dict>',
+    '\t<key>ThrottleInterval</key>', '\t<integer>720</integer>',
+    '\t<key>EnvironmentVariables</key>', '\t<dict>',
+    '\t\t<key>ROUNDTABLE_SUPERVISOR</key>', '\t\t<string>launchd</string>',
+    '\t\t<key>PATH</key>', `\t\t${row(pathValue)}`,
+    '\t</dict>',
+    '</dict></plist>',
+  ].join('\n') + '\n';
 }
 
 export function renderLaunchdPlist(input: LaunchdPlistInput): string {
@@ -287,6 +319,20 @@ function upgradeForgeFromClients(
   };
 }
 
+async function resolveAddCheckout(cwd: string, arg: string): Promise<string> {
+  const candidate = resolve(cwd, arg);
+  try {
+    await access(join(candidate, '.git'), constants.F_OK);
+    return candidate;
+  } catch { /* owner/repo, or the checkout is cwd */ }
+  try {
+    await access(join(cwd, '.git'), constants.F_OK);
+    return cwd;
+  } catch {
+    throw new Error('not a git work tree');
+  }
+}
+
 async function resolveWorkspace(cwd: string, flag: string | undefined): Promise<string> {
   const workspace = resolve(cwd, flag ?? '.');
   try {
@@ -435,6 +481,8 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         sha: { type: 'string' },
         'e2e-command': { type: 'string' },
         'required-check': { type: 'string', multiple: true },
+        global: { type: 'boolean', default: false },
+        'log-dir': { type: 'string' },
       },
       allowPositionals: true,
       strict: true,
@@ -494,7 +542,65 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       stdout.write(`roundtable install: active pin ${sha}\n`);
       return 0;
     },
+    async add() {
+      const arg = parsed.positionals[1];
+      if (!arg) {
+        stderr.write('roundtable add: repository path or owner/repo is required\n');
+        return 2;
+      }
+      const checkout = await resolveAddCheckout(cwd, arg);
+      const { execFile } = await import('node:child_process');
+      const { promisify } = await import('node:util');
+      let remote = '';
+      try {
+        remote = (await promisify(execFile)('git', ['-C', checkout, 'remote', 'get-url', 'origin'])).stdout.trim();
+      } catch {
+        stderr.write('roundtable add: origin remote is required\n');
+        return 1;
+      }
+      const { slugFromRemote, slugFor, addProject } = await import('./registry.ts');
+      const { migrateWorkspaceSettings } = await import('./project-config.ts');
+      const names = slugFromRemote(remote);
+      if (!names) {
+        stderr.write('roundtable add: origin must be owner/repo\n');
+        return 1;
+      }
+      const migrated = await migrateWorkspaceSettings(checkout);
+      await addProject(home, {
+        slug: slugFor(names.owner, names.repo),
+        owner: names.owner,
+        repo: names.repo,
+        checkout,
+      });
+      if (migrated) stdout.write('wrote .roundtable.yml\n');
+      stdout.write(`registered ${names.owner}/${names.repo}\n`);
+      return 0;
+    },
+    async supervise() {
+      const { supervise: runSupervisor } = await import('./supervisor.ts');
+      return runSupervisor({
+        home,
+        env,
+        spawn: spawnFn,
+        entryPath,
+        once: deps.runOnce,
+        releasesRoot: parsed.values.releases ? resolve(parsed.values.releases) : undefined,
+      });
+    },
     async 'launchd-plist'() {
+      if (parsed.values.global) {
+        const logDir = parsed.values['log-dir'];
+        if (!parsed.values.releases || !logDir) {
+          stderr.write('roundtable launchd-plist: --global requires --releases and --log-dir\n');
+          return 2;
+        }
+        stdout.write(renderGlobalLaunchdPlist({
+          releasesRoot: resolve(parsed.values.releases),
+          logDir: resolve(logDir),
+          nodePath: process.execPath,
+        }));
+        return 0;
+      }
       if (!workspaceFlag) {
         stderr.write('roundtable launchd-plist: --workspace is required\n');
         return 2;
@@ -642,6 +748,11 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       }
     },
     async status() {
+      if (!workspaceFlag) {
+        const { formatRegistryStatus } = await import('./supervisor.ts');
+        stdout.write((await formatRegistryStatus(home)).replaceAll(home, '~'));
+        return 0;
+      }
       const workspace = await resolveWorkspace(cwd, workspaceFlag);
       return printStatus(workspace, entryPath, stdout, deps);
     },

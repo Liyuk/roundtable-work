@@ -1,0 +1,27 @@
+checkCommand: node scripts/check.mjs
+lanes: 3
+sensitivePaths:
+  - .env
+  - credentials.json
+requiredChecks:
+  - check
+pinAfterMerge: true
+fallbackModel: gemini-4-neon-medium
+escalationModel: gemini-4-neon-high
+roles:
+  implementer:
+    harness: agy
+    model: gemini-4-hydrogen-medium
+    effort: medium
+  reviewer:
+    harness: agy
+    model: gemini-4-hydrogen-medium
+    effort: medium
+  fixer:
+    harness: agy
+    model: gemini-4-hydrogen-medium
+    effort: medium
+  splitter:
+    harness: agy
+    model: gemini-4-hydrogen-medium
+    effort: medium
