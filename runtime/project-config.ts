@@ -1,0 +1,324 @@
+/** Per-repo facts. Lane rules live in the package, not in this file. */
+import { access, readFile, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { join } from 'node:path';
+
+export const DEFAULT_LANES = 3;
+export const MAX_LANES = 4;
+export const DEFAULT_FIX_ROUNDS = 3;
+export const DEFAULT_CYCLE_MS = 300_000;
+export const DEFAULT_QUOTA_FIVE_HOUR = 20;
+export const DEFAULT_QUOTA_WEEKLY = 15;
+export const DEFAULT_ASK_TIMEOUT = '24h';
+
+export type LaneRoleName = 'implementer' | 'reviewer' | 'fixer' | 'splitter';
+
+export type RoleConfig = {
+  harness: string;
+  model: string;
+  effort?: string;
+  /** Command template for the generic harness. Placeholders: {model} {effort} {mode} {schema} {worktree} {timeout} {promptFile}. */
+  command?: string;
+  /** When true, the command adapter passes a JSON schema. Otherwise the contract is in the prompt. */
+  jsonSchema?: boolean;
+};
+
+export type ProjectConfig = {
+  checkCommand: string;
+  checkTimeoutSec: number;
+  lanes: number;
+  sensitivePaths: string[];
+  requiredChecks: string[];
+  roles: Record<LaneRoleName, RoleConfig>;
+  fallbackModel?: string;
+  escalationModel?: string;
+  pinAfterMerge: boolean;
+  quotaFiveHourMin: number;
+  quotaWeeklyMin: number;
+  cycleMs: number;
+  maxFixRounds: number;
+  askTimeout: string;
+};
+
+const CONFIG_FILES = ['.roundtable.yml', '.roundtable.yaml', '.roundtable.json'];
+
+export function clampLanes(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_LANES;
+  return Math.min(MAX_LANES, Math.max(1, Math.floor(n)));
+}
+
+function emptyRole(): RoleConfig {
+  return { harness: '', model: '' };
+}
+
+export function defaultProjectConfig(): ProjectConfig {
+  const role = emptyRole();
+  return {
+    checkCommand: '',
+    checkTimeoutSec: 600,
+    lanes: DEFAULT_LANES,
+    sensitivePaths: [],
+    requiredChecks: [],
+    roles: {
+      implementer: { ...role },
+      reviewer: { ...role },
+      fixer: { ...role },
+      splitter: { ...role },
+    },
+    pinAfterMerge: false,
+    quotaFiveHourMin: DEFAULT_QUOTA_FIVE_HOUR,
+    quotaWeeklyMin: DEFAULT_QUOTA_WEEKLY,
+    cycleMs: DEFAULT_CYCLE_MS,
+    maxFixRounds: DEFAULT_FIX_ROUNDS,
+    askTimeout: DEFAULT_ASK_TIMEOUT,
+  };
+}
+
+type Yaml = string | number | boolean | null | Yaml[] | { [key: string]: Yaml };
+
+type YamlLine = { indent: number; text: string };
+
+function tokenizeYaml(text: string): YamlLine[] {
+  const lines: YamlLine[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    if (!raw.trim() || raw.trimStart().startsWith('#')) continue;
+    const indent = raw.length - raw.trimStart().length;
+    let body = raw.trim();
+    if (!body.startsWith('"') && !body.startsWith("'")) {
+      const cut = body.indexOf(' #');
+      if (cut >= 0) body = body.slice(0, cut).trim();
+    }
+    if (body) lines.push({ indent, text: body });
+  }
+  return lines;
+}
+
+function parseScalar(token: string): Yaml {
+  if ((token.startsWith('"') && token.endsWith('"')) || (token.startsWith("'") && token.endsWith("'"))) {
+    return token.slice(1, -1);
+  }
+  if (token === 'true') return true;
+  if (token === 'false') return false;
+  if (token === 'null' || token === '~') return null;
+  if (/^-?\d+$/.test(token)) return Number(token);
+  return token;
+}
+
+function parseYamlAt(lines: YamlLine[], index: number, indent: number): { value: Yaml; next: number } {
+  if (index >= lines.length || lines[index].indent < indent) return { value: {}, next: index };
+  if (lines[index].text.startsWith('- ')) {
+    const list: Yaml[] = [];
+    let cursor = index;
+    while (cursor < lines.length && lines[cursor].indent === indent && lines[cursor].text.startsWith('- ')) {
+      list.push(parseScalar(lines[cursor].text.slice(2).trim()));
+      cursor += 1;
+    }
+    return { value: list, next: cursor };
+  }
+  const map: { [key: string]: Yaml } = {};
+  let cursor = index;
+  while (cursor < lines.length && lines[cursor].indent === indent && !lines[cursor].text.startsWith('- ')) {
+    const line = lines[cursor].text;
+    const colon = line.indexOf(':');
+    if (colon < 0) throw new Error(`invalid config line: ${line}`);
+    const key = line.slice(0, colon).trim();
+    const rest = line.slice(colon + 1).trim();
+    cursor += 1;
+    if (!rest) {
+      const nested = parseYamlAt(lines, cursor, indent + 2);
+      map[key] = nested.value;
+      cursor = nested.next;
+    } else {
+      map[key] = parseScalar(rest);
+    }
+  }
+  return { value: map, next: cursor };
+}
+
+export function parseConfigDocument(text: string): Yaml {
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{')) return JSON.parse(trimmed) as Yaml;
+  const lines = tokenizeYaml(text);
+  return parseYamlAt(lines, 0, 0).value;
+}
+
+function asMap(value: Yaml | undefined, label: string): { [key: string]: Yaml } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`${label} must be a map`);
+  }
+  return value;
+}
+
+function asString(value: Yaml | undefined, fallback = ''): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return fallback;
+}
+
+function asStringList(value: Yaml | undefined): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((item) => asString(item)).filter(Boolean);
+}
+
+function readRole(map: { [key: string]: Yaml } | undefined): RoleConfig {
+  if (!map) return emptyRole();
+  const role: RoleConfig = {
+    harness: asString(map.harness),
+    model: asString(map.model),
+  };
+  const effort = asString(map.effort);
+  if (effort) role.effort = effort;
+  const command = asString(map.command);
+  if (command) role.command = command;
+  if (map.jsonSchema === true) role.jsonSchema = true;
+  return role;
+}
+
+export function projectConfigFromDocument(value: Yaml): ProjectConfig {
+  const root = asMap(value, 'config');
+  const config = defaultProjectConfig();
+  config.checkCommand = asString(root.checkCommand);
+  const timeout = root.checkTimeoutSec;
+  if (typeof timeout === 'number' && timeout > 0) config.checkTimeoutSec = timeout;
+  config.lanes = clampLanes(root.lanes);
+  config.sensitivePaths = asStringList(root.sensitivePaths);
+  config.requiredChecks = asStringList(root.requiredChecks);
+  const roles = root.roles;
+  const roleMap = roles && typeof roles === 'object' && !Array.isArray(roles) ? roles : {};
+  config.roles.implementer = readRole(asMapOrEmpty(roleMap.implementer));
+  config.roles.reviewer = readRole(asMapOrEmpty(roleMap.reviewer));
+  config.roles.fixer = readRole(asMapOrEmpty(roleMap.fixer));
+  const splitter = readRole(asMapOrEmpty(roleMap.splitter));
+  config.roles.splitter = splitter.harness ? splitter : { ...config.roles.implementer };
+  const fallback = asString(root.fallbackModel);
+  if (fallback) config.fallbackModel = fallback;
+  const escalation = asString(root.escalationModel);
+  if (escalation) config.escalationModel = escalation;
+  config.pinAfterMerge = root.pinAfterMerge === true;
+  if (typeof root.quotaFiveHourMin === 'number') config.quotaFiveHourMin = root.quotaFiveHourMin;
+  if (typeof root.quotaWeeklyMin === 'number') config.quotaWeeklyMin = root.quotaWeeklyMin;
+  if (typeof root.cycleMs === 'number' && root.cycleMs >= 1000) config.cycleMs = root.cycleMs;
+  if (typeof root.maxFixRounds === 'number' && root.maxFixRounds >= 1) {
+    config.maxFixRounds = Math.floor(root.maxFixRounds);
+  }
+  const askTimeout = asString(root.askTimeout);
+  if (askTimeout) config.askTimeout = askTimeout;
+  return config;
+}
+
+function asMapOrEmpty(value: Yaml | undefined): { [key: string]: Yaml } | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  return value;
+}
+
+export function configCandidates(checkout: string): string[] {
+  return CONFIG_FILES.map((name) => join(checkout, name));
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await access(path, constants.F_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function findConfigPath(checkout: string): Promise<string | null> {
+  for (const path of configCandidates(checkout)) {
+    if (await exists(path)) return path;
+  }
+  return null;
+}
+
+export async function loadProjectConfig(checkout: string): Promise<ProjectConfig> {
+  const path = await findConfigPath(checkout);
+  if (!path) throw new Error('missing .roundtable.yml (or .roundtable.json)');
+  const text = await readFile(path, 'utf8');
+  return projectConfigFromDocument(parseConfigDocument(text));
+}
+
+function yamlQuote(value: string): string {
+  if (/[:#\n]/.test(value) || value === '' || value.startsWith(' ')) return JSON.stringify(value);
+  return value;
+}
+
+function emitRole(name: string, role: RoleConfig): string[] {
+  const lines = [`  ${name}:`, `    harness: ${yamlQuote(role.harness)}`, `    model: ${yamlQuote(role.model)}`];
+  if (role.effort) lines.push(`    effort: ${yamlQuote(role.effort)}`);
+  if (role.command) lines.push(`    command: ${yamlQuote(role.command)}`);
+  if (role.jsonSchema) lines.push('    jsonSchema: true');
+  return lines;
+}
+
+export function formatProjectConfig(config: ProjectConfig): string {
+  const lines = [
+    `checkCommand: ${yamlQuote(config.checkCommand)}`,
+    `lanes: ${config.lanes}`,
+    ...(config.sensitivePaths.length
+      ? ['sensitivePaths:', ...config.sensitivePaths.map((p) => `  - ${yamlQuote(p)}`)]
+      : ['sensitivePaths: []']),
+    ...(config.requiredChecks.length
+      ? ['requiredChecks:', ...config.requiredChecks.map((p) => `  - ${yamlQuote(p)}`)]
+      : ['requiredChecks: []']),
+    `pinAfterMerge: ${config.pinAfterMerge ? 'true' : 'false'}`,
+  ];
+  if (config.fallbackModel) lines.push(`fallbackModel: ${yamlQuote(config.fallbackModel)}`);
+  if (config.escalationModel) lines.push(`escalationModel: ${yamlQuote(config.escalationModel)}`);
+  lines.push('roles:');
+  for (const name of ['implementer', 'reviewer', 'fixer', 'splitter'] as const) {
+    lines.push(...emitRole(name, config.roles[name]));
+  }
+  lines.push('');
+  return lines.join('\n');
+}
+
+export async function writeProjectConfig(checkout: string, config: ProjectConfig): Promise<string> {
+  const path = join(checkout, '.roundtable.yml');
+  await writeFile(path, formatProjectConfig(config));
+  return path;
+}
+
+export function projectConfigFromSettings(raw: unknown): ProjectConfig {
+  const settings = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  const e2e = settings.e2e && typeof settings.e2e === 'object' ? settings.e2e as Record<string, unknown> : {};
+  const merge = settings.merge && typeof settings.merge === 'object' ? settings.merge as Record<string, unknown> : {};
+  const roles = settings.roles && typeof settings.roles === 'object' ? settings.roles as Record<string, unknown> : {};
+  const config = defaultProjectConfig();
+  config.checkCommand = typeof e2e.command === 'string' ? e2e.command : '';
+  const required = Array.isArray(merge.requiredChecks) ? merge.requiredChecks.filter((n) => typeof n === 'string') as string[] : [];
+  config.requiredChecks = required.length ? required : (typeof e2e.checkName === 'string' && e2e.checkName ? [e2e.checkName] : []);
+  config.sensitivePaths = Array.isArray(merge.safetyPaths) ? merge.safetyPaths.filter((n) => typeof n === 'string') as string[] : [];
+  const read = (name: LaneRoleName): RoleConfig => {
+    const row = roles[name];
+    if (!row || typeof row !== 'object') return emptyRole();
+    const rec = row as Record<string, unknown>;
+    return {
+      harness: typeof rec.harness === 'string' ? rec.harness : '',
+      model: typeof rec.model === 'string' ? rec.model : '',
+    };
+  };
+  config.roles.implementer = read('implementer');
+  config.roles.reviewer = read('reviewer');
+  config.roles.fixer = read('fixer');
+  config.roles.splitter = { ...config.roles.implementer };
+  const upgrade = settings.upgrade && typeof settings.upgrade === 'object' ? settings.upgrade as Record<string, unknown> : {};
+  config.pinAfterMerge = upgrade.follow === true;
+  return config;
+}
+
+/** Copy `.roundtable/settings.json` into `.roundtable.yml` once. Returns true when it wrote the file. */
+export async function migrateWorkspaceSettings(checkout: string): Promise<boolean> {
+  if (await findConfigPath(checkout)) return false;
+  const settingsPath = join(checkout, '.roundtable', 'settings.json');
+  let text: string;
+  try {
+    text = await readFile(settingsPath, 'utf8');
+  } catch {
+    return false;
+  }
+  const config = projectConfigFromSettings(JSON.parse(text));
+  await writeProjectConfig(checkout, config);
+  return true;
+}

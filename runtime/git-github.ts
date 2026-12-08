@@ -12,7 +12,14 @@ const BUF = 16 * 1024 * 1024;
 export type GitGitHubOptions = {
   workspace: string;
   env?: NodeJS.ProcessEnv;
+  worktreesRoot?: string;
 };
+
+/** Force-push is allowed only for a lane branch, and never for the default branch. */
+export function assertLanePush(branch: string, base: string): void {
+  if (!branch || branch === base) throw new Error('refusing to push the default branch');
+  if (!/^rt\/\d+$/.test(branch)) throw new Error('refusing to force-push a branch that is not rt/<issue>');
+}
 
 async function git(args: string[], opts: GitGitHubOptions, cwd?: string): Promise<string> {
   const { stdout } = await execFile('git', args, {
@@ -79,7 +86,7 @@ async function remoteBranchExists(opts: GitGitHubOptions, branch: string): Promi
 
 export async function createGitClient(opts: GitGitHubOptions): Promise<GitClient> {
   const stateDir = join(opts.workspace, '.roundtable', 'state');
-  const worktreesRoot = join(stateDir, 'worktrees');
+  const worktreesRoot = opts.worktreesRoot ?? join(stateDir, 'worktrees');
   await mkdir(worktreesRoot, { recursive: true });
 
   return {
@@ -136,6 +143,71 @@ export async function createGitClient(opts: GitGitHubOptions): Promise<GitClient
         );
       }
       return path;
+    },
+
+    async pushLaneBranch(branch: string, worktree: string) {
+      const base = await defaultBranch(opts);
+      assertLanePush(branch, base);
+      let remote = false;
+      try {
+        await git(['-C', worktree, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], opts);
+        remote = true;
+      } catch {
+        remote = false;
+      }
+      if (remote) {
+        await git(['-C', worktree, 'push', '--force-with-lease', 'origin', `HEAD:refs/heads/${branch}`], opts);
+      } else {
+        await git(['-C', worktree, 'push', '-u', 'origin', `HEAD:refs/heads/${branch}`], opts);
+      }
+    },
+
+    async updateFromDefault(worktree: string): Promise<{ status: 'clean' | 'conflict'; head: string }> {
+      const base = await defaultBranch(opts);
+      await git(['-C', worktree, 'fetch', 'origin', base], opts);
+      try {
+        await git(['-C', worktree, 'merge', '--no-edit', `origin/${base}`], opts);
+      } catch {
+        try { await git(['-C', worktree, 'merge', '--abort'], opts); } catch { /* no merge to abort */ }
+        const head = (await git(['-C', worktree, 'rev-parse', 'HEAD'], opts)).trim();
+        return { status: 'conflict', head };
+      }
+      const head = (await git(['-C', worktree, 'rev-parse', 'HEAD'], opts)).trim();
+      return { status: 'clean', head };
+    },
+
+    async head(worktree: string) {
+      return (await git(['-C', worktree, 'rev-parse', 'HEAD'], opts)).trim();
+    },
+
+    async ahead(worktree: string, baseRef: string) {
+      const out = await git(['-C', worktree, 'rev-list', '--count', `${baseRef}..HEAD`], opts);
+      return Number(out.trim()) > 0;
+    },
+
+    async changedFiles(worktree: string, baseRef: string) {
+      const out = await git(['-C', worktree, 'diff', '--name-only', `${baseRef}...HEAD`], opts);
+      return out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    },
+
+    async commitAll(worktree: string, message: string) {
+      await git(['-C', worktree, 'add', '-A'], opts);
+      const status = await git(['-C', worktree, 'status', '--porcelain'], opts);
+      if (status.trim()) {
+        await git(
+          ['-c', 'user.email=roundtable@invalid', '-c', 'user.name=roundtable', '-C', worktree, 'commit', '-m', message],
+          opts,
+        );
+      }
+      return (await git(['-C', worktree, 'rev-parse', 'HEAD'], opts)).trim();
+    },
+
+    async diffRange(worktree: string, baseRef: string) {
+      return git(['-C', worktree, 'diff', `${baseRef}...HEAD`], opts);
+    },
+
+    async defaultBranchName() {
+      return defaultBranch(opts);
     },
   };
 }

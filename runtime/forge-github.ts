@@ -430,5 +430,42 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
       for (const label of labels) args.push('--add-label', label);
       await gh(args, opts);
     },
+
+    async removeLabels(number: number, labels: readonly string[]) {
+      if (!labels.length) return;
+      const args = ['issue', 'edit', String(number)];
+      for (const label of labels) args.push('--remove-label', label);
+      await gh(args, opts);
+    },
+
+    async listIssueCards() {
+      const rows = await ghJson<Array<GhIssue & { title?: string; createdAt?: string; state?: string }>>(
+        ['issue', 'list', '--state', 'open', '--json', 'number,title,body,labels,createdAt,state', '--limit', '200'],
+        opts,
+      );
+      return rows.map((row) => ({
+        number: row.number,
+        title: row.title ?? '',
+        body: row.body ?? '',
+        labels: row.labels.map((label) => label.name),
+        state: row.state?.toLowerCase() === 'closed' ? 'closed' as const : 'open' as const,
+        createdAt: row.createdAt ?? '',
+      }));
+    },
+
+    async listComments(number: number) {
+      const row = await ghJson<{ comments?: Array<{ body?: string; createdAt?: string }> }>(
+        ['issue', 'view', String(number), '--json', 'comments'],
+        opts,
+      );
+      return (row.comments ?? []).map((comment) => ({
+        body: comment.body ?? '',
+        createdAt: comment.createdAt ?? '',
+      }));
+    },
+
+    async squashMergeEmpty(number: number) {
+      await gh(['pr', 'merge', String(number), '--squash', '--body', ''], opts);
+    },
   };
 }
