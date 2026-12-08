@@ -29,11 +29,17 @@ function tarballPaths(tarball) {
     .filter(Boolean);
 }
 
-test('npm pack includes the TypeScript entry and no emit directory', () => {
-  const pack = spawnSync('npm', ['pack', '--json', '--silent'], { cwd: root, encoding: 'utf8' });
+function packTarball(cwd) {
+  const pack = spawnSync('npm', ['pack', '--json', '--silent'], { cwd, encoding: 'utf8' });
   assert.equal(pack.status, 0, pack.stderr || pack.stdout);
-  const { filename } = JSON.parse(pack.stdout)[0];
-  const tarball = join(root, filename);
+  const parsed = JSON.parse(pack.stdout);
+  const entry = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
+  assert.ok(entry?.filename, `expected filename in npm pack output: ${pack.stdout}`);
+  return join(cwd, entry.filename);
+}
+
+test('npm pack includes the TypeScript entry and no emit directory', () => {
+  const tarball = packTarball(root);
   try {
     const files = tarballPaths(tarball);
     const main = pkg.main ?? pkg.exports?.['.'];
@@ -64,10 +70,7 @@ test('node runs the bin without starting a compiler process', (t) => {
   assert.match(usage.stderr, /usage: roundtable/);
   assert.equal(spawnSync(process.execPath, ['-e', `require('fs').accessSync(${JSON.stringify(marker)})`]).status, 1);
 
-  const pack = spawnSync('npm', ['pack', '--json', '--silent'], { cwd: root, encoding: 'utf8' });
-  assert.equal(pack.status, 0, pack.stderr || pack.stdout);
-  const { filename } = JSON.parse(pack.stdout)[0];
-  const tarball = join(root, filename);
+  const tarball = packTarball(root);
   const installRoot = mkdtempSync(join(tmpdir(), 'rt-pack-install-'));
   t.after(() => {
     rmSync(tarball, { force: true });
