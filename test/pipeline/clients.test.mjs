@@ -410,3 +410,102 @@ process.exit(1);
   assert.equal(searches.length, 2);
   assert.ok(searches.every((row) => row.includes('--paginate')));
 });
+
+test('findPullRequestForBranch tries bare branch first and falls back to owner:branch', async (t) => {
+  const ghBody = `#!/usr/bin/env node
+import { appendFileSync, writeFileSync } from 'node:fs';
+const log = process.env.FAKE_GH_LOG;
+const args = process.argv.slice(2);
+appendFileSync(log, JSON.stringify(args) + '\\n');
+if (args[0] === 'repo' && args[1] === 'view') {
+  writeFileSync(1, JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }));
+  process.exit(0);
+}
+if (args[0] === 'pr' && args[1] === 'list') {
+  const head = args[args.indexOf('--head') + 1];
+  if (head === 'rt/865') {
+    writeFileSync(1, JSON.stringify([{ number: 876, headRefOid: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }]));
+    process.exit(0);
+  }
+  if (head === 'rt/866') {
+    writeFileSync(1, JSON.stringify([]));
+    process.exit(0);
+  }
+  if (head === 'o:rt/866') {
+    writeFileSync(1, JSON.stringify([{ number: 879, headRefOid: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }]));
+    process.exit(0);
+  }
+  writeFileSync(1, JSON.stringify([]));
+  process.exit(0);
+}
+process.exit(1);
+`;
+  const { workspace, ghLog, parentEnv, ghPath } = await workspaceWithBareRemote(t, { ghBody });
+  const forge = await createForgeClient({ workspace, gh: ghPath, env: parentEnv });
+
+  const sameRepo = await forge.findPullRequestForBranch('rt/865');
+  assert.deepEqual(sameRepo, { number: 876, headSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' });
+  assert.equal(readLog(ghLog).filter((r) => r[0] === 'pr' && r[1] === 'list').length, 1);
+
+  const qualified = await forge.findPullRequestForBranch('rt/866');
+  assert.deepEqual(qualified, { number: 879, headSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' });
+  const heads = readLog(ghLog)
+    .filter((r) => r[0] === 'pr' && r[1] === 'list')
+    .map((r) => r[r.indexOf('--head') + 1]);
+  assert.deepEqual(heads, ['rt/865', 'rt/866', 'o:rt/866']);
+
+  assert.equal(await forge.findPullRequestForBranch('rt/999'), null);
+});
+
+test('createPullRequest adopts existing PR on already-exists and rethrows other errors', async (t) => {
+  const ghBody = `#!/usr/bin/env node
+import { appendFileSync, writeFileSync } from 'node:fs';
+const log = process.env.FAKE_GH_LOG;
+const args = process.argv.slice(2);
+appendFileSync(log, JSON.stringify(args) + '\\n');
+if (args[0] === 'repo' && args[1] === 'view') {
+  writeFileSync(1, JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }));
+  process.exit(0);
+}
+if (args[0] === 'pr' && args[1] === 'create') {
+  const head = args[args.indexOf('--head') + 1];
+  if (head === 'rt/865') {
+    process.stderr.write('a pull request for branch "rt/865" into branch "main" already exists:\\nhttps://github.com/o/r/pull/876\\n');
+    process.exit(1);
+  }
+  if (head === 'rt/866') {
+    process.stderr.write('a pull request for branch "rt/866" into branch "main" already exists\\n');
+    process.exit(1);
+  }
+  if (head === 'rt/500') {
+    process.stderr.write('GraphQL: Resource not accessible by integration (createPullRequest)\\n');
+    process.exit(1);
+  }
+}
+if (args[0] === 'pr' && args[1] === 'list') {
+  const head = args[args.indexOf('--head') + 1];
+  if (head === 'rt/866') {
+    writeFileSync(1, JSON.stringify([{ number: 879, headRefOid: 'cccccccccccccccccccccccccccccccccccccccc' }]));
+    process.exit(0);
+  }
+  writeFileSync(1, JSON.stringify([]));
+  process.exit(0);
+}
+process.exit(1);
+`;
+  const { workspace, ghLog, parentEnv, ghPath } = await workspaceWithBareRemote(t, { ghBody });
+  const forge = await createForgeClient({ workspace, gh: ghPath, env: parentEnv });
+
+  const adoptedFromErr = await forge.createPullRequest({ branch: 'rt/865', title: 't', body: 'b' });
+  assert.deepEqual(adoptedFromErr, { number: 876 });
+  assert.equal(readLog(ghLog).filter((r) => r[0] === 'pr' && r[1] === 'list').length, 0);
+
+  const adoptedFromLookup = await forge.createPullRequest({ branch: 'rt/866', title: 't', body: 'b' });
+  assert.deepEqual(adoptedFromLookup, { number: 879 });
+  assert.equal(readLog(ghLog).filter((r) => r[0] === 'pr' && r[1] === 'list').length, 1);
+
+  await assert.rejects(
+    () => forge.createPullRequest({ branch: 'rt/500', title: 't', body: 'b' }),
+    /Resource not accessible by integration/,
+  );
+});
