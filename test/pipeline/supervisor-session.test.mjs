@@ -1,0 +1,358 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { createHarness, parseSessionStdout } from '../../runtime/harness.ts';
+import {
+  clearSupervisorSession,
+  loadSupervisorSession,
+  saveSupervisorSession,
+  supervisorSessionPath,
+} from '../../runtime/registry.ts';
+import {
+  createSupervisorSessionRunner,
+  resetSupervisorSession,
+  runSupervisorTurn,
+} from '../../runtime/supervisor-session.ts';
+
+function fakeSpawn(script) {
+  const calls = [];
+  const spawn = (command, args, options = {}) => {
+    const call = { command, args, options };
+    calls.push(call);
+    const answer = script(call, calls.length);
+    const handle = {
+      stdout: { on(event, fn) { if (event === 'data') handle.onOut = fn; } },
+      stderr: { on(event, fn) { if (event === 'data') handle.onErr = fn; } },
+      on(event, fn) { if (event === 'close') handle.onClose = fn; },
+      kill() {},
+    };
+    const emit = () => {
+      if (answer.stderr) handle.onErr?.(Buffer.from(answer.stderr));
+      if (answer.stdout) handle.onOut?.(Buffer.from(answer.stdout));
+      handle.onClose?.(answer.code ?? 0, null);
+    };
+    if (answer.delayMs) setTimeout(emit, answer.delayMs);
+    else queueMicrotask(emit);
+    return handle;
+  };
+  spawn.calls = calls;
+  return spawn;
+}
+
+test('registry persists, loads, and clears supervisor session under dataRoot(home)', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-reg-'));
+  try {
+    assert.equal(await loadSupervisorSession(home), null);
+
+    const session = {
+      sessionId: 'sess-123',
+      lastTurnAt: '2026-12-08T10:00:00.000Z',
+      status: 'idle',
+      createdAt: '2026-12-08T09:55:00.000Z',
+      turnCount: 2,
+      harness: 'agy',
+      model: 'gemini-test',
+      lastError: null,
+    };
+    await saveSupervisorSession(home, session);
+
+    const raw = JSON.parse(readFileSync(supervisorSessionPath(home), 'utf8'));
+    assert.equal(raw.sessionId, 'sess-123');
+    assert.equal(raw.status, 'idle');
+    assert.equal(raw.lastTurnAt, '2026-12-08T10:00:00.000Z');
+
+    const loaded = await loadSupervisorSession(home);
+    assert.deepEqual(loaded, session);
+
+    writeFileSync(supervisorSessionPath(home), '{not-valid-json');
+    assert.equal(await loadSupervisorSession(home), null);
+
+    writeFileSync(supervisorSessionPath(home), JSON.stringify({ sessionId: 'x', status: 'bogus' }));
+    assert.equal(await loadSupervisorSession(home), null);
+
+    await saveSupervisorSession(home, session);
+    await clearSupervisorSession(home);
+    assert.equal(await loadSupervisorSession(home), null);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('agyAdapter.runSession sends natural-language turns and passes --conversation only when resuming', async () => {
+  const spawn = fakeSpawn((_call, index) => {
+    if (index === 1) {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          status: 'SUCCESS',
+          conversation_id: 'agy-conv-1',
+          response: 'First supervisor reply',
+          usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+        }),
+      };
+    }
+    return {
+      code: 0,
+      stdout: JSON.stringify({
+        status: 'SUCCESS',
+        conversation_id: 'agy-conv-1',
+        response: 'Resumed supervisor reply',
+        usage: { input_tokens: 8, output_tokens: 4, total_tokens: 12 },
+      }),
+    };
+  });
+
+  const adapter = createHarness({
+    role: { harness: 'agy', model: 'demo-model', effort: 'medium' },
+    spawn,
+  });
+
+  const first = await adapter.runSession({
+    sessionId: 'local-1',
+    resume: false,
+    prompt: 'Check lane status',
+    worktree: tmpdir(),
+    write: false,
+    model: 'demo-model',
+    timeoutSec: 30,
+  });
+  assert.equal(first.ok, true);
+  assert.equal(first.sessionId, 'agy-conv-1');
+  assert.equal(first.text, 'First supervisor reply');
+  assert.equal(first.tokens.total, 15);
+  assert.equal(spawn.calls[0].args.includes('--conversation'), false);
+  assert.equal(spawn.calls[0].args.includes('--json-schema'), false);
+  assert.equal(spawn.calls[0].args.includes('--mode'), true);
+
+  const second = await adapter.runSession({
+    sessionId: 'agy-conv-1',
+    resume: true,
+    prompt: 'Follow up on #42',
+    worktree: tmpdir(),
+    write: true,
+    model: 'demo-model',
+    timeoutSec: 30,
+  });
+  assert.equal(second.ok, true);
+  assert.equal(second.text, 'Resumed supervisor reply');
+  const convIdx = spawn.calls[1].args.indexOf('--conversation');
+  assert.notEqual(convIdx, -1);
+  assert.equal(spawn.calls[1].args[convIdx + 1], 'agy-conv-1');
+  assert.equal(spawn.calls[1].args.includes('--mode'), false);
+
+  // One-shot lane worker call remains unchanged and uses --json-schema without --conversation.
+  spawn.calls.length = 0;
+  const workerSpawn = fakeSpawn(() => ({
+    code: 0,
+    stdout: JSON.stringify({
+      status: 'SUCCESS',
+      structured_output: {
+        runId: 'r1',
+        status: 'ok',
+        verdict: 'pass',
+        head: null,
+        artifacts: [],
+        evidence: [],
+        usage: { input: 1, output: 1, parseOk: true },
+      },
+    }),
+  }));
+  const workerAdapter = createHarness({
+    role: { harness: 'agy', model: 'demo-model', effort: 'medium' },
+    spawn: workerSpawn,
+  });
+  const workerOutcome = await workerAdapter.run({
+    role: 'implementer',
+    prompt: 'Implement #42',
+    worktree: tmpdir(),
+    write: true,
+    model: 'demo-model',
+    timeoutSec: 30,
+  });
+  assert.equal(workerOutcome.result.status, 'ok');
+  assert.equal(workerSpawn.calls[0].args.includes('--json-schema'), true);
+  assert.equal(workerSpawn.calls[0].args.includes('--conversation'), false);
+});
+
+test('commandAdapter.runSession passes session placeholders and supports plain-text replies', async () => {
+  const spawn = fakeSpawn((call) => {
+    assert.equal(call.options.env.ROUNDTABLE_SESSION_ID, 'cmd-sess-9');
+    assert.equal(call.options.env.ROUNDTABLE_RESUME, '1');
+    assert.equal(call.options.env.ROUNDTABLE_PROMPT, 'Summarize status');
+    assert.equal(call.options.env.ROUNDTABLE_PROMPT.includes('RoleResult'), false);
+    assert.deepEqual(call.args, ['--session', 'cmd-sess-9', '--resume', '1']);
+    return { code: 0, stdout: 'All lanes idle.\n' };
+  });
+
+  const adapter = createHarness({
+    role: {
+      harness: 'command',
+      model: 'custom-model',
+      command: 'my-agent --session {sessionId} --resume {resume}',
+    },
+    spawn,
+  });
+
+  const outcome = await adapter.runSession({
+    sessionId: 'cmd-sess-9',
+    resume: true,
+    prompt: 'Summarize status',
+    worktree: tmpdir(),
+    write: false,
+    model: 'custom-model',
+    timeoutSec: 30,
+  });
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.sessionId, 'cmd-sess-9');
+  assert.equal(outcome.text, 'All lanes idle.');
+});
+
+test('supervisor session persists across simulated restarts and resumes the same sessionId', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-runner-'));
+  let clock = Date.parse('2026-12-08T10:00:00.000Z');
+  const spawn = fakeSpawn((call, index) => ({
+    code: 0,
+    stdout: JSON.stringify({
+      status: 'SUCCESS',
+      conversation_id: index === 1 ? 'persisted-conv-77' : call.args[call.args.indexOf('--conversation') + 1],
+      response: `Reply #${index}`,
+      usage: { input_tokens: 3, output_tokens: 2, total_tokens: 5 },
+    }),
+  }));
+
+  try {
+    const adapter1 = createHarness({ role: { harness: 'agy', model: 'm1', effort: 'medium' }, spawn });
+    const runner1 = createSupervisorSessionRunner({
+      home,
+      adapter: adapter1,
+      worktree: tmpdir(),
+      model: 'm1',
+      now: () => clock,
+      newId: () => 'seed-id-1',
+    });
+
+    const turn1 = await runner1.sendTurn('Start supervising');
+    assert.equal(turn1.resumed, false);
+    assert.equal(turn1.outcome.ok, true);
+    assert.equal(turn1.outcome.text, 'Reply #1');
+    assert.equal(turn1.session.sessionId, 'persisted-conv-77');
+    assert.equal(turn1.session.status, 'idle');
+    assert.equal(turn1.session.turnCount, 1);
+    assert.equal(turn1.session.lastTurnAt, '2026-12-08T10:00:00.000Z');
+    assert.equal(spawn.calls[0].args.includes('--conversation'), false);
+
+    // Simulate process restart with a brand-new runner and adapter.
+    clock += 60_000;
+    const adapter2 = createHarness({ role: { harness: 'agy', model: 'm1', effort: 'medium' }, spawn });
+    const turn2 = await runSupervisorTurn({
+      home,
+      adapter: adapter2,
+      worktree: tmpdir(),
+      model: 'm1',
+      prompt: 'Check open PRs',
+      now: () => clock,
+      newId: () => 'should-not-be-used',
+    });
+
+    assert.equal(turn2.resumed, true);
+    assert.equal(turn2.outcome.ok, true);
+    assert.equal(turn2.outcome.text, 'Reply #2');
+    assert.equal(turn2.session.sessionId, 'persisted-conv-77');
+    assert.equal(turn2.session.turnCount, 2);
+    assert.equal(turn2.session.status, 'idle');
+    assert.equal(turn2.session.lastTurnAt, '2026-12-08T10:01:00.000Z');
+    const convIdx = spawn.calls[1].args.indexOf('--conversation');
+    assert.equal(spawn.calls[1].args[convIdx + 1], 'persisted-conv-77');
+
+    const runner3 = createSupervisorSessionRunner({
+      home,
+      adapter: adapter2,
+      worktree: tmpdir(),
+      model: 'm1',
+      now: () => clock,
+    });
+    const stopped = await runner3.stop();
+    assert.equal(stopped?.status, 'stopped');
+    assert.equal((await runner3.getSession())?.status, 'stopped');
+
+    await resetSupervisorSession(home);
+    assert.equal(await runner3.getSession(), null);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('failed turns record error status without advancing turnCount and concurrent turns are rejected', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-err-'));
+  let mode = 'slow';
+  const spawn = fakeSpawn(() => {
+    if (mode === 'slow') {
+      return {
+        delayMs: 40,
+        code: 0,
+        stdout: JSON.stringify({ status: 'ERROR', error: 'model overloaded' }),
+        stderr: 'AGY_ERROR: retryable=true\n',
+      };
+    }
+    return {
+      code: 0,
+      stdout: JSON.stringify({ status: 'SUCCESS', conversation_id: 'recovered-1', response: 'Recovered' }),
+    };
+  });
+
+  try {
+    const adapter = createHarness({ role: { harness: 'agy', model: 'm1' }, spawn });
+    const runner = createSupervisorSessionRunner({
+      home,
+      adapter,
+      worktree: tmpdir(),
+      model: 'm1',
+      newId: () => 'init-1',
+    });
+
+    const firstPromise = runner.sendTurn('First attempt');
+    await assert.rejects(runner.sendTurn('Concurrent attempt'), /already in progress/);
+    const first = await firstPromise;
+    assert.equal(first.outcome.ok, false);
+    assert.equal(first.outcome.retryable, true);
+    assert.equal(first.session.status, 'error');
+    assert.equal(first.session.turnCount, 0);
+    assert.match(first.session.lastError ?? '', /model overloaded/);
+
+    mode = 'ok';
+    const second = await runner.sendTurn('Retry attempt');
+    assert.equal(second.resumed, true);
+    assert.equal(second.outcome.ok, true);
+    assert.equal(second.session.status, 'idle');
+    assert.equal(second.session.turnCount, 1);
+    assert.equal(second.session.sessionId, 'recovered-1');
+    // Since turnCount was 0 after the failed first turn, retry did not pass --conversation.
+    assert.equal(spawn.calls[1].args.includes('--conversation'), false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('parseSessionStdout handles error envelopes and unsupported harnesses reject cleanly', async () => {
+  const errOut = parseSessionStdout(JSON.stringify({ is_error: true, error: 'bad request' }), '', 'fallback-id', 1);
+  assert.equal(errOut.ok, false);
+  assert.equal(errOut.sessionId, 'fallback-id');
+  assert.equal(errOut.error, 'bad request');
+
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-unsup-'));
+  try {
+    const grok = createHarness({
+      role: { harness: 'grok', model: 'grok-x' },
+      spawn: fakeSpawn(() => ({ code: 0, stdout: '' })),
+    });
+    await assert.rejects(
+      runSupervisorTurn({ home, adapter: grok, worktree: tmpdir(), model: 'grok-x', prompt: 'hi' }),
+      /does not support resumable sessions/,
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
