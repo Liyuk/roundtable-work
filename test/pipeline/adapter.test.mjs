@@ -334,7 +334,7 @@ test('writer roles use bypassPermissions, deny paths, and the RoleResult contrac
   }
 });
 
-test('reviewer argv uses dontAsk and sandbox without deny write', async () => {
+test('reviewer argv uses auto and sandbox enabled without deny write', async () => {
   const worktree = await makeWorktree();
   let args;
   const spawn = mockSpawn(async (ctx) => {
@@ -344,8 +344,11 @@ test('reviewer argv uses dontAsk and sandbox without deny write', async () => {
   });
   const adapter = createAdapter({ settings: BASE_SETTINGS, native: { run: async () => validResult() }, spawn, grokCommand: 'grok' });
   await adapter.run(defaultRequest(worktree, { role: 'reviewer', write: false }));
-  assert.ok(args.includes('dontAsk'));
-  assert.ok(args.includes('--sandbox'));
+  const modeAt = args.indexOf('--permission-mode');
+  assert.equal(args[modeAt + 1], 'auto');
+  const sandboxAt = args.indexOf('--sandbox');
+  assert.equal(args[sandboxAt + 1], 'enabled');
+  assert.equal(args.includes('dontAsk'), false);
   assert.equal(args.includes('bypassPermissions'), false);
   const writeDeny = args.indexOf('--deny');
   assert.equal(writeDeny, -1, 'reviewer does not pass --deny');
@@ -366,6 +369,20 @@ test('grok envelope text is the RoleResult and envelope usage fills a null repor
   assert.equal(result.head, 'from-text');
   assert.deepEqual(result.usage, { input: 11, output: 7, parseOk: true });
   assert.equal(validateRoleResult(result), true);
+});
+
+test('envelope usage replaces model-reported zeros', async () => {
+  const worktree = await makeWorktree();
+  const bare = validResult({ usage: { input: 0, output: 0, parseOk: true }, head: 'from-text' });
+  const envelope = grokEnvelope(JSON.stringify(bare));
+  const spawn = mockSpawn(async (ctx) => {
+    ctx.emitStdout(JSON.stringify(envelope));
+    return { code: 0 };
+  });
+  const adapter = createAdapter({ settings: BASE_SETTINGS, native: { run: async () => validResult() }, spawn, grokCommand: 'grok' });
+  const result = await adapter.run(defaultRequest(worktree));
+  assert.equal(result.status, 'ok');
+  assert.deepEqual(result.usage, { input: 11, output: 7, parseOk: true });
 });
 
 test('a fenced reply keeps model usage and the last top-level object', async () => {

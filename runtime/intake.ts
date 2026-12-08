@@ -9,6 +9,7 @@ export const INBOX_KIND = {
   implementerRun: 'implementer_run',
   implementerFail: 'implementer_fail',
   review: 'review',
+  reviewFail: 'review_fail',
   restartBudgetExhaustion: 'restart_budget_exhaustion',
 } as const;
 
@@ -16,6 +17,7 @@ const USAGE_INBOX_KINDS = new Set<string>([
   INBOX_KIND.implementerRun,
   INBOX_KIND.implementerFail,
   INBOX_KIND.review,
+  INBOX_KIND.reviewFail,
 ]);
 
 export type DefaultBranchCheck = {

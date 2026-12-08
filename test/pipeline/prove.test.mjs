@@ -266,7 +266,8 @@ function createWorld() {
     };
     queueMicrotask(() => {
       const isUsage = args[0] === 'usage';
-      const isReviewer = args.includes('dontAsk');
+      const modeAt = args.indexOf('--permission-mode');
+      const isReviewer = modeAt >= 0 && args[modeAt + 1] === 'auto';
       if (isUsage) {
         state.usageSpawnCalls.push({ command, args, cwd: options?.cwd });
         stdoutListeners.forEach((fn) => fn(Buffer.from(state.usageJson)));
