@@ -108,6 +108,14 @@ const LIVE_FRAGMENTS = new Map([
     // Prose documents the signature convention start date.
     'the `— \u9e7f\u76ee\u5706` signature convention',
   ]],
+  ['runtime/lanes.ts', [
+    // Sign-off is written on pull request bodies.
+    'PR_SIGN_OFF = \'— \u9e7f\u76ee\u5706\'',
+  ]],
+  ['test/pipeline/lanes-harness.test.mjs', [
+    // Asserts the pull request body ends with the sign-off.
+    '\'— \u9e7f\u76ee\u5706\'',
+  ]],
 ]);
 
 // Escaped so that this file contains no Han itself (the four legacy verdict words).

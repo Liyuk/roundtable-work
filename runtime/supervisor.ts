@@ -1,5 +1,4 @@
 /** One supervisor, every registered project, a handful of lanes. */
-import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -145,7 +144,13 @@ async function listProjects(home: string): Promise<ProjectRecord[]> {
   return (await loadRegistry(home)).projects;
 }
 
+function requireSpawn(spawn: ProcessSpawn | undefined): ProcessSpawn {
+  if (!spawn) throw new Error('supervise requires spawn');
+  return spawn;
+}
+
 async function cycleProject(project: ProjectRecord, home: string, deps: SuperviseDeps): Promise<{ restart: boolean }> {
+  const spawn = requireSpawn(deps.spawn);
   const config = await loadProjectConfig(project.checkout);
   const { createLaneServices } = await import('./lane-host.ts');
   const services = await createLaneServices(project.checkout, join(projectDir(home, project.slug), 'worktrees'), deps.env);
@@ -155,7 +160,7 @@ async function cycleProject(project: ProjectRecord, home: string, deps: Supervis
     config,
     forge: services.forge,
     git: services.git,
-    spawn: deps.spawn ?? defaultSpawn(),
+    spawn,
     state,
     save: () => saveState(home, project.slug, state),
     now: deps.now,
@@ -172,17 +177,9 @@ async function cycleProject(project: ProjectRecord, home: string, deps: Supervis
       const releasesRoot = deps.releasesRoot ?? (deps.entryPath ? releasesRootForEntry(deps.entryPath) : defaultReleasesRoot(project.checkout));
       if (await pinInstallIsCurrent(releasesRoot, sha)) return;
       const dest = candidateInstallDir(releasesRoot, sha);
-      await extractPinFromGitArchive(project.checkout, sha, dest, deps.spawn ?? defaultSpawn());
+      await extractPinFromGitArchive(project.checkout, sha, dest, spawn);
       await activateInstalledPin(releasesRoot, sha);
     },
-  });
-}
-
-function defaultSpawn(): ProcessSpawn {
-  return (command, args, options) => spawn(command, args, {
-    cwd: options.cwd,
-    env: options.env ?? process.env,
-    stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
 
