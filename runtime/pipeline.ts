@@ -349,11 +349,7 @@ function syncUsagePauseJournal(
   const pauseId = usagePauseJournalId(windowKey);
   if (paused) {
     if (!inbox.row(pauseId)) {
-      inbox.append({
-        id: pauseId,
-        kind: 'usage_pause',
-        body: { percent, window: windowKey },
-      });
+      inbox.append({ id: pauseId, kind: 'usage_pause', body: { percent, window: windowKey } });
     }
     return;
   }
@@ -363,11 +359,7 @@ function syncUsagePauseJournal(
     const key = row.id.slice(prefix.length);
     const resumeId = usageResumeJournalId(key);
     if (!inbox.row(resumeId)) {
-      inbox.append({
-        id: resumeId,
-        kind: 'usage_resume',
-        body: { percent, window: key },
-      });
+      inbox.append({ id: resumeId, kind: 'usage_resume', body: { percent, window: key } });
     }
   }
 }
