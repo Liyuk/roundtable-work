@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { access } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -12,6 +12,7 @@ import {
   candidateEntryPath,
   candidateInstallDir,
   CURRENT_LINK,
+  extractPinFromGitArchive,
   LAUNCHD_START_BURST,
   PACKAGE_BIN,
   readActiveSha,
@@ -324,4 +325,55 @@ test('resetSupervisedStarts clears the rolling window', async (t) => {
   await resetSupervisedStarts(workspace);
   await assert.rejects(access(supervisedStartsPath(workspace)), /ENOENT/);
   assert.equal(await recordSupervisedStart(workspace, base + 10_000), 1);
+});
+
+test('extractPinFromGitArchive fetches an un-fetched remote sha before archiving', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'rt-pin-fetch-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const origin = join(root, 'origin.git');
+  const pusher = join(root, 'pusher');
+  const local = join(root, 'local');
+  const destDir = join(root, 'releases', 'candidate');
+
+  execFileSync('git', ['init', '--bare', '-b', 'main', origin]);
+  execFileSync('git', ['clone', '-q', origin, pusher]);
+  writeFileSync(join(pusher, 'marker.txt'), 'v1\n');
+  execFileSync('git', ['-C', pusher, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'add', 'marker.txt']);
+  execFileSync('git', ['-C', pusher, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-q', '-m', 'v1']);
+  execFileSync('git', ['-C', pusher, 'push', '-q', 'origin', 'main']);
+
+  execFileSync('git', ['clone', '-q', origin, local]);
+
+  writeFileSync(join(pusher, 'marker.txt'), 'v2\n');
+  execFileSync('git', ['-C', pusher, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'add', 'marker.txt']);
+  execFileSync('git', ['-C', pusher, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-q', '-m', 'v2']);
+  const newSha = execFileSync('git', ['-C', pusher, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  execFileSync('git', ['-C', pusher, 'push', '-q', 'origin', 'main']);
+
+  await extractPinFromGitArchive(local, newSha, destDir, spawn);
+  assert.equal(readFileSync(join(destDir, 'marker.txt'), 'utf8'), 'v2\n');
+});
+
+test('extractPinFromGitArchive fails cleanly without leaving an empty release dir when object is missing', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'rt-pin-missing-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const origin = join(root, 'origin.git');
+  const local = join(root, 'local');
+  const missingSha = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+  const destDir = join(root, 'releases', missingSha);
+
+  execFileSync('git', ['init', '--bare', '-b', 'main', origin]);
+  execFileSync('git', ['init', '-q', '-b', 'main', local]);
+  execFileSync('git', ['-C', local, 'remote', 'add', 'origin', origin]);
+  writeFileSync(join(local, 'marker.txt'), 'v1\n');
+  execFileSync('git', ['-C', local, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'add', 'marker.txt']);
+  execFileSync('git', ['-C', local, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-q', '-m', 'v1']);
+  execFileSync('git', ['-C', local, 'push', '-q', 'origin', 'main']);
+
+  mkdirSync(destDir, { recursive: true });
+  await assert.rejects(
+    extractPinFromGitArchive(local, missingSha, destDir, spawn),
+    /install: git object .* not found/,
+  );
+  await assert.rejects(access(destDir), /ENOENT/);
 });
