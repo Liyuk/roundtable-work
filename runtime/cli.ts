@@ -412,7 +412,14 @@ async function printStatus(
   return 0;
 }
 
-function pickSupervisorRole(config: import('./project-config.ts').ProjectConfig | undefined) {
+function pickSupervisorRole(
+  config: import('./project-config.ts').ProjectConfig | undefined,
+  globalConfig?: import('./project-config.ts').GlobalConfig,
+) {
+  const explicit = config?.roles.supervisor ?? globalConfig?.supervisor;
+  if (explicit && (explicit.harness === 'agy' || explicit.harness === 'command' || Boolean(explicit.command))) {
+    return explicit;
+  }
   if (!config) return undefined;
   for (const name of ['splitter', 'implementer'] as const) {
     const role = config.roles[name];
@@ -447,12 +454,13 @@ async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Prom
   }
 
   const { loadRegistry, loadSupervisorSession } = await import('./registry.ts');
-  const { loadProjectConfig } = await import('./project-config.ts');
+  const { loadGlobalConfig, loadProjectConfig } = await import('./project-config.ts');
   const { createHarness } = await import('./harness.ts');
 
-  const [existing, registry] = await Promise.all([
+  const [existing, registry, globalConfig] = await Promise.all([
     loadSupervisorSession(opts.home),
     loadRegistry(opts.home),
+    loadGlobalConfig(opts.home).catch(() => ({})),
   ]);
   const worktree = opts.workspaceFlag
     ? await resolveWorkspace(opts.cwd, opts.workspaceFlag)
@@ -465,7 +473,7 @@ async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Prom
     projectConfig = undefined;
   }
 
-  const roleConfig = pickSupervisorRole(projectConfig);
+  const roleConfig = pickSupervisorRole(projectConfig, globalConfig);
   const harness = opts.harness?.trim() || existing?.harness || roleConfig?.harness || 'agy';
   const model = opts.model?.trim() || existing?.model || roleConfig?.model || 'gemini-2.5-pro';
   const effort = opts.effort?.trim() || roleConfig?.effort;

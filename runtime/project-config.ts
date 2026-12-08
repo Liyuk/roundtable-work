@@ -29,7 +29,7 @@ export type ProjectConfig = {
   lanes: number;
   sensitivePaths: string[];
   requiredChecks: string[];
-  roles: Record<LaneRoleName, RoleConfig>;
+  roles: Record<LaneRoleName, RoleConfig> & { supervisor?: RoleConfig };
   fallbackModel?: string;
   escalationModel?: string;
   pinAfterMerge: boolean;
@@ -40,7 +40,12 @@ export type ProjectConfig = {
   askTimeout: string;
 };
 
+export type GlobalConfig = {
+  supervisor?: RoleConfig;
+};
+
 const CONFIG_FILES = ['.roundtable.yml', '.roundtable.yaml', '.roundtable.json'];
+const GLOBAL_CONFIG_FILES = ['config.yml', 'config.yaml', 'config.json'];
 
 export function clampLanes(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value);
@@ -50,6 +55,11 @@ export function clampLanes(value: unknown): number {
 
 function emptyRole(): RoleConfig {
   return { harness: '', model: '' };
+}
+
+function hasRoleConfig(role: RoleConfig | undefined): role is RoleConfig {
+  if (!role) return false;
+  return Boolean(role.harness || role.model || role.effort || role.command || role.jsonSchema);
 }
 
 export function defaultProjectConfig(): ProjectConfig {
@@ -191,6 +201,8 @@ export function projectConfigFromDocument(value: Yaml): ProjectConfig {
   config.roles.fixer = readRole(asMapOrEmpty(roleMap.fixer));
   const splitter = readRole(asMapOrEmpty(roleMap.splitter));
   config.roles.splitter = splitter.harness ? splitter : { ...config.roles.implementer };
+  const supervisor = readRole(asMapOrEmpty(roleMap.supervisor));
+  if (hasRoleConfig(supervisor)) config.roles.supervisor = supervisor;
   const fallback = asString(root.fallbackModel);
   if (fallback) config.fallbackModel = fallback;
   const escalation = asString(root.escalationModel);
@@ -216,6 +228,10 @@ export function configCandidates(checkout: string): string[] {
   return CONFIG_FILES.map((name) => join(checkout, name));
 }
 
+export function globalConfigCandidates(home: string): string[] {
+  return GLOBAL_CONFIG_FILES.map((name) => join(home, '.roundtable', name));
+}
+
 async function exists(path: string): Promise<boolean> {
   try {
     await access(path, constants.F_OK);
@@ -230,6 +246,36 @@ export async function findConfigPath(checkout: string): Promise<string | null> {
     if (await exists(path)) return path;
   }
   return null;
+}
+
+export async function findGlobalConfigPath(home: string): Promise<string | null> {
+  for (const path of globalConfigCandidates(home)) {
+    if (await exists(path)) return path;
+  }
+  return null;
+}
+
+export function globalConfigFromDocument(value: Yaml): GlobalConfig {
+  const root = asMap(value, 'global config');
+  const roles = asMapOrEmpty(root.roles);
+  const supervisor = readRole(asMapOrEmpty(roles?.supervisor) ?? asMapOrEmpty(root.supervisor));
+  return hasRoleConfig(supervisor) ? { supervisor } : {};
+}
+
+export async function loadGlobalConfig(home: string): Promise<GlobalConfig> {
+  const path = await findGlobalConfigPath(home);
+  if (!path) return {};
+  const text = await readFile(path, 'utf8');
+  return globalConfigFromDocument(parseConfigDocument(text));
+}
+
+export function resolveSupervisorRole(
+  projectConfig?: ProjectConfig,
+  globalConfig?: GlobalConfig,
+): RoleConfig | undefined {
+  if (hasRoleConfig(projectConfig?.roles.supervisor)) return projectConfig.roles.supervisor;
+  if (hasRoleConfig(globalConfig?.supervisor)) return globalConfig.supervisor;
+  return undefined;
 }
 
 export async function loadProjectConfig(checkout: string): Promise<ProjectConfig> {
@@ -270,6 +316,9 @@ export function formatProjectConfig(config: ProjectConfig): string {
   for (const name of ['implementer', 'reviewer', 'fixer', 'splitter'] as const) {
     lines.push(...emitRole(name, config.roles[name]));
   }
+  if (hasRoleConfig(config.roles.supervisor)) {
+    lines.push(...emitRole('supervisor', config.roles.supervisor));
+  }
   lines.push('');
   return lines.join('\n');
 }
@@ -290,7 +339,7 @@ export function projectConfigFromSettings(raw: unknown): ProjectConfig {
   const required = Array.isArray(merge.requiredChecks) ? merge.requiredChecks.filter((n) => typeof n === 'string') as string[] : [];
   config.requiredChecks = required.length ? required : (typeof e2e.checkName === 'string' && e2e.checkName ? [e2e.checkName] : []);
   config.sensitivePaths = Array.isArray(merge.safetyPaths) ? merge.safetyPaths.filter((n) => typeof n === 'string') as string[] : [];
-  const read = (name: LaneRoleName): RoleConfig => {
+  const read = (name: LaneRoleName | 'supervisor'): RoleConfig => {
     const row = roles[name];
     if (!row || typeof row !== 'object') return emptyRole();
     const rec = row as Record<string, unknown>;
@@ -303,6 +352,8 @@ export function projectConfigFromSettings(raw: unknown): ProjectConfig {
   config.roles.reviewer = read('reviewer');
   config.roles.fixer = read('fixer');
   config.roles.splitter = { ...config.roles.implementer };
+  const supervisor = read('supervisor');
+  if (hasRoleConfig(supervisor)) config.roles.supervisor = supervisor;
   const upgrade = settings.upgrade && typeof settings.upgrade === 'object' ? settings.upgrade as Record<string, unknown> : {};
   config.pinAfterMerge = upgrade.follow === true;
   return config;
