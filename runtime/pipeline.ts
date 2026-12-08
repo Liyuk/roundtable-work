@@ -26,6 +26,7 @@ import {
   type UpgradeHooks,
 } from './upgrade.ts';
 import { openInbox, type InboxRow } from './inbox.ts';
+import { maybeWriteHeartbeat } from './heartbeat.ts';
 import type {
   AdapterNativeRunner,
   CreateAdapterDeps,
@@ -69,6 +70,7 @@ export interface Settings {
     requiredChecks: string[];
   };
   upgrade: { follow: boolean };
+  heartbeat?: { issue?: number };
 }
 
 export interface NativeRunner {
@@ -98,6 +100,7 @@ export type RunContext = DoctorDeps & PollContext & {
   parentEnv?: NodeJS.ProcessEnv;
   stdout?: NodeJS.WriteStream;
   stderr?: NodeJS.WriteStream;
+  heartbeatFirstCycle?: boolean;
 };
 
 const ROUNDTABLE_GIT_NAME = 'roundtable';
@@ -468,6 +471,7 @@ export async function doctor(deps: DoctorDeps): Promise<void> {
   }
   const pause = limits.usagePausePercent;
   if (pause < 1 || pause > 99) refuse('usagePausePercent outside 1–99');
+  if (settings.heartbeat?.issue !== undefined && (!Number.isInteger(settings.heartbeat.issue) || settings.heartbeat.issue < 1)) refuse('invalid heartbeat.issue');
 
   const pathDirs = deps.pathEntries ?? splitPath(process.env.PATH);
 
@@ -541,15 +545,10 @@ export async function runLoop(ctx: RunContext): Promise<number> {
   }
 
   const pollStats = await poll(ctx);
+  const pollAt = ctx.usagePauseAt ?? new Date();
   const out = ctx.stdout ?? process.stdout;
-  out.write(`${formatPollCycleLine(
-    ctx.usagePauseAt ?? new Date(),
-    pollStats.eligibleCount,
-    pollStats.claimedIssue,
-    usage,
-    paused,
-    ctx.settings.limits.usagePausePercent,
-  )}\n`);
+  out.write(`${formatPollCycleLine(pollAt, pollStats.eligibleCount, pollStats.claimedIssue, usage, paused, ctx.settings.limits.usagePausePercent)}\n`);
+  await maybeWriteHeartbeat(ctx, { at: pollAt, eligibleCount: pollStats.eligibleCount, claimedIssue: pollStats.claimedIssue, usage, paused });
 
   if (ctx.workspace && ctx.forge && ctx.git && ctx.spawn && ctx.native) {
     const inbox = openInbox(ctx.workspace);
