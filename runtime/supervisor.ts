@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import { openInbox, type InboxRow } from './inbox.ts';
-import { displayStage, runProjectCycle } from './lanes.ts';
+import { displayStage, runProjectCycle, type LaneForge } from './lanes.ts';
 import { loadProjectConfig } from './project-config.ts';
 import {
   appendProjectLog,
@@ -18,6 +18,12 @@ import {
   type ProjectState,
 } from './registry.ts';
 import { oneLine } from './redact.ts';
+import {
+  deliverSupervisorWake,
+  loadSupervisorBinding,
+  runSupervisorChat,
+  type SupervisorBinding,
+} from './supervisor-control.ts';
 import {
   activateInstalledPin,
   candidateInstallDir,
@@ -101,6 +107,11 @@ export type SuperviseDeps = {
   session?: SupervisorSession;
   inbox?: ReturnType<typeof openInbox>;
   onError?: (err: unknown) => void | Promise<void>;
+  /** Test hook: the session's advance directive runs this instead of a lane cycle. */
+  advanceProject?: (project: ProjectRecord) => Promise<{ restart: boolean }>;
+  /** Explicit supervisor harness. Production reads ~/.roundtable/supervisor.json. */
+  supervisorBinding?: SupervisorBinding;
+  openForge?: (project: ProjectRecord) => Promise<LaneForge>;
 };
 
 const DEFAULT_CYCLE_MS = 300_000;
@@ -157,24 +168,46 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
   }
 }
 
+/** Lane cycles run only when the supervisor session emits `advance`. */
+export async function runRegisteredCycles(home: string, deps: SuperviseDeps = {}): Promise<{ restart: boolean }> {
+  const projects = (await loadRegistry(home)).projects;
+  let restart = false;
+  for (const project of projects) {
+    try {
+      const outcome = deps.advanceProject
+        ? await deps.advanceProject(project)
+        : await cycleProject(project, home, deps);
+      if (outcome.restart) restart = true;
+    } catch (err) {
+      const line = oneLine(err instanceof Error ? err.message : String(err));
+      await appendProjectLog(home, project.slug, line);
+    }
+  }
+  return { restart };
+}
+
 export function createDefaultSupervisorSession(deps: SuperviseDeps, home: string): SupervisorSession {
+  const control = {
+    spawn: deps.spawn,
+    env: deps.env,
+    now: deps.now,
+    binding: deps.supervisorBinding,
+    openForge: deps.openForge,
+    advance: () => runRegisteredCycles(home, deps),
+    onNote: (line: string) => appendSupervisorLog(home, line),
+  };
   return {
     async ensureAlive() {
-      // In-process fallback wrapper has no external daemon process to respawn.
+      await loadSupervisorBinding(home, control);
+      await runSupervisorChat({ home, deps: control, status: await formatRegistryStatus(home) });
     },
-    async deliver() {
-      const projects = (await loadRegistry(home)).projects;
-      let restart = false;
-      for (const project of projects) {
-        try {
-          const outcome = await cycleProject(project, home, deps);
-          if (outcome.restart) restart = true;
-        } catch (err) {
-          const line = oneLine(err instanceof Error ? err.message : String(err));
-          await appendProjectLog(home, project.slug, line);
-        }
-      }
-      return { restart };
+    async deliver(events) {
+      return deliverSupervisorWake({
+        home,
+        events,
+        status: await formatRegistryStatus(home),
+        deps: control,
+      });
     },
   };
 }

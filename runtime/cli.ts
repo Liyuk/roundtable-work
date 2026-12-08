@@ -1,4 +1,4 @@
-/** v2 CLI: init, doctor, run, and status. */
+/** v2 CLI: init, doctor, run, supervise, chat, and status. */
 import { spawn } from 'node:child_process';
 import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { accessSync, constants } from 'node:fs';
@@ -20,6 +20,9 @@ import {
   type RunContext,
   type Settings,
 } from './pipeline.ts';
+import type { LaneForge } from './lanes.ts';
+import type { ProjectRecord } from './registry.ts';
+import type { SupervisorBinding } from './supervisor-control.ts';
 import type { ProcessSpawn } from './types.ts';
 import {
   activateInstalledPin,
@@ -40,7 +43,7 @@ import {
   type UpgradeHooks,
 } from './upgrade.ts';
 
-const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'add', 'supervise']);
+const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'add', 'supervise', 'chat']);
 
 const USAGE = `usage: roundtable <command> [--workspace <path>]
   init [--workspace <path>] [--e2e-command <cmd>] [--required-check <name>]...
@@ -54,7 +57,8 @@ const USAGE = `usage: roundtable <command> [--workspace <path>]
                                   print the machine supervisor plist
   doctor [--workspace <path>]     validate settings, harness, and production dependencies (exit 78 on failure)
   run [--workspace <path>]        doctor, then the queue-draining daemon
-  supervise                       run the lane supervisor for every registered project
+  supervise                       keep the supervisor session alive (liveness, crash-restart, pin upgrade)
+  chat [message...]               open or resume the supervisor session and send one instruction
   rollback [--workspace <path>]   restore the previous pin after a failed upgrade (oneshot)
   status                          list every project and lane
   status [--workspace <path>]     print the pinned version, the last journal record, and counters (starts no role)
@@ -114,6 +118,10 @@ export type CliDeps = {
   git?: GitClient;
   native?: NativeRunner | null;
   resolveProductionClients?: typeof resolveProductionClients;
+  /** Test hook: supervisor harness for `chat` and `supervise`. */
+  supervisorBinding?: SupervisorBinding;
+  openForge?: (project: ProjectRecord) => Promise<LaneForge>;
+  now?: () => number;
 };
 
 type UnitInput = { workspace: string; entry: string };
@@ -553,8 +561,34 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         spawn: spawnFn,
         entryPath,
         once: deps.runOnce,
+        now: deps.now,
+        supervisorBinding: deps.supervisorBinding,
         releasesRoot: parsed.values.releases ? resolve(parsed.values.releases) : undefined,
       });
+    },
+    async chat() {
+      const { formatRegistryStatus } = await import('./supervisor.ts');
+      const { formatChatResult, runSupervisorChat } = await import('./supervisor-control.ts');
+      const message = parsed.positionals.slice(1).join(' ').trim();
+      const status = await formatRegistryStatus(home);
+      const result = await runSupervisorChat({
+        home,
+        message,
+        status,
+        deps: {
+          spawn: spawnFn,
+          env,
+          now: deps.now,
+          binding: deps.supervisorBinding,
+          openForge: deps.openForge,
+          advance: async () => {
+            const { runRegisteredCycles } = await import('./supervisor.ts');
+            return runRegisteredCycles(home, { home, env, spawn: spawnFn, now: deps.now });
+          },
+        },
+      });
+      stdout.write(formatChatResult(result).replaceAll(home, '~'));
+      return 0;
     },
     async 'launchd-plist'() {
       if (parsed.values.global) {

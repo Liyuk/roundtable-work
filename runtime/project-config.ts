@@ -30,6 +30,8 @@ export type ProjectConfig = {
   sensitivePaths: string[];
   requiredChecks: string[];
   roles: Record<LaneRoleName, RoleConfig>;
+  /** Machine supervisor session. Lane workers stay on `roles`. */
+  supervisor?: RoleConfig;
   fallbackModel?: string;
   escalationModel?: string;
   pinAfterMerge: boolean;
@@ -191,6 +193,8 @@ export function projectConfigFromDocument(value: Yaml): ProjectConfig {
   config.roles.fixer = readRole(asMapOrEmpty(roleMap.fixer));
   const splitter = readRole(asMapOrEmpty(roleMap.splitter));
   config.roles.splitter = splitter.harness ? splitter : { ...config.roles.implementer };
+  const supervisor = readRole(asMapOrEmpty(roleMap.supervisor));
+  if (supervisor.harness && supervisor.model) config.supervisor = supervisor;
   const fallback = asString(root.fallbackModel);
   if (fallback) config.fallbackModel = fallback;
   const escalation = asString(root.escalationModel);
@@ -269,6 +273,9 @@ export function formatProjectConfig(config: ProjectConfig): string {
   lines.push('roles:');
   for (const name of ['implementer', 'reviewer', 'fixer', 'splitter'] as const) {
     lines.push(...emitRole(name, config.roles[name]));
+  }
+  if (config.supervisor?.harness && config.supervisor.model) {
+    lines.push(...emitRole('supervisor', config.supervisor));
   }
   lines.push('');
   return lines.join('\n');

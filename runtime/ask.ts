@@ -1,6 +1,7 @@
 /** Rare owner questions. One comment, four lines, default on timeout. */
 import type { LaneForge } from './lanes.ts';
 import { DEFAULT_ASK_TIMEOUT } from './project-config.ts';
+import type { SupervisorInbox } from './supervisor-inbox.ts';
 
 export type Ask = {
   question: string;
@@ -37,7 +38,21 @@ export function timeoutMs(text: string): number {
   return n * 1000;
 }
 
-export async function postAsk(forge: LaneForge, issue: number, ask: Ask): Promise<void> {
+export async function postAsk(
+  forge: LaneForge,
+  issue: number,
+  ask: Ask,
+  options?: { inbox?: SupervisorInbox; slug?: string; laneId?: string; title?: string; now?: () => number },
+): Promise<void> {
+  options?.inbox?.enqueue({
+    kind: 'ask',
+    issue,
+    slug: options.slug,
+    laneId: options.laneId,
+    title: options.title,
+    ask,
+    createdAt: options.now ? new Date(options.now()).toISOString() : undefined,
+  });
   await forge.comment(issue, formatAsk(ask));
   await forge.addLabels(issue, ['rt:ask']);
 }

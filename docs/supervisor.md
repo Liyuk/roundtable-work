@@ -1,7 +1,13 @@
-# Supervisor heartbeat (read side)
+# Supervisor
+
+The product is the persistent supervisor session described in [supervisor-session.md](supervisor-session.md). `roundtable supervise` keeps that session alive. It is not a lane scheduler, and `roundtable status` is not the owner channel. Talk to the session with `roundtable chat`.
+
+The rest of this file is the v1 observe-only heartbeat supervisor. It is not what `io.roundtable.supervisor` runs.
 
 > [!NOTE]
-> **v1 observe-only split architecture (superseded in v2):** This document describes the v1 observe-only supervisor (`runtime/supervise.mjs`, `runtime/supervisor/*`, systemd templates) that is kept strictly separate from the v1 front Chief session (`docs/front-chief.md`). In **v2** ([docs/design/v2.md](design/v2.md)), this split is superseded: the control plane is a single persistent supervisor (Chief) agent session (`~/.roundtable/supervisor-session.json`), wrapped by `roundtable supervise` (`runtime/supervisor.ts`) for `launchd` liveness, crash-restart/rollback, and pin upgrades only.
+> **v1 observe-only split architecture (superseded in v2):** This document describes the v1 observe-only supervisor (`runtime/supervise.mjs`, `runtime/supervisor/*`, systemd templates) that is kept strictly separate from the v1 front Chief session (`docs/front-chief.md`). In **v2** ([docs/design/v2.md](design/v2.md)), this split is superseded: the control plane is a single persistent supervisor (Chief) agent session (`~/.roundtable/supervisor-session.json`), wrapped by `roundtable supervise` (`runtime/supervisor.ts`) for `launchd` liveness, crash-restart/rollback, and pin upgrades only. The operator reaches it with `roundtable chat` ([supervisor-session.md](supervisor-session.md)).
+
+## Historical: v1 observe-only heartbeat
 
 The supervisor watches two things: the daemon and the front Chief session. Both report through one heartbeat file. This document covers the heartbeat schema, the parser and writer, the read-only collector, the observe-only entrypoint and its systemd unit template. Watchdog rules, ledger and actuator internals are out of scope here.
 
