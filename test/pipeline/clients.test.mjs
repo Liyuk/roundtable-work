@@ -279,6 +279,60 @@ test('prepareRevertBranch builds revert in a temporary worktree under state', as
   assert.equal(remoteHead, out.headSha);
 });
 
+test('resetToDefaultHead moves a diverged issue branch onto current origin/main', async (t) => {
+  const { workspace, bare, parentEnv } = await workspaceWithBareRemote(t);
+  const gitClient = await createGitClient({ workspace, env: parentEnv });
+  const branch = 'rt/9';
+  const wt = await gitClient.ensureWorktree(9, branch);
+  git(['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-C', wt, 'commit', '-q', '--allow-empty', '-m', 'old'], workspace);
+  await gitClient.pushBranch(branch, wt);
+  const oldHead = execFileSync(GIT, ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  git(['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-C', workspace, 'commit', '-q', '--allow-empty', '-m', 'main2'], workspace);
+  git(['push', 'origin', 'main'], workspace);
+  const mainHead = execFileSync(GIT, ['-C', workspace, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  assert.notEqual(oldHead, mainHead);
+  const resetPath = await gitClient.resetToDefaultHead(9, branch);
+  assert.equal(resetPath, wt);
+  const headWt = execFileSync(GIT, ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const headRemote = execFileSync(GIT, ['-C', bare, 'rev-parse', `refs/heads/${branch}`], { encoding: 'utf8' }).trim();
+  assert.equal(headWt, mainHead);
+  assert.equal(headRemote, mainHead);
+  assert.equal(execFileSync(GIT, ['-C', wt, 'branch', '--show-current'], { encoding: 'utf8' }).trim(), branch);
+});
+
+test('getFailedCheckLog reads the actions job log for a check run', async (t) => {
+  const ghBody = `#!/usr/bin/env node
+import { appendFileSync, writeFileSync } from 'node:fs';
+const log = process.env.FAKE_GH_LOG;
+const args = process.argv.slice(2);
+appendFileSync(log, JSON.stringify(args) + '\\n');
+if (args[0] === 'repo' && args[1] === 'view') {
+  writeFileSync(1, JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }));
+  process.exit(0);
+}
+if (args[0] === 'api' && String(args[1]).includes('check-runs/99') && !String(args[1]).includes('annotations')) {
+  writeFileSync(1, JSON.stringify({
+    details_url: '/actions/runs/7/job/55',
+    output: { title: 'unused' },
+  }));
+  process.exit(0);
+}
+if (args[0] === 'api' && String(args[1]).includes('actions/jobs/55/logs')) {
+  writeFileSync(1, 'AssertionError: expected green\\n');
+  process.exit(0);
+}
+process.stderr.write('unhandled ' + args.join(' ') + '\\n');
+process.exit(1);
+`;
+  const { workspace, ghLog, parentEnv, ghPath } = await workspaceWithBareRemote(t, { ghBody });
+  const forge = await createForgeClient({ workspace, gh: ghPath, env: parentEnv });
+  const text = await forge.getFailedCheckLog('99');
+  assert.equal(text, 'AssertionError: expected green\n');
+  const calls = readLog(ghLog).filter((row) => row[0] === 'api');
+  assert.ok(calls.some((row) => String(row[1]).endsWith('check-runs/99')));
+  assert.ok(calls.some((row) => String(row[1]).endsWith('actions/jobs/55/logs')));
+});
+
 test('git ensureWorktree checks out branch; pushBranch updates head ref and refuses main', async (t) => {
   const { workspace, gitLog, bare, parentEnv } = await workspaceWithBareRemote(t, { ghBody: baseFakeGh() });
   const gitClient = await createGitClient({ workspace, env: parentEnv });

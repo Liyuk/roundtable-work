@@ -10,6 +10,7 @@ import {
   implementerGeneration,
   INBOX_KIND,
   poll,
+  pollMergeRequiredCheckNames,
   releaseClaimsForIssue,
   type ForgeClient,
   type ForgeIssue,
@@ -567,25 +568,13 @@ export async function runLoop(ctx: RunContext): Promise<number> {
   return 0;
 }
 
-const IMPLEMENTER_BLOCK_COMMENT =
-  'Roundtable: the implementer failed repeatedly. This issue is rt:blocked until owner intervention.';
+const IMPLEMENTER_BLOCK_COMMENT = 'Roundtable: the implementer failed repeatedly. This issue is rt:blocked until owner intervention.';
+const REVIEW_BLOCK_COMMENT = 'Roundtable: the reviewer failed repeatedly. This issue is rt:blocked until owner intervention.';
+const FIXER_BLOCK_COMMENT = 'Roundtable: fixer rounds for red checks are exhausted. This issue is rt:blocked until owner intervention.';
 
-const REVIEW_BLOCK_COMMENT =
-  'Roundtable: the reviewer failed repeatedly. This issue is rt:blocked until owner intervention.';
-
-async function blockLabeled(
-  ctx: RunContext,
-  issueNumber: number,
-  blockId: string,
-  kind: string,
-  body: Record<string, unknown>,
-  comment: string,
-): Promise<void> {
-  const forge = ctx.forge as ForgeClient & {
-    addLabels?(number: number, labels: string[]): Promise<void>;
-  };
-  const workspace = ctx.workspace as string;
-  const inbox = openInbox(workspace);
+async function blockLabeled(ctx: RunContext, issueNumber: number, blockId: string, kind: string, body: Record<string, unknown>, comment: string): Promise<void> {
+  const forge = ctx.forge as ForgeClient & { addLabels?(number: number, labels: string[]): Promise<void> };
+  const inbox = openInbox(ctx.workspace as string);
   if (!inbox.row(blockId)) {
     inbox.append({ id: blockId, kind, body });
     await forge.addComment(issueNumber, comment);
@@ -595,21 +584,15 @@ async function blockLabeled(
 }
 
 function implementerStepId(issueNumber: number, generation: number): string {
-  return generation === 0
-    ? `implementer:issue:${issueNumber}`
-    : `implementer:issue:${issueNumber}:${generation}`;
+  return generation === 0 ? `implementer:issue:${issueNumber}` : `implementer:issue:${issueNumber}:${generation}`;
 }
 
 function implementerFailRowId(issueNumber: number, generation: number, n: number): string {
-  return generation === 0
-    ? `implementer:fail:${issueNumber}:${n}`
-    : `implementer:fail:${issueNumber}:${generation}:${n}`;
+  return generation === 0 ? `implementer:fail:${issueNumber}:${n}` : `implementer:fail:${issueNumber}:${generation}:${n}`;
 }
 
 function implementerBlockId(issueNumber: number, generation: number): string {
-  return generation === 0
-    ? `block:implementer:${issueNumber}`
-    : `block:implementer:${issueNumber}:${generation}`;
+  return generation === 0 ? `block:implementer:${issueNumber}` : `block:implementer:${issueNumber}:${generation}`;
 }
 
 async function blockImplementerAtCap(
@@ -641,7 +624,8 @@ export async function runImplementerPullRequest(ctx: RunContext, issueNumber: nu
 
   const inbox = openInbox(workspace);
   const branch = issueBranchName(issueNumber);
-  const pushId = `push:${branch}`;
+  const generation = implementerGeneration(inbox, issueNumber);
+  const pushId = generation === 0 ? `push:${branch}` : `push:${branch}:${generation}`;
   const skipImplementer = inbox.row(pushId) !== undefined;
 
   let worktreePath = '';
@@ -656,9 +640,17 @@ export async function runImplementerPullRequest(ctx: RunContext, issueNumber: nu
     worktreePath = await git.ensureWorktree(issueNumber, branch);
   }
 
+  if (generation > 0 && git.resetToDefaultHead) {
+    const reset = git.resetToDefaultHead;
+    await runJournalStep(
+      inbox,
+      { id: `worktree:reset:${issueNumber}:${generation}`, kind: 'worktree_reset', body: { issue: issueNumber, branch, generation } },
+      async () => { worktreePath = await reset(issueNumber, branch); },
+    );
+  }
+
   const settings = ctx.settings;
   const cap = settings.limits.implementerAttempts ?? DEFAULT_IMPLEMENTER_ATTEMPTS;
-  const generation = implementerGeneration(inbox, issueNumber);
   const implId = implementerStepId(issueNumber, generation);
 
   if (!skipImplementer) {
@@ -729,6 +721,9 @@ export async function runImplementerPullRequest(ctx: RunContext, issueNumber: nu
       body: `Closes #${issueNumber}`,
     });
   });
+
+  const fixerOutcome = await runFixerForRedHead(ctx, issueNumber, worktreePath);
+  if (fixerOutcome === 'blocked' || fixerOutcome === 'failed') return;
 
   await runReviewerPullRequest(ctx, issueNumber);
 }
@@ -805,19 +800,115 @@ export function reviewPassesMergeGate(
 }
 
 function reviewFailCount(inbox: InboxHandle, head: string): number {
-  let count = 0;
-  for (const row of inbox.rows()) {
-    if (row.kind === INBOX_KIND.reviewFail && row.body.head === head) count += 1;
+  return inbox.rows().filter((row) => row.kind === INBOX_KIND.reviewFail && row.body.head === head).length;
+}
+
+type HeadCheck = { name: string; status: string; conclusion: string | null; runId?: string };
+type RedCheckForge = ForgeClient & {
+  listCheckRuns?(headSha: string): Promise<HeadCheck[]>;
+  getFailedCheckLog?(runId: string): Promise<string>;
+};
+
+async function pushRecordedHead(
+  inbox: InboxHandle,
+  git: GitClient,
+  issueNumber: number,
+  branch: string,
+  worktreePath: string,
+  head: string,
+): Promise<void> {
+  await runJournalStep(
+    inbox,
+    { id: `push:${branch}:${head}`, kind: 'push', body: { branch, issue: issueNumber, head } },
+    () => git.pushBranch(branch, worktreePath),
+  );
+}
+
+async function runFixerForRedHead(
+  ctx: RunContext,
+  issueNumber: number,
+  worktreePath: string,
+): Promise<'fixed' | 'blocked' | 'failed' | 'skipped'> {
+  const workspace = ctx.workspace;
+  const forge = ctx.forge as RedCheckForge;
+  const git = ctx.git as GitClient;
+  if (!workspace || !forge.listCheckRuns || !worktreePath) return 'skipped';
+  const branch = issueBranchName(issueNumber);
+  const head = (await forge.findPullRequestForBranch(branch))?.headSha;
+  if (!head) return 'skipped';
+  const inbox = openInbox(workspace);
+  const fixerRows = inbox.rows().filter((row) => row.body.issue === issueNumber && (
+    row.kind === INBOX_KIND.fixerRun || row.kind === INBOX_KIND.fixerFail
+  ));
+  const pending = [...fixerRows].reverse().find((row) => row.kind === INBOX_KIND.fixerRun && typeof row.body.head === 'string' && row.body.head);
+  const pendingHead = typeof pending?.body.head === 'string' ? pending.body.head : '';
+  if (pendingHead && !inbox.applied(`push:${branch}:${pendingHead}`)) {
+    await pushRecordedHead(inbox, git, issueNumber, branch, worktreePath, pendingHead);
+    return 'fixed';
   }
-  return count;
-}
-
-function reviewFailRowId(head: string, n: number): string {
-  return `review:fail:${head}:${n}`;
-}
-
-function reviewBlockId(head: string): string {
-  return `block:review:${head}`;
+  const required = pollMergeRequiredCheckNames(ctx.settings);
+  const failing = (await forge.listCheckRuns(head)).filter((check) => (
+    required.includes(check.name) && check.status === 'completed' && check.conclusion === 'failure'
+  ));
+  if (!failing.length) return 'skipped';
+  const cap = ctx.settings.limits.acceptanceRounds;
+  const blockId = `block:fixer:${issueNumber}`;
+  if (fixerRows.length >= cap || inbox.row(blockId)) {
+    await blockLabeled(ctx, issueNumber, blockId, 'fixer_blocked', { issue: issueNumber, cap }, FIXER_BLOCK_COMMENT);
+    return 'blocked';
+  }
+  const issue = await forge.getIssue(issueNumber);
+  if (!issue) return 'skipped';
+  const logs: string[] = [];
+  for (const check of failing) {
+    if (!check.runId || !forge.getFailedCheckLog) continue;
+    try {
+      const excerpt = clipRedacted(await forge.getFailedCheckLog(check.runId));
+      if (excerpt) logs.push(`Check ${check.name} log:\n${excerpt}`);
+    } catch { /* the check name is still in the prompt */ }
+  }
+  const prompt = [
+    `Required checks failed on branch ${branch} at head ${head}: ${failing.map((check) => check.name).join(', ')}.`,
+    'Fix the failures in the current worktree.',
+    ...logs,
+    buildPrompt(issue),
+  ].join('\n\n');
+  await git.checkoutHead(worktreePath, head);
+  const result = await createAdapter({
+    settings: ctx.settings,
+    native: ctx.native as AdapterNativeRunner,
+    spawn: ctx.spawn as ProcessSpawn,
+    grokCommand: 'grok',
+    parentEnv: ctx.parentEnv,
+  }).run({
+    role: 'fixer',
+    prompt,
+    worktree: worktreePath,
+    timeoutMs: ctx.settings.limits.cycleDeadlineMs,
+    maxTurns: ctx.settings.limits.maxTurns,
+    write: true,
+  });
+  const n = fixerRows.length + 1;
+  if (result.status !== 'ok') {
+    inbox.append({
+      id: `fixer:fail:${issueNumber}:${n}`,
+      kind: INBOX_KIND.fixerFail,
+      body: { ...implementerFailBody(issueNumber, result), head },
+    });
+    if (n >= cap) {
+      await blockLabeled(ctx, issueNumber, blockId, 'fixer_blocked', { issue: issueNumber, cap }, FIXER_BLOCK_COMMENT);
+    }
+    return 'failed';
+  }
+  inbox.append({
+    id: `fixer:run:${issueNumber}:${n}`,
+    kind: INBOX_KIND.fixerRun,
+    body: { issue: issueNumber, head: result.head, runId: result.runId, usage: result.usage },
+  });
+  if (typeof result.head === 'string' && result.head.length > 0) {
+    await pushRecordedHead(inbox, git, issueNumber, branch, worktreePath, result.head);
+  }
+  return 'fixed';
 }
 
 function buildReviewPrompt(issue: ForgeIssue, input: { branch: string; head: string }): string {
@@ -852,15 +943,9 @@ export async function runReviewerPullRequest(ctx: RunContext, issueNumber: numbe
 
   const settings = ctx.settings;
   const cap = settings.limits.implementerAttempts ?? DEFAULT_IMPLEMENTER_ATTEMPTS;
-  if (reviewFailCount(inbox, head) >= cap || inbox.row(reviewBlockId(head))) {
-    await blockLabeled(
-      ctx,
-      issueNumber,
-      reviewBlockId(head),
-      'review_blocked',
-      { issue: issueNumber, head, cap },
-      REVIEW_BLOCK_COMMENT,
-    );
+  const reviewBlock = `block:review:${head}`;
+  if (reviewFailCount(inbox, head) >= cap || inbox.row(reviewBlock)) {
+    await blockLabeled(ctx, issueNumber, reviewBlock, 'review_blocked', { issue: issueNumber, head, cap }, REVIEW_BLOCK_COMMENT);
     return;
   }
 
@@ -893,19 +978,12 @@ export async function runReviewerPullRequest(ctx: RunContext, issueNumber: numbe
   if (!reviewIsTerminal({ id: reviewId, kind: INBOX_KIND.review, body } as InboxRow)) {
     const prior = reviewFailCount(inbox, head);
     inbox.append({
-      id: reviewFailRowId(head, prior + 1),
+      id: `review:fail:${head}:${prior + 1}`,
       kind: INBOX_KIND.reviewFail,
       body: { ...implementerFailBody(issueNumber, result), head },
     });
     if (prior + 1 >= cap) {
-      await blockLabeled(
-        ctx,
-        issueNumber,
-        reviewBlockId(head),
-        'review_blocked',
-        { issue: issueNumber, head, cap },
-        REVIEW_BLOCK_COMMENT,
-      );
+      await blockLabeled(ctx, issueNumber, reviewBlock, 'review_blocked', { issue: issueNumber, head, cap }, REVIEW_BLOCK_COMMENT);
     }
     return;
   }
@@ -932,11 +1010,7 @@ const ROLE_RESULT_SCHEMA = {
         {
           type: 'object',
           required: ['input', 'output', 'parseOk'],
-          properties: {
-            input: { type: 'number' },
-            output: { type: 'number' },
-            parseOk: { type: 'boolean' },
-          },
+          properties: { input: { type: 'number' }, output: { type: 'number' }, parseOk: { type: 'boolean' } },
         },
       ],
     },
@@ -1179,21 +1253,16 @@ function extractReplyObject(env: Record<string, unknown>): Record<string, unknow
   return null;
 }
 
-function reportedUsageMissingOrZero(usage: unknown): boolean {
-  if (usage == null) return true;
-  const record = asRecord(usage);
-  if (!record) return true;
-  const input = record.input;
-  const output = record.output;
-  if (typeof input !== 'number' || typeof output !== 'number') return true;
-  return input === 0 && output === 0;
-}
-
 function applyEnvelopeUsage(role: Record<string, unknown>, usage: unknown): void {
-  if (!reportedUsageMissingOrZero(role.usage)) return;
+  const reported = asRecord(role.usage);
+  const input = reported?.input;
+  const output = reported?.output;
+  const missingOrZero = reported == null
+    || typeof input !== 'number' || typeof output !== 'number'
+    || (input === 0 && output === 0);
+  if (!missingOrZero) return;
   const record = asRecord(usage);
-  if (!record) return;
-  if (typeof record.input_tokens !== 'number' || typeof record.output_tokens !== 'number') return;
+  if (!record || typeof record.input_tokens !== 'number' || typeof record.output_tokens !== 'number') return;
   role.usage = { input: record.input_tokens, output: record.output_tokens, parseOk: true };
 }
 

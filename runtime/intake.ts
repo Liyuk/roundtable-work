@@ -10,6 +10,8 @@ export const INBOX_KIND = {
   implementerFail: 'implementer_fail',
   review: 'review',
   reviewFail: 'review_fail',
+  fixerRun: 'fixer_run',
+  fixerFail: 'fixer_fail',
   restartBudgetExhaustion: 'restart_budget_exhaustion',
 } as const;
 
@@ -18,6 +20,8 @@ const USAGE_INBOX_KINDS = new Set<string>([
   INBOX_KIND.implementerFail,
   INBOX_KIND.review,
   INBOX_KIND.reviewFail,
+  INBOX_KIND.fixerRun,
+  INBOX_KIND.fixerFail,
 ]);
 
 export type DefaultBranchCheck = {
@@ -93,6 +97,7 @@ export interface GitClient {
   ensureWorktree(issue: number, branch: string): Promise<string>;
   pushBranch(branch: string, worktree: string): Promise<void>;
   checkoutHead(worktree: string, head: string): Promise<void>;
+  resetToDefaultHead?(issue: number, branch: string): Promise<string>;
 }
 
 export type PollCycleStats = {

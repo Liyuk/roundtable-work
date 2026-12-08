@@ -1,6 +1,6 @@
 /** Production git client: issue worktrees live under the project state directory. */
 import { execFile as execFileCb } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -48,6 +48,26 @@ async function branchExists(opts: GitGitHubOptions, branch: string): Promise<boo
   }
 }
 
+async function hasWorktree(opts: GitGitHubOptions, path: string): Promise<boolean> {
+  const paths = await listWorktreePaths(opts);
+  if (paths.has(path)) return true;
+  let wanted = path;
+  try {
+    wanted = await realpath(path);
+  } catch {
+    return false;
+  }
+  for (const entry of paths) {
+    if (entry === wanted) return true;
+    try {
+      if (await realpath(entry) === wanted) return true;
+    } catch {
+      // A listed worktree can disappear between the list and the stat.
+    }
+  }
+  return false;
+}
+
 async function remoteBranchExists(opts: GitGitHubOptions, branch: string): Promise<boolean> {
   try {
     await git(['show-ref', '--verify', '--quiet', `refs/remotes/origin/${branch}`], opts);
@@ -65,8 +85,7 @@ export async function createGitClient(opts: GitGitHubOptions): Promise<GitClient
   return {
     async ensureWorktree(issue: number, branch: string) {
       const path = join(worktreesRoot, String(issue));
-      const existing = await listWorktreePaths(opts);
-      if (existing.has(path)) return path;
+      if (await hasWorktree(opts, path)) return path;
       const base = await defaultBranch(opts);
       const remote = `origin/${branch}`;
       if (await remoteBranchExists(opts, branch)) {
@@ -93,6 +112,30 @@ export async function createGitClient(opts: GitGitHubOptions): Promise<GitClient
 
     async checkoutHead(worktree: string, head: string) {
       await git(['-C', worktree, 'checkout', '--detach', head], opts);
+    },
+
+    async resetToDefaultHead(issue: number, branch: string) {
+      const path = join(worktreesRoot, String(issue));
+      const base = await defaultBranch(opts);
+      if (!(await hasWorktree(opts, path))) {
+        await git(['worktree', 'add', '-B', branch, path, `origin/${base}`], opts);
+      }
+      await git(['fetch', 'origin', base], opts);
+      let remoteHasBranch = false;
+      try {
+        await git(['fetch', 'origin', branch], opts);
+        remoteHasBranch = true;
+      } catch {
+        remoteHasBranch = false;
+      }
+      await git(['-C', path, 'checkout', '-B', branch, `origin/${base}`], opts);
+      if (remoteHasBranch) {
+        await git(
+          ['-C', path, 'push', '--force-with-lease', 'origin', `HEAD:refs/heads/${branch}`],
+          opts,
+        );
+      }
+      return path;
     },
   };
 }

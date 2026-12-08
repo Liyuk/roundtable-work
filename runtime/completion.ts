@@ -79,6 +79,7 @@ export interface CompletionForge extends ForgeClient {
   getSquashCommitSha(pull: number, head: string): Promise<string | null>;
   prepareRevertBranch(mergeSha: string): Promise<{ branch: string; headSha: string }>;
   rerunWorkflowRun(runId: string): Promise<void>;
+  getFailedCheckLog(runId: string): Promise<string>;
   listChildIssues(requirement: number): Promise<readonly { number: number; open: boolean }[]>;
   closeIssue(number: number): Promise<void>;
   createIssue(input: {
@@ -378,8 +379,7 @@ async function readMergeSnapshot(
     deps.settings,
     (path) => deps.forge.fileExistsOnDefaultBranch(path),
   );
-  const fixerRun = inbox.row(`fixer:run:${issueNumber}`);
-  const fixerId = typeof fixerRun?.body?.runId === 'string' ? fixerRun.body.runId : null;
+  const fixerId = latestFixerRunId(inbox, issueNumber);
   return {
     issueNumber,
     branch,
@@ -394,6 +394,18 @@ async function readMergeSnapshot(
     tier,
     requiredChecks: mergeRequiredCheckNames(deps.settings),
   };
+}
+
+function latestFixerRunId(inbox: ReturnType<typeof openInbox>, issueNumber: number): string | null {
+  const rows = inbox.rows();
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const row = rows[i];
+    const legacy = row.id === `fixer:run:${issueNumber}`;
+    if (row.kind !== 'fixer_run' && !legacy) continue;
+    if (!legacy && row.body.issue !== issueNumber) continue;
+    if (typeof row.body.runId === 'string' && row.body.runId.length > 0) return row.body.runId;
+  }
+  return null;
 }
 
 function releaseClaim(workspace: string, issueNumber: number): void {
