@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { PR_SIGN_OFF } from '../../runtime/lanes.ts';
+import { PR_SIGN_OFF, runProjectCycle } from '../../runtime/lanes.ts';
 import { defaultProjectConfig } from '../../runtime/project-config.ts';
 import { emptyState } from '../../runtime/registry.ts';
-import { formatProjectStatus, runProjectCycle } from '../../runtime/supervisor.ts';
+import { formatProjectStatus } from '../../runtime/supervisor.ts';
 
 function harnessResult(role, issue, mode, n) {
   return {

@@ -7,7 +7,14 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { openInbox } from '../../runtime/inbox.ts';
-import { DEFAULT_SETTINGS, loadRollbackUnitTemplate, loadUnitTemplate, main, renderSystemdUnit } from '../../runtime/cli.ts';
+import {
+  DEFAULT_SETTINGS,
+  loadRollbackUnitTemplate,
+  loadUnitTemplate,
+  main,
+  renderGlobalLaunchdPlist,
+  renderSystemdUnit,
+} from '../../runtime/cli.ts';
 import {
   candidateEntryPath,
   candidateInstallDir,
@@ -376,4 +383,51 @@ test('extractPinFromGitArchive fails cleanly without leaving an empty release di
     /install: git object .* not found/,
   );
   await assert.rejects(access(destDir), /ENOENT/);
+});
+
+test('renderGlobalLaunchdPlist configures io.roundtable.supervisor for liveness and prompt pin restarts', () => {
+  const plist = renderGlobalLaunchdPlist({
+    releasesRoot: '/opt/releases',
+    logDir: '/var/log/roundtable',
+    nodePath: '/usr/local/bin/node',
+  });
+  assert.match(plist, /<key>Label<\/key>\s*<string>io\.roundtable\.supervisor<\/string>/);
+  assert.match(plist, /<string>supervise<\/string>/);
+  assert.match(plist, /<key>SuccessfulExit<\/key>\s*<false\/>/);
+  assert.match(plist, /<key>ROUNDTABLE_SUPERVISOR<\/key>\s*<string>launchd<\/string>/);
+  assert.match(plist, /<key>ThrottleInterval<\/key>\s*<integer>10<\/integer>/);
+});
+
+test('runPinRollback restores the previous pin even without a forge client', async (t) => {
+  const layout = pinTree(t, { currentSha: 'badpin99', previousSha: 'goodpin1' });
+  const rolled = await runPinRollback({
+    workspace: layout.workspace,
+    releasesRoot: layout.releases,
+    failedSha: 'badpin99',
+  });
+  assert.equal(rolled, true);
+  assert.equal(await readActiveSha(layout.releases), 'goodpin1');
+  assert.equal(readlinkSync(join(layout.releases, CURRENT_LINK)), 'goodpin1');
+});
+
+test('launchd supervise rolls back to previous pin on sixth start within an hour without forge', async (t) => {
+  const layout = pinTree(t, { currentSha: 'bad0001', previousSha: 'old0002' });
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-cli-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const startsAt = join(home, '.roundtable', 'supervisor-starts');
+  const base = Date.now() - 1000;
+  for (let i = 0; i < LAUNCHD_START_BURST; i += 1) {
+    await recordSupervisedStart(startsAt, base + i);
+  }
+  const code = await main(['supervise', '--releases', layout.releases], {
+    home,
+    entryPath: layout.entryPath,
+    env: { ...process.env, ROUNDTABLE_SUPERVISOR: 'launchd' },
+    runOnce: true,
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, UPGRADE_RESTART_EXIT);
+  assert.equal(await readActiveSha(layout.releases), 'old0002');
+  assert.equal(readlinkSync(join(layout.releases, CURRENT_LINK)), 'old0002');
+  await assert.rejects(access(supervisedStartsPath(startsAt)), /ENOENT/);
 });

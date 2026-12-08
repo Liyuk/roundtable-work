@@ -31,6 +31,7 @@ import {
   defaultReleasesRoot,
   extractPinFromGitArchive,
   pinInstallIsCurrent,
+  readActiveSha,
   releasesRootForEntry,
   resetSupervisedStarts,
   resolvePinnedSha,
@@ -159,7 +160,7 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
         inbox.markApplied(row.id);
       }
       if (outcome?.upgradeSha) {
-        await applyPinUpgrade(deps, outcome.upgradeCheckout ?? '', outcome.upgradeSha);
+        await applyPinUpgrade(deps, home, startsAt, outcome.upgradeCheckout ?? '', outcome.upgradeSha);
         return UPGRADE_RESTART_EXIT;
       }
       if (outcome?.restart) {
@@ -220,17 +221,27 @@ export function createDefaultSupervisorSession(deps: SuperviseDeps, home: string
   };
 }
 
-async function applyPinUpgrade(deps: SuperviseDeps, checkout: string, sha: string): Promise<void> {
+async function applyPinUpgrade(
+  deps: SuperviseDeps,
+  home: string,
+  startsAt: string,
+  checkout: string,
+  sha: string,
+): Promise<void> {
   if (deps.installPin) {
     await deps.installPin(checkout, sha);
+    await resetSupervisedStarts(startsAt);
     return;
   }
+  const resolvedCheckout = checkout || (await loadRegistry(home)).projects[0]?.checkout || '';
+  if (!resolvedCheckout) throw new Error('upgrade requires a repository checkout');
   const spawn = requireSpawn(deps.spawn);
-  const releasesRoot = deps.releasesRoot ?? (deps.entryPath ? releasesRootForEntry(deps.entryPath) : defaultReleasesRoot(checkout));
+  const releasesRoot = deps.releasesRoot ?? (deps.entryPath ? releasesRootForEntry(deps.entryPath) : defaultReleasesRoot(resolvedCheckout));
   if (await pinInstallIsCurrent(releasesRoot, sha)) return;
   const dest = candidateInstallDir(releasesRoot, sha);
-  await extractPinFromGitArchive(checkout, sha, dest, spawn);
+  await extractPinFromGitArchive(resolvedCheckout, sha, dest, spawn);
   await activateInstalledPin(releasesRoot, sha);
+  await resetSupervisedStarts(startsAt);
 }
 
 async function appendSupervisorLog(home: string, line: string): Promise<void> {
@@ -264,7 +275,7 @@ async function cycleProject(project: ProjectRecord, home: string, deps: Supervis
     slug: project.slug,
     checkout: project.checkout,
     env: deps.env,
-    installPin: async (sha) => applyPinUpgrade(deps, project.checkout, sha),
+    installPin: async (sha) => applyPinUpgrade(deps, home, join(dataRoot(home), 'supervisor-starts'), project.checkout, sha),
   });
 }
 
@@ -272,8 +283,10 @@ export async function rollbackPending(deps: SuperviseDeps, home: string, startsA
   const pending = await readPendingPin(home);
   const entryPath = deps.entryPath ?? '';
   const releasesRoot = deps.releasesRoot ?? (entryPath ? releasesRootForEntry(entryPath) : '');
-  if (releasesRoot && deps.upgradeForge && entryPath) {
-    const failedSha = await resolvePinnedSha(entryPath, releasesRoot);
+  if (releasesRoot) {
+    const failedSha = entryPath
+      ? await resolvePinnedSha(entryPath, releasesRoot)
+      : ((await readActiveSha(releasesRoot)) ?? 'unknown');
     await runPinRollback({
       workspace: startsAt,
       releasesRoot,
@@ -281,8 +294,16 @@ export async function rollbackPending(deps: SuperviseDeps, home: string, startsA
       forge: deps.upgradeForge,
     });
   }
-  if (deps.onRollback) await deps.onRollback(pending);
-  else if (pending) await labelBlocked(home, pending);
+  if (deps.onRollback) {
+    await deps.onRollback(pending);
+  } else if (pending) {
+    try {
+      await labelBlocked(home, pending);
+    } catch (err) {
+      const line = oneLine(err instanceof Error ? err.message : String(err));
+      await appendSupervisorLog(home, line);
+    }
+  }
   await resetSupervisedStarts(startsAt);
   return UPGRADE_RESTART_EXIT;
 }
@@ -297,4 +318,4 @@ async function labelBlocked(home: string, pending: { slug: string; issue: number
   await services.forge.comment(pending.issue, '<!-- rt:note -->\nThe new pin failed to start and was rolled back.\n');
 }
 
-export { runProjectCycle, UPGRADE_RESTART_EXIT };
+export { UPGRADE_RESTART_EXIT };
