@@ -31,6 +31,7 @@ import {
   releasesRootForEntry,
   resetSupervisedStarts,
   resolvePinnedSha,
+  resolveRunningPin,
   runPinRollback,
   supervisedStartLimitExceeded,
   unitEntryPath,
@@ -429,10 +430,12 @@ async function printStatus(
     const pkg = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'));
     if (typeof pkg?.version === 'string') version = pkg.version;
   } catch { /* unknown pin label */ }
+  const pin = (await resolveRunningPin(entryPath)) ?? 'none';
   const spawnFn = childSpawn(deps.spawnFn, deps.env ?? process.env);
   const examText = deps.examScorerOutput
     ? await deps.examScorerOutput(workspace, packageRoot)
     : await runExamScorerViaSpawn(workspace, packageRoot, spawnFn);
+  stdout.write(`pin: ${pin}\n`);
   stdout.write(`version: ${version}\n`);
   stdout.write(`lastJournal: ${last ? `${last.kind} ${last.id}` : 'none'}\n`);
   stdout.write(examText.endsWith('\n') ? examText : `${examText}\n`);

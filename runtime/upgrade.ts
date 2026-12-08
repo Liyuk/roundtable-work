@@ -85,6 +85,19 @@ export async function resolvePinnedSha(entryPath: string, releasesRoot: string):
   }
 }
 
+/** Return the running release pin sha, or null when not running from a releases install. */
+export async function resolveRunningPin(entryPath: string): Promise<string | null> {
+  const releasesRoot = releasesRootForEntry(entryPath);
+  if (await readActiveSha(releasesRoot)) return resolvePinnedSha(entryPath, releasesRoot);
+  if (basename(dirname(dirname(entryPath))) !== CURRENT_LINK) return null;
+  try {
+    await readlink(join(releasesRoot, CURRENT_LINK));
+    return await resolvePinnedSha(entryPath, releasesRoot);
+  } catch {
+    return null;
+  }
+}
+
 export async function swapCurrentSymlink(releasesRoot: string, sha: string): Promise<void> {
   await mkdir(releasesRoot, { recursive: true });
   const linkPath = join(releasesRoot, CURRENT_LINK);

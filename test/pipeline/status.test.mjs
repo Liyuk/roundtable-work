@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,12 +11,16 @@ import {
   ACTION_KIND,
   mergeActionBody,
 } from '../../runtime/completion.ts';
-import { examScorerScriptPath, main } from '../../runtime/cli.ts';
+import { DEFAULT_SETTINGS, examScorerScriptPath, main } from '../../runtime/cli.ts';
+import { openInbox } from '../../runtime/inbox.ts';
 import { INBOX_KIND, roleUsageTokens, usageTokensSpent } from '../../runtime/intake.ts';
 import {
   implementerFailBody,
   implementerRunBody,
   reviewJournalBody,
+  runLoop,
+  usagePauseJournalId,
+  usageResumeJournalId,
 } from '../../runtime/pipeline.ts';
 import {
   formatExamCounters,
@@ -230,7 +234,7 @@ test('roundtable status shells out to the exam scorer and prints its counters', 
   });
   assert.equal(code, 0);
   const out = lines.join('');
-  assert.match(out, /^version: /m);
+  assert.match(out, /^pin: none\nversion: /m);
   assert.match(out, /^lastJournal: poll poll:1/m);
   assert.match(out, /merges per day:/);
   assert.match(out, /first-pass rate:/);
@@ -272,4 +276,79 @@ test('roundtable status uses the real scorer on fixture journals', async (t) => 
   assert.match(out, /tokens per merged pull request: 50/);
   assert.match(out, /restart-budget exhaustions: 0/);
   assert.match(out, /acceptance rounds per requirement: #9=1/);
+});
+
+test('roundtable status prints pin sha from releases active file and keeps version second', async (t) => {
+  const layout = pinLayout(t);
+  const releases = mkdtempSync(join(tmpdir(), 'rt-status-rel-'));
+  t.after(() => rmSync(releases, { recursive: true, force: true }));
+  const sha = 'deadbeef1234';
+  mkdirSync(join(releases, sha, 'bin'), { recursive: true });
+  writeFileSync(join(releases, sha, 'package.json'), JSON.stringify({ version: '0.2.3' }));
+  writeFileSync(join(releases, sha, 'bin', 'roundtable.ts'), '#!/usr/bin/env node\n');
+  symlinkSync(sha, join(releases, 'current'));
+  writeFileSync(join(releases, 'active'), `${sha}\n`);
+
+  const lines = [];
+  const code = await main(['status', '--workspace', layout.workspace], {
+    entryPath: join(releases, 'current', 'bin', 'roundtable.ts'),
+    stdout: { write: (text) => { lines.push(text); } },
+    examScorerOutput: async () => 'merges per day: none\n',
+  });
+  assert.equal(code, 0);
+  const out = lines.join('');
+  assert.match(out, /^pin: deadbeef1234\nversion: 0\.2\.3\nlastJournal: none\n/);
+});
+
+test('unpaused poll resolves stale usage_pause rows under older window keys idempotently', async (t) => {
+  const layout = pinLayout(t);
+  const settings = {
+    ...DEFAULT_SETTINGS,
+    e2e: { command: 'node scripts/run-tests.mjs', timeoutMs: 600000, checkName: 'e2e' },
+    merge: { ...DEFAULT_SETTINGS.merge, requiredChecks: ['check'] },
+  };
+  const inbox = openInbox(layout.workspace);
+  inbox.append({
+    id: usagePauseJournalId('2026-W49'),
+    kind: 'usage_pause',
+    body: { percent: null, window: '2026-W49' },
+  });
+  inbox.append({
+    id: usagePauseJournalId('2026-W50'),
+    kind: 'usage_pause',
+    body: { percent: null, window: '2026-W50' },
+  });
+
+  const pollOpts = {
+    workspace: layout.workspace,
+    entryPath: layout.entryPath,
+    settings,
+    forge: { listOpenIssues: async () => [], getIssue: async () => null, addComment: async () => {} },
+    stdout: { write: () => {} },
+    usagePauseWindowKey: '2026-12-14T00:00:00Z',
+    usagePauseAt: new Date('2026-12-07T12:00:00Z'),
+    usagePercent: async () => 18,
+    native: { run: async () => { throw new Error('must not run role'); } },
+  };
+
+  await runLoop(pollOpts);
+  await runLoop(pollOpts);
+
+  const after = openInbox(layout.workspace);
+  const rows = after.rows();
+  const pauses = rows.filter((row) => row.kind === 'usage_pause');
+  const resumes = rows.filter((row) => row.kind === 'usage_resume');
+  assert.equal(pauses.length, 2);
+  assert.equal(resumes.length, 2);
+  assert.ok(after.row(usageResumeJournalId('2026-W49')));
+  assert.ok(after.row(usageResumeJournalId('2026-W50')));
+
+  const lines = [];
+  const code = await main(['status', '--workspace', layout.workspace], {
+    entryPath: layout.entryPath,
+    stdout: { write: (text) => { lines.push(text); } },
+    examScorerOutput: async () => 'merges per day: none\n',
+  });
+  assert.equal(code, 0);
+  assert.match(lines.join(''), /^lastJournal: usage_resume usage_resume:2026-W50$/m);
 });

@@ -357,13 +357,18 @@ function syncUsagePauseJournal(
     }
     return;
   }
-  const resumeId = usageResumeJournalId(windowKey);
-  if (inbox.row(pauseId) && !inbox.row(resumeId)) {
-    inbox.append({
-      id: resumeId,
-      kind: 'usage_resume',
-      body: { percent, window: windowKey },
-    });
+  const prefix = 'usage_pause:';
+  for (const row of inbox.rows()) {
+    if (row.kind !== 'usage_pause' || !row.id.startsWith(prefix)) continue;
+    const key = row.id.slice(prefix.length);
+    const resumeId = usageResumeJournalId(key);
+    if (!inbox.row(resumeId)) {
+      inbox.append({
+        id: resumeId,
+        kind: 'usage_resume',
+        body: { percent, window: key },
+      });
+    }
   }
 }
 
