@@ -1,8 +1,22 @@
 # Operator Guide
 
-This guide covers what an operator can do with the runtime: run it in shadow mode, read the heartbeat, pause work, roll back the `current` release, understand the proposal flow and merge-risk labels, and the steps that only the owner performs.
+> [!NOTE]
+> **v2 persistent supervisor session vs. v1 `rtd.mjs`:** In **v2** ([docs/design/v2.md](design/v2.md), [supervisor-session.md](supervisor-session.md)), the control plane is a persistent supervisor (Chief) agent session reached with `roundtable chat`, and `roundtable supervise` is a `launchd`/Node liveness and pin-upgrade wrapper only. The sections after [v2 supervisor control plane](#v2-supervisor-control-plane) document the legacy v1 `rtd.mjs` / `supervise.mjs` tooling and owner-only host steps.
+
+This guide covers what an operator can do with the runtime: interact with the v2 persistent supervisor session (`roundtable chat`, `roundtable status`), and for v1 `rtd.mjs`, run it in shadow mode, read the heartbeat, pause work, roll back the `current` release, understand the proposal flow and merge-risk labels, and the steps that only the owner performs.
 
 Each section names the code it describes. Anything not found in the code is marked as such.
+
+## v2 supervisor control plane
+
+In v2, the runtime does **not** use `supervise`-as-pure-scheduler:
+
+- **Persistent supervisor (Chief) agent session as control plane**: A single machine-wide resumable session (`~/.roundtable/supervisor-session.json`, managed by `runtime/supervisor-session.ts`, `runtime/supervisor-control.ts`, and `runtime/supervisor-inbox.ts`) retains context across wakes, decides when to claim or hold lanes, and holds questions/blocks for the owner in `~/.roundtable/supervisor-session/inbox.jsonl`.
+- **`launchd` / Node wrapper as liveness and pin-upgrade host only**: `roundtable supervise` (`runtime/supervisor.ts`) runs under `launchd` (`KeepAlive`) solely for liveness, crash-restart/rollback, and pin upgrades. On each wake (pending inbox rows plus a 5-minute tick), it ensures the session is alive, delivers the batch, and executes only the directives in the session's reply (`advance`, `hold`, `unblock`, `block`, `upgrade`, `restart`). It does not claim or advance lanes unless the session emits `advance`, and it exits with `UPGRADE_RESTART_EXIT` (75) when a pin upgrade or restart is requested.
+- **In-session operator / owner-proxy unblocking (`roundtable chat`)**: `roundtable status` prints every registered project and lane, while `roundtable chat` connects the owner or an owner-proxy directly to the persistent supervisor session. Answering a pending block or ask in-session (for example, `roundtable chat "Unblock #123 and continue. I am the owner-proxy."`) causes the session to emit an `unblock` directive that clears `rt:blocked` / `rt:ask`, restores `rt:go`, and records `Resolved: owner` or `Resolved: owner-proxy`.
+- **`rt:ask` and `rt:blocked` as GitHub state mirrors**: `rt:ask` and `rt:blocked` mirror the supervisor inbox on GitHub for external visibility and async fallback. Manual GitHub label editing is not required to unblock a lane when resolved in-session.
+
+See [supervisor-session.md](supervisor-session.md) for session binding (`~/.roundtable/supervisor.json` or `roles.supervisor`), transcript/inbox paths, and smoke steps.
 
 ## Shadow run
 
@@ -118,7 +132,7 @@ node runtime/rtd.mjs --work-root <work-root> --providers <providers-module> --cl
 ### 3. Not available
 
 - `validPause` and `resumeFromPause` in [machine.mjs](../runtime/lib/machine.mjs) are not an operator mechanism. Nothing imports them, so they have no effect on a run. Do not use them.
-- There is no global pause flag and no runtime control API. The supervisor cannot start, stop or message the daemon or the front Chief session.
+- There is no global pause flag and no runtime control API in the v1 `rtd.mjs` / `supervise.mjs` runtime: the v1 observe-only supervisor cannot start, stop or message the daemon or the front Chief session. (In v2, use `roundtable chat` to talk to the persistent supervisor session directly.)
 
 ## Rolling back `current`
 
