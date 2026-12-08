@@ -89,7 +89,13 @@ export async function formatRegistryStatus(home: string): Promise<string> {
   const session = await loadSupervisorSession(home);
   if (session) {
     blocks.push(`supervisor  ${session.status}  ${session.sessionId}  turns=${session.turnCount}`);
+  } else {
+    blocks.push('supervisor  none');
   }
+  const inbox = openInbox(home);
+  const inboxRows = inbox.rows();
+  const pendingCount = inboxRows.filter((row) => !inbox.applied(row.id)).length;
+  blocks.push(`inbox  pending=${pendingCount}  total=${inboxRows.length}`);
   return `${blocks.join('\n')}\n`;
 }
 

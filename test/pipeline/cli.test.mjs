@@ -420,6 +420,42 @@ test('chat opens, messages, resumes, stops, and resets the persistent supervisor
   assert.equal(spawnCalls[1].args[convIdx + 1], 'sup-conv-891');
   assert.equal((await loadSupervisorSession(home))?.turnCount, 2);
 
+  // 3b. `say` and `supervise --attach` also message and attach to the same persistent session.
+  const sayOut = [];
+  assert.equal(await main(['say', 'Status', 'check?'], {
+    home,
+    cwd: workspace,
+    spawnFn,
+    stdout: { write: (text) => sayOut.push(text) },
+    stderr: { write: () => {} },
+  }), 0);
+  assert.equal(sayOut.join('').trim(), 'Supervisor reply #3');
+  assert.equal(spawnCalls[2].args[spawnCalls[2].args.indexOf('--conversation') + 1], 'sup-conv-891');
+  assert.equal((await loadSupervisorSession(home))?.turnCount, 3);
+
+  const attachOut = [];
+  assert.equal(await main(['supervise', '--attach'], {
+    home,
+    cwd: workspace,
+    spawnFn,
+    stdout: { write: (text) => attachOut.push(text) },
+    stderr: { write: () => {} },
+  }), 0);
+  assert.match(attachOut.join(''), /^supervisor session: sup-conv-891 \(resumed, status=idle, turns=3,/m);
+  assert.equal(spawnCalls.length, 3);
+
+  const attachMsgOut = [];
+  assert.equal(await main(['supervise', '--attach', 'Keep going'], {
+    home,
+    cwd: workspace,
+    spawnFn,
+    stdout: { write: (text) => attachMsgOut.push(text) },
+    stderr: { write: () => {} },
+  }), 0);
+  assert.equal(attachMsgOut.join('').trim(), 'Supervisor reply #4');
+  assert.equal(spawnCalls[3].args[spawnCalls[3].args.indexOf('--conversation') + 1], 'sup-conv-891');
+  assert.equal((await loadSupervisorSession(home))?.turnCount, 4);
+
   // 4. Stop and reset commands manage session lifecycle.
   const stopOut = [];
   assert.equal(await main(['chat', '--stop'], {

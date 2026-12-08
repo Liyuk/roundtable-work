@@ -41,7 +41,7 @@ import {
   type UpgradeHooks,
 } from './upgrade.ts';
 
-const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'add', 'supervise', 'chat', 'supervisor']);
+const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'add', 'supervise', 'chat', 'say', 'supervisor']);
 
 const USAGE = `usage: roundtable <command> [--workspace <path>]
   init [--workspace <path>] [--e2e-command <cmd>] [--required-check <name>]...
@@ -55,9 +55,10 @@ const USAGE = `usage: roundtable <command> [--workspace <path>]
                                   print the machine supervisor plist
   doctor [--workspace <path>]     validate settings, harness, and production dependencies (exit 78 on failure)
   run [--workspace <path>]        doctor, then the queue-draining daemon
-  supervise                       run the lane supervisor for every registered project
+  supervise [--attach [<message>]]
+                                  run the lane supervisor for every registered project (or attach to its session)
   chat [<message>] [--workspace <path>] [--harness <name>] [--model <name>] [--effort <level>] [--reset] [--stop]
-                                  open, resume, or message the persistent supervisor session
+                                  open, resume, or message the persistent supervisor session (aliases: say, supervisor)
   rollback [--workspace <path>]   restore the previous pin after a failed upgrade (oneshot)
   status                          list every project and lane
   status [--workspace <path>]     print the pinned version, the last journal record, and counters (starts no role)
@@ -568,6 +569,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         message: { type: 'string', short: 'm' },
         reset: { type: 'boolean', default: false },
         stop: { type: 'boolean', default: false },
+        attach: { type: 'boolean', default: false },
       },
       allowPositionals: true,
       strict: true,
@@ -662,6 +664,9 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       return 0;
     },
     async supervise() {
+      if (parsed.values.attach) {
+        return commands.chat();
+      }
       const { supervise: runSupervisor } = await import('./supervisor.ts');
       return runSupervisor({
         home,
@@ -671,6 +676,9 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         once: deps.runOnce,
         releasesRoot: parsed.values.releases ? resolve(parsed.values.releases) : undefined,
       });
+    },
+    async say() {
+      return commands.chat();
     },
     async chat() {
       return runSupervisorChat(cmd, {

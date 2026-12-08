@@ -358,3 +358,66 @@ test('unpaused poll resolves stale usage_pause rows under older window keys idem
   assert.equal(code, 0);
   assert.match(lines.join(''), /^lastJournal: usage_resume usage_resume:2026-W50$/m);
 });
+
+test('roundtable status without --workspace reports project lanes, supervisor liveness, and inbox summary without spawning', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-status-reg-home-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'rt-status-reg-ws-'));
+  gitInit(workspace);
+  t.after(() => {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  });
+
+  const { addProject, emptyState, saveState, saveSupervisorSession } = await import('../../runtime/registry.ts');
+  await addProject(home, {
+    slug: 'acme__alpha',
+    owner: 'acme',
+    repo: 'alpha',
+    checkout: workspace,
+  });
+  const state = emptyState(2);
+  state.lanes[0].issue = 12;
+  state.lanes[0].title = 'Ship supervisor status';
+  state.lanes[0].stage = 'implementing';
+  await saveState(home, 'acme__alpha', state);
+
+  const inbox = openInbox(home);
+  inbox.append({ id: 'evt-1', kind: 'owner_message', body: { text: 'hello' } });
+  inbox.append({ id: 'evt-2', kind: 'tick', body: { at: '2026-12-08T10:00:00.000Z' } });
+  inbox.markApplied('evt-1');
+
+  const linesBefore = [];
+  assert.equal(await main(['status'], {
+    home,
+    spawnFn: () => { throw new Error('status must not spawn'); },
+    stdout: { write: (text) => { linesBefore.push(text); } },
+    stderr: { write: () => {} },
+  }), 0);
+  const outBefore = linesBefore.join('');
+  assert.match(outBefore, /^acme\/alpha$/m);
+  assert.match(outBefore, /^lane 1\s+#12\s+Ship supervisor status/m);
+  assert.match(outBefore, /^supervisor\s+none$/m);
+  assert.match(outBefore, /^inbox\s+pending=1\s+total=2$/m);
+
+  await saveSupervisorSession(home, {
+    sessionId: 'sess-status-901',
+    lastTurnAt: '2026-12-08T10:05:00.000Z',
+    status: 'idle',
+    createdAt: '2026-12-08T10:00:00.000Z',
+    turnCount: 2,
+    harness: 'agy',
+    model: 'gemini-2.5-pro',
+    lastError: null,
+  });
+
+  const linesAfter = [];
+  assert.equal(await main(['status'], {
+    home,
+    spawnFn: () => { throw new Error('status must not spawn'); },
+    stdout: { write: (text) => { linesAfter.push(text); } },
+    stderr: { write: () => {} },
+  }), 0);
+  const outAfter = linesAfter.join('');
+  assert.match(outAfter, /^supervisor\s+idle\s+sess-status-901\s+turns=2$/m);
+  assert.match(outAfter, /^inbox\s+pending=1\s+total=2$/m);
+});
