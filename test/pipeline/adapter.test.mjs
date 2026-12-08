@@ -1,10 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { assertDispatchTarget, appendCaptured, createAdapter, validateRoleResult } from '../../runtime/pipeline.ts';
+import {
+  assertDispatchTarget,
+  appendCaptured,
+  createAdapter,
+  implementerFailBody,
+  ROLE_PROMPTS,
+  validateRoleResult,
+} from '../../runtime/pipeline.ts';
 
 const BASE_SETTINGS = {
   version: 1,
@@ -24,11 +31,39 @@ const REQUIRED_FLAGS = [
   '--cwd',
   '--output-format',
   'json',
-  '--json-schema',
   '-m',
   '--max-turns',
   '--no-memory',
 ];
+
+const ENVELOPE_KEYS = [
+  'cwd', 'duration_api_ms', 'duration_ms', 'is_error', 'modelUsage', 'num_turns',
+  'requestId', 'request_id', 'result', 'sessionId', 'session_id', 'stopReason',
+  'subtype', 'text', 'thought', 'type', 'usage',
+];
+
+function grokEnvelope(text, patch = {}) {
+  return {
+    cwd: '/work',
+    duration_api_ms: 3,
+    duration_ms: 5,
+    is_error: false,
+    modelUsage: {},
+    num_turns: 1,
+    requestId: 'req-1',
+    request_id: 'req-1',
+    result: text,
+    sessionId: 'sess-1',
+    session_id: 'sess-1',
+    stopReason: 'end_turn',
+    subtype: 'success',
+    text,
+    thought: '',
+    type: 'result',
+    usage: { input_tokens: 11, output_tokens: 7 },
+    ...patch,
+  };
+}
 
 function validResult(overrides = {}) {
   return {
@@ -104,6 +139,7 @@ test('grok dispatch passes required argv and omits --worktree', async () => {
   }
   assert.ok(!captured.args.includes('--worktree'));
   assert.ok(!captured.args.includes('--worktree-ref'));
+  assert.ok(!captured.args.includes('--json-schema'));
   assert.ok(!captured.args.includes('-p'));
   assert.ok(!captured.args.includes('--reasoning-effort'));
   assert.ok(!captured.args.includes('--rules'));
@@ -265,18 +301,34 @@ test('native mode does not spawn grok', async () => {
   assert.equal(result.runId, 'native-run');
 });
 
-test('implementer argv uses acceptEdits and safety deny paths', async () => {
+test('writer roles use bypassPermissions, deny paths, and the RoleResult contract', async () => {
   const worktree = await makeWorktree();
-  let args;
-  const spawn = mockSpawn(async (ctx) => {
-    args = ctx.args;
-    ctx.emitStdout(JSON.stringify(validResult()));
-    return { code: 0 };
-  });
-  const adapter = createAdapter({ settings: BASE_SETTINGS, native: { run: async () => validResult() }, spawn, grokCommand: 'grok' });
-  await adapter.run(defaultRequest(worktree));
-  assert.ok(args.includes('acceptEdits'));
-  assert.ok(args.includes('docs/design/v2.md'));
+  for (const role of ['implementer', 'fixer']) {
+    let args;
+    let prompt = '';
+    const spawn = mockSpawn(async (ctx) => {
+      args = ctx.args;
+      const promptAt = ctx.args.indexOf('--system-prompt-file');
+      prompt = await readFile(ctx.args[promptAt + 1], 'utf8');
+      ctx.emitStdout(JSON.stringify(validResult()));
+      return { code: 0 };
+    });
+    const adapter = createAdapter({ settings: BASE_SETTINGS, native: { run: async () => validResult() }, spawn, grokCommand: 'grok' });
+    await adapter.run(defaultRequest(worktree, { role }));
+    assert.equal(args.includes('--json-schema'), false, role);
+    assert.ok(args.includes('bypassPermissions'), role);
+    assert.equal(args.includes('acceptEdits'), false, role);
+    const denyAt = args.indexOf('--deny');
+    assert.equal(args[denyAt + 1], 'docs/design/v2.md', role);
+    assert.equal(prompt, ROLE_PROMPTS[role]);
+    assert.match(prompt, /Test:/);
+    assert.match(prompt, /node scripts\/run-tests\.mjs/);
+    assert.match(prompt, /English message/);
+    assert.match(prompt, /Do not push/);
+    assert.match(prompt, /Do not open pull requests/);
+    assert.match(prompt, /git rev-parse HEAD/);
+    assert.match(prompt, /status \("ok"/);
+  }
 });
 
 test('reviewer argv uses dontAsk and sandbox without deny write', async () => {
@@ -291,6 +343,103 @@ test('reviewer argv uses dontAsk and sandbox without deny write', async () => {
   await adapter.run(defaultRequest(worktree, { role: 'reviewer', write: false }));
   assert.ok(args.includes('dontAsk'));
   assert.ok(args.includes('--sandbox'));
+  assert.equal(args.includes('bypassPermissions'), false);
   const writeDeny = args.indexOf('--deny');
   assert.equal(writeDeny, -1, 'reviewer does not pass --deny');
+});
+
+test('grok envelope text is the RoleResult and envelope usage fills a null report', async () => {
+  const worktree = await makeWorktree();
+  const bare = validResult({ usage: null, head: 'from-text' });
+  const envelope = grokEnvelope(JSON.stringify(bare));
+  assert.deepEqual(Object.keys(envelope).sort(), [...ENVELOPE_KEYS].sort());
+  const spawn = mockSpawn(async (ctx) => {
+    ctx.emitStdout(JSON.stringify(envelope));
+    return { code: 0 };
+  });
+  const adapter = createAdapter({ settings: BASE_SETTINGS, native: { run: async () => validResult() }, spawn, grokCommand: 'grok' });
+  const result = await adapter.run(defaultRequest(worktree));
+  assert.equal(result.status, 'ok');
+  assert.equal(result.head, 'from-text');
+  assert.deepEqual(result.usage, { input: 11, output: 7, parseOk: true });
+  assert.equal(validateRoleResult(result), true);
+});
+
+test('a fenced reply keeps model usage and the last top-level object', async () => {
+  const worktree = await makeWorktree();
+  const earlier = validResult({ head: 'earlier', usage: null });
+  const later = validResult({ head: 'later', usage: { input: 3, output: 4, parseOk: true } });
+  const text = `${JSON.stringify(earlier)}\n\`\`\`json\n${JSON.stringify(later)}\n\`\`\``;
+  const spawn = mockSpawn(async (ctx) => {
+    ctx.emitStdout(JSON.stringify(grokEnvelope(text, { result: '' })));
+    return { code: 0 };
+  });
+  const adapter = createAdapter({ settings: BASE_SETTINGS, native: { run: async () => validResult() }, spawn, grokCommand: 'grok' });
+  const result = await adapter.run(defaultRequest(worktree));
+  assert.equal(result.head, 'later');
+  assert.deepEqual(result.usage, { input: 3, output: 4, parseOk: true });
+});
+
+test('envelope is_error or a non-end_turn stopReason is an error', async () => {
+  const worktree = await makeWorktree();
+  const spawn = mockSpawn(async (ctx) => {
+    ctx.emitStdout(JSON.stringify(grokEnvelope(JSON.stringify(validResult()), {
+      is_error: true,
+      stopReason: 'cancelled',
+    })));
+    return { code: 0 };
+  });
+  const adapter = createAdapter({ settings: BASE_SETTINGS, native: { run: async () => validResult() }, spawn, grokCommand: 'grok' });
+  const result = await adapter.run(defaultRequest(worktree));
+  assert.equal(result.status, 'error');
+  assert.match(result.detail, /stopReason=cancelled/);
+});
+
+test('child env carries the roundtable git identity', async () => {
+  const worktree = await makeWorktree();
+  let env;
+  const spawn = mockSpawn(async (ctx) => {
+    env = ctx.options.env;
+    ctx.emitStdout(JSON.stringify(validResult()));
+    return { code: 0 };
+  });
+  const adapter = createAdapter({
+    settings: BASE_SETTINGS,
+    native: { run: async () => validResult() },
+    spawn,
+    grokCommand: 'grok',
+    parentEnv: {
+      PATH: '/usr/bin',
+      GIT_AUTHOR_NAME: 'someone',
+      GIT_AUTHOR_EMAIL: 'someone@example.invalid',
+    },
+  });
+  await adapter.run(defaultRequest(worktree));
+  assert.equal(env.GIT_AUTHOR_NAME, 'roundtable');
+  assert.equal(env.GIT_AUTHOR_EMAIL, 'roundtable@users.noreply.github.com');
+  assert.equal(env.GIT_COMMITTER_NAME, 'roundtable');
+  assert.equal(env.GIT_COMMITTER_EMAIL, 'roundtable@users.noreply.github.com');
+});
+
+test('a failed run stores a redacted excerpt on the fail body', async () => {
+  const worktree = await makeWorktree();
+  const spawn = mockSpawn(async (ctx) => {
+    ctx.emitStderr('password=hunter2\nghp_THISISASECRETTOKEN\n');
+    ctx.emitStdout(JSON.stringify(grokEnvelope(
+      'permission required: Execute was not run, as a headless run cannot ask for approval',
+      { is_error: true, stopReason: 'cancelled' },
+    )));
+    return { code: 1 };
+  });
+  const adapter = createAdapter({ settings: BASE_SETTINGS, native: { run: async () => validResult() }, spawn, grokCommand: 'grok' });
+  const result = await adapter.run(defaultRequest(worktree));
+  assert.equal(result.status, 'error');
+  const body = implementerFailBody(7, result);
+  assert.equal(body.status, 'error');
+  assert.equal(body.usage, null);
+  assert.match(body.detail, /exit 1/);
+  assert.match(body.detail, /stopReason=cancelled/);
+  assert.match(body.detail, /permission required/);
+  assert.doesNotMatch(body.detail, /hunter2/);
+  assert.doesNotMatch(body.detail, /THISISASECRETTOKEN/);
 });
