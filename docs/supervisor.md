@@ -7,6 +7,15 @@ The rest of this file is the v1 observe-only heartbeat supervisor. It is not wha
 > [!NOTE]
 > **v1 observe-only split architecture (superseded in v2):** This document describes the v1 observe-only supervisor (`runtime/supervise.mjs`, `runtime/supervisor/*`, systemd templates) that is kept strictly separate from the v1 front Chief session (`docs/front-chief.md`). In **v2** ([docs/design/v2.md](design/v2.md)), this split is superseded: the control plane is a single persistent supervisor (Chief) agent session (`~/.roundtable/supervisor-session.json`), wrapped by `roundtable supervise` (`runtime/supervisor.ts`) for `launchd` liveness, crash-restart/rollback, and pin upgrades only. The operator reaches it with `roundtable chat` ([supervisor-session.md](supervisor-session.md)).
 
+## v2 persistent supervisor session
+
+In v2, `roundtable supervise` is **not** a pure scheduler:
+
+- **Control plane**: One persistent supervisor (Chief) agent session per machine (`~/.roundtable/supervisor-session.json`, `runtime/supervisor-session.ts`, `runtime/supervisor-control.ts`, `runtime/supervisor-inbox.ts`) resumes across wakes, holds cross-turn context, and decides what happens next.
+- **Liveness and pin-upgrade wrapper**: `launchd` (`KeepAlive`) + `roundtable supervise` (`runtime/supervisor.ts`) acts solely as the liveness, crash-restart/rollback, and pin-upgrade host. Each wake ensures the session is alive, delivers pending inbox events plus a periodic tick, and executes only the directives returned by the session (`advance`, `hold`, `unblock`, `block`, `upgrade`, `restart`), exiting with `UPGRADE_RESTART_EXIT` (75) on pin upgrade or restart.
+- **In-session operator / owner-proxy unblocking**: The owner or an owner-proxy talks directly to the session via `roundtable chat` to inspect state, steer priorities, or unblock a waiting lane. An `unblock` directive clears `rt:blocked` / `rt:ask`, restores `rt:go`, and records `Resolved: owner` or `Resolved: owner-proxy` without requiring manual GitHub label edits.
+- **`rt:ask` and `rt:blocked` as GitHub mirrors**: These labels mirror the supervisor inbox (`~/.roundtable/supervisor-session/inbox.jsonl`) on GitHub for external visibility and async fallback; they are not the primary control channel.
+
 ## Historical: v1 observe-only heartbeat
 
 The supervisor watches two things: the daemon and the front Chief session. Both report through one heartbeat file. This document covers the heartbeat schema, the parser and writer, the read-only collector, the observe-only entrypoint and its systemd unit template. Watchdog rules, ledger and actuator internals are out of scope here.
