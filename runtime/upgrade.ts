@@ -132,32 +132,88 @@ export async function activateInstalledPin(releasesRoot: string, sha: string): P
   await swapCurrentSymlink(releasesRoot, sha);
 }
 
+async function runGit(
+  repoRoot: string,
+  args: string[],
+  spawnFn: ProcessSpawn,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawnFn('git', ['-C', repoRoot, ...args], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    } as Parameters<ProcessSpawn>[2]);
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.on('data', (chunk) => { stdout += chunk.toString(); });
+    child.stderr?.on('data', (chunk) => { stderr += chunk.toString(); });
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }));
+  });
+}
+
+async function resolveDefaultBranch(repoRoot: string, spawnFn: ProcessSpawn, explicit?: string): Promise<string> {
+  if (explicit) return explicit;
+  const sym = await runGit(repoRoot, ['symbolic-ref', 'refs/remotes/origin/HEAD'], spawnFn);
+  if (sym.code === 0) {
+    const name = sym.stdout.trim().split('/').pop();
+    if (name) return name;
+  }
+  return 'main';
+}
+
+async function ensureGitObject(
+  repoRoot: string,
+  sha: string,
+  spawnFn: ProcessSpawn,
+  defaultBranch?: string,
+): Promise<void> {
+  const local = await runGit(repoRoot, ['cat-file', '-e', `${sha}^{tree}`], spawnFn);
+  if (local.code === 0) return;
+
+  const fetchedSha = await runGit(repoRoot, ['fetch', 'origin', sha], spawnFn);
+  if (fetchedSha.code !== 0) {
+    const branch = await resolveDefaultBranch(repoRoot, spawnFn, defaultBranch);
+    await runGit(repoRoot, ['fetch', 'origin', branch], spawnFn);
+  }
+
+  const afterFetch = await runGit(repoRoot, ['cat-file', '-e', `${sha}^{tree}`], spawnFn);
+  if (afterFetch.code !== 0) {
+    throw new Error(`install: git object ${sha} not found`);
+  }
+}
+
 export async function extractPinFromGitArchive(
   repoRoot: string,
   sha: string,
   destDir: string,
   spawnFn: ProcessSpawn,
+  options?: { defaultBranch?: string },
 ): Promise<void> {
   await rm(destDir, { recursive: true, force: true });
+  await ensureGitObject(repoRoot, sha, spawnFn, options?.defaultBranch);
   await mkdir(destDir, { recursive: true });
-  const gitBase = ['-C', repoRoot];
-  const tar = spawnFn('tar', ['-x', '-C', destDir], { stdio: ['pipe', 'inherit', 'inherit'] });
-  const git = spawnFn('git', [...gitBase, 'archive', sha], { stdio: ['ignore', 'pipe', 'inherit'] });
-  git.stdout?.pipe(tar.stdin!);
-  const codes = await new Promise<{ git: number; tar: number }>((resolveCodes, reject) => {
-    let gitCode: number | null = null;
-    let tarCode: number | null = null;
-    const finish = () => {
-      if (gitCode === null || tarCode === null) return;
-      resolveCodes({ git: gitCode, tar: tarCode });
-    };
-    git.on('error', reject);
-    tar.on('error', reject);
-    git.on('close', (c) => { gitCode = c ?? 1; finish(); });
-    tar.on('close', (c) => { tarCode = c ?? 1; finish(); });
-  });
-  if (codes.git !== 0) throw new Error(`install: git archive exit ${codes.git}`);
-  if (codes.tar !== 0) throw new Error(`install: tar exit ${codes.tar}`);
+  try {
+    const gitBase = ['-C', repoRoot];
+    const tar = spawnFn('tar', ['-x', '-C', destDir], { stdio: ['pipe', 'inherit', 'inherit'] });
+    const git = spawnFn('git', [...gitBase, 'archive', sha], { stdio: ['ignore', 'pipe', 'inherit'] });
+    git.stdout?.pipe(tar.stdin!);
+    const codes = await new Promise<{ git: number; tar: number }>((resolveCodes, reject) => {
+      let gitCode: number | null = null;
+      let tarCode: number | null = null;
+      const finish = () => {
+        if (gitCode === null || tarCode === null) return;
+        resolveCodes({ git: gitCode, tar: tarCode });
+      };
+      git.on('error', reject);
+      tar.on('error', reject);
+      git.on('close', (c) => { gitCode = c ?? 1; finish(); });
+      tar.on('close', (c) => { tarCode = c ?? 1; finish(); });
+    });
+    if (codes.git !== 0) throw new Error(`install: git archive exit ${codes.git}`);
+    if (codes.tar !== 0) throw new Error(`install: tar exit ${codes.tar}`);
+  } catch (err) {
+    await rm(destDir, { recursive: true, force: true });
+    throw err;
+  }
 }
 
 export type UpgradeForge = {
