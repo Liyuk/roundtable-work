@@ -1,0 +1,128 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+
+import {
+  weeklyUsagePauseReason,
+  type RunContext,
+  type WeeklyUsageSnapshot,
+} from './pipeline.ts';
+import {
+  readActiveSha,
+  releasesRootForEntry,
+  START_LIMIT_HOUR_MS,
+  supervisedStartsPath,
+} from './upgrade.ts';
+
+export const HEARTBEAT_FILE = 'heartbeat.json';
+export const HEARTBEAT_THROTTLE_MS = 15 * 60 * 1000;
+
+const seenWorkspaces = new Set<string>();
+
+export interface HeartbeatCycleInput {
+  at: Date;
+  eligibleCount: number;
+  claimedIssue: number | null;
+  usage: WeeklyUsageSnapshot;
+  paused: boolean;
+}
+
+export function heartbeatStatePath(workspace: string): string {
+  return join(workspace, '.roundtable', 'state', HEARTBEAT_FILE);
+}
+
+export async function countStartsLastHour(workspace: string, nowMs = Date.now()): Promise<number> {
+  try {
+    const text = await readFile(supervisedStartsPath(workspace), 'utf8');
+    return text
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => Number(line))
+      .filter((at) => !Number.isNaN(at) && nowMs - at < START_LIMIT_HOUR_MS)
+      .length;
+  } catch {
+    return 0;
+  }
+}
+
+async function readHeartbeatTimestamp(workspace: string): Promise<number | null> {
+  try {
+    const raw = await readFile(heartbeatStatePath(workspace), 'utf8');
+    const parsed = JSON.parse(raw) as { timestamp?: unknown };
+    if (typeof parsed.timestamp === 'number' && Number.isFinite(parsed.timestamp)) {
+      return parsed.timestamp;
+    }
+    if (typeof parsed.timestamp === 'string') {
+      const ms = Date.parse(parsed.timestamp);
+      return Number.isNaN(ms) ? null : ms;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeHeartbeatTimestamp(workspace: string, at: Date): Promise<void> {
+  const path = heartbeatStatePath(workspace);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, `${JSON.stringify({ timestamp: at.toISOString() })}\n`, 'utf8');
+}
+
+export function formatHeartbeatBody(input: {
+  pin: string;
+  at: Date;
+  eligibleCount: number;
+  claimedIssue: number | null;
+  usage: WeeklyUsageSnapshot;
+  paused: boolean;
+  usagePausePercent: number;
+  startsLastHour: number;
+}): string {
+  const claim = input.claimedIssue == null ? 'idle' : String(input.claimedIssue);
+  const usage = weeklyUsagePauseReason(input.usage.percent, input.usagePausePercent, input.paused);
+  return [
+    `pin: ${input.pin}`,
+    `last_poll: ${input.at.toISOString()}`,
+    `eligible: ${input.eligibleCount}`,
+    `claim: ${claim}`,
+    `usage: ${usage}`,
+    `starts_last_hour: ${input.startsLastHour}`,
+  ].join('\n');
+}
+
+export async function maybeWriteHeartbeat(
+  ctx: RunContext,
+  cycle: HeartbeatCycleInput,
+): Promise<void> {
+  const issueNumber = ctx.settings.heartbeat?.issue;
+  if (issueNumber == null || !ctx.workspace || !ctx.forge?.updateIssueBody) return;
+
+  const firstCycle = ctx.heartbeatFirstCycle ?? !seenWorkspaces.has(ctx.workspace);
+  seenWorkspaces.add(ctx.workspace);
+
+  const nowMs = cycle.at.getTime();
+  if (!firstCycle) {
+    const lastMs = await readHeartbeatTimestamp(ctx.workspace);
+    if (lastMs !== null && nowMs - lastMs < HEARTBEAT_THROTTLE_MS) return;
+  }
+
+  const pin = (ctx.entryPath ? await readActiveSha(releasesRootForEntry(ctx.entryPath)) : null) ?? 'none';
+  const startsLastHour = await countStartsLastHour(ctx.workspace, nowMs);
+  const body = formatHeartbeatBody({
+    pin,
+    at: cycle.at,
+    eligibleCount: cycle.eligibleCount,
+    claimedIssue: cycle.claimedIssue,
+    usage: cycle.usage,
+    paused: cycle.paused,
+    usagePausePercent: ctx.settings.limits.usagePausePercent,
+    startsLastHour,
+  });
+
+  try {
+    await ctx.forge.updateIssueBody(issueNumber, body);
+    await writeHeartbeatTimestamp(ctx.workspace, cycle.at);
+  } catch (err) {
+    const msg = String(err instanceof Error ? err.message : err).replace(/\r?\n+/g, ' ').trim();
+    (ctx.stderr ?? process.stderr).write(`roundtable: heartbeat edit failed: ${msg}\n`);
+  }
+}
