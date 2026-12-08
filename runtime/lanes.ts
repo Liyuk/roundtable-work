@@ -5,6 +5,8 @@ import type { ProjectConfig } from './project-config.ts';
 import { writePendingPin, type LaneState, type ProjectState } from './registry.ts';
 import { diffHasSecret, oneLine, redactDiff } from './redact.ts';
 import { assertLanePush } from './git-github.ts';
+import { settleAsks } from './ask.ts';
+import { splitOpenRequirements } from './split.ts';
 import type { ProcessSpawn } from './types.ts';
 
 export const PR_SIGN_OFF = '— 鹿目圆';
@@ -714,4 +716,28 @@ async function claimFree(
     held.add(issue.number);
     log(`lane ${free.id} claimed #${issue.number}`);
   }
+}
+
+/** Run one supervisor-directed project cycle: split open requirements, settle timed-out asks, and advance lanes. */
+export async function runProjectCycle(deps: LaneCycleDeps & { checkout: string }): Promise<{ restart: boolean }> {
+  const prior = deps.beforeClaim;
+  const splitter = createHarness({
+    role: deps.config.roles.splitter.harness ? deps.config.roles.splitter : deps.config.roles.implementer,
+    spawn: deps.spawn,
+    sensitivePaths: deps.config.sensitivePaths,
+    env: deps.env,
+  });
+  return runLaneCycle({
+    ...deps,
+    beforeClaim: async () => {
+      await splitOpenRequirements({
+        config: deps.config,
+        forge: deps.forge,
+        harness: splitter,
+        worktree: deps.checkout,
+      });
+      await settleAsks(deps.forge, deps.now?.() ?? Date.now());
+      if (prior) await prior();
+    },
+  });
 }
