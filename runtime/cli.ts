@@ -31,6 +31,7 @@ import {
   releasesRootForEntry,
   resetSupervisedStarts,
   resolvePinnedSha,
+  resolveRunningPin,
   runPinRollback,
   supervisedStartLimitExceeded,
   unitEntryPath,
@@ -245,51 +246,10 @@ export function productionUsageSpawn(workspace: string, spawnFn: ProcessSpawn): 
 
 const SMOKE_TEST = 'test/pipeline/prove.test.mjs';
 
-function spawnExit(spawnFn: ProcessSpawn, command: string, args: string[], options: Parameters<ProcessSpawn>[2] = {}) {
-  return new Promise<number>((resolveCode, reject) => {
-    const child = spawnFn(command, args, options);
-    child.on('error', reject);
-    child.on('exit', (code) => resolveCode(code ?? 1));
-  });
-}
-
-async function installPinFromGit(workspace: string, sha: string, destDir: string, spawnFn: ProcessSpawn): Promise<void> {
-  await rm(destDir, { recursive: true, force: true });
-  const gitBase = ['-C', workspace];
-  if (await spawnExit(spawnFn, 'git', [...gitBase, 'fetch', 'origin', sha]) !== 0) {
-    if (await spawnExit(spawnFn, 'git', [...gitBase, 'fetch', 'origin']) !== 0) {
-      throw new Error(`install: git fetch exit nonzero for ${sha}`);
-    }
-  }
-  await mkdir(destDir, { recursive: true });
-  try {
-    const tar = spawnFn('tar', ['-x', '-C', destDir], { stdio: ['pipe', 'inherit', 'inherit'] });
-    const git = spawnFn('git', [...gitBase, 'archive', sha], { stdio: ['ignore', 'pipe', 'inherit'] });
-    git.stdout?.pipe(tar.stdin!);
-    const codes = await new Promise<{ git: number; tar: number }>((resolveCodes, reject) => {
-      let gitCode: number | null = null;
-      let tarCode: number | null = null;
-      const finish = () => {
-        if (gitCode === null || tarCode === null) return;
-        resolveCodes({ git: gitCode, tar: tarCode });
-      };
-      git.on('error', reject);
-      tar.on('error', reject);
-      git.on('close', (c) => { gitCode = c ?? 1; finish(); });
-      tar.on('close', (c) => { tarCode = c ?? 1; finish(); });
-    });
-    if (codes.git !== 0) throw new Error(`install: git archive exit ${codes.git}`);
-    if (codes.tar !== 0) throw new Error(`install: tar exit ${codes.tar}`);
-  } catch (err) {
-    await rm(destDir, { recursive: true, force: true });
-    throw err;
-  }
-}
-
 export function buildUpgradeHooks(workspace: string, spawnFn: ProcessSpawn): UpgradeHooks {
   return {
     async installCandidate(sha, destDir) {
-      await installPinFromGit(workspace, sha, destDir, spawnFn);
+      await extractPinFromGitArchive(workspace, sha, destDir, spawnFn);
     },
     async runDoctor(entryPath, ws) {
       const code = await new Promise<number>((resolveCode) => {
@@ -436,10 +396,12 @@ async function printStatus(
     const pkg = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'));
     if (typeof pkg?.version === 'string') version = pkg.version;
   } catch { /* unknown pin label */ }
+  const pin = (await resolveRunningPin(entryPath)) ?? 'none';
   const spawnFn = childSpawn(deps.spawnFn, deps.env ?? process.env);
   const examText = deps.examScorerOutput
     ? await deps.examScorerOutput(workspace, packageRoot)
     : await runExamScorerViaSpawn(workspace, packageRoot, spawnFn);
+  stdout.write(`pin: ${pin}\n`);
   stdout.write(`version: ${version}\n`);
   stdout.write(`lastJournal: ${last ? `${last.kind} ${last.id}` : 'none'}\n`);
   stdout.write(examText.endsWith('\n') ? examText : `${examText}\n`);
