@@ -41,10 +41,33 @@ export type HarnessOutcome = {
   tokens: TokenUse;
 };
 
+export type SessionTurnRequest = {
+  sessionId?: string;
+  resume?: boolean;
+  prompt: string;
+  worktree: string;
+  write: boolean;
+  model: string;
+  effort?: string;
+  timeoutSec: number;
+  role?: string;
+};
+
+export type SessionTurnOutcome = {
+  ok: boolean;
+  sessionId: string | null;
+  text: string;
+  retryable: boolean;
+  timedOut: boolean;
+  tokens: TokenUse;
+  error?: string;
+};
+
 export type HarnessAdapter = {
   name: string;
   supportsJsonSchema: boolean;
   run(request: HarnessRequest): Promise<HarnessOutcome>;
+  runSession?(request: SessionTurnRequest): Promise<SessionTurnOutcome>;
   usage?(): Promise<UsageProbe | null>;
 };
 
@@ -184,6 +207,74 @@ export function parseHarnessStdout(stdout: string, stderr: string): HarnessOutco
   const blob = `${stderr}\n${typeof direct.error === 'string' ? direct.error : ''}\n${result.evidence.join('\n')}`;
   const retryable = retryableFlag || isTransientModelMiss(blob);
   return { result, retryable, tokens };
+}
+
+function firstString(rec: Record<string, unknown>, keys: string[]): string | null {
+  for (const key of keys) {
+    const val = rec[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  return null;
+}
+
+/** Parse natural-language session turn output from a harness CLI. */
+export function parseSessionStdout(
+  stdout: string,
+  stderr: string,
+  fallbackSessionId?: string,
+  exitCode = 0,
+): SessionTurnOutcome {
+  const retryableFlag = agyErrorRetryable(stderr);
+  const direct = extractJsonObject(stdout);
+  const fallbackId = fallbackSessionId?.trim() || null;
+  if (!direct) {
+    const trimmed = stdout.trim();
+    if (exitCode === 0 && trimmed) {
+      return {
+        ok: true,
+        sessionId: fallbackId,
+        text: trimmed,
+        retryable: false,
+        timedOut: false,
+        tokens: emptyTokens(),
+      };
+    }
+    const detail = stderr || stdout || 'empty harness output';
+    return {
+      ok: false,
+      sessionId: fallbackId,
+      text: '',
+      retryable: retryableFlag || isTransientModelMiss(detail),
+      timedOut: false,
+      tokens: emptyTokens(),
+      error: clipRedacted(detail, 500),
+    };
+  }
+  const tokens = tokensFromUsage(direct.usage);
+  const sessionId = firstString(direct, ['session_id', 'sessionId', 'conversation_id', 'conversationId']) ?? fallbackId;
+  const text = firstString(direct, ['response', 'text', 'result', 'message']) ?? '';
+  const statusText = typeof direct.status === 'string' ? direct.status : '';
+  const failed = statusText.toUpperCase() === 'ERROR' || direct.is_error === true || (exitCode !== 0 && !text);
+  if (failed) {
+    const detail = typeof direct.error === 'string' ? direct.error : (text || stderr || 'session turn failed');
+    return {
+      ok: false,
+      sessionId,
+      text,
+      retryable: retryableFlag || isTransientModelMiss(detail),
+      timedOut: false,
+      tokens,
+      error: clipRedacted(detail, 500),
+    };
+  }
+  return {
+    ok: true,
+    sessionId,
+    text,
+    retryable: false,
+    timedOut: false,
+    tokens,
+  };
 }
 
 export function parseAgyUsage(text: string): UsageProbe {
@@ -375,6 +466,31 @@ function agyAdapter(input: { role: RoleConfig; spawn: ProcessSpawn; env?: NodeJS
       }
       return parseHarnessStdout(collected.stdout, collected.stderr);
     },
+    async runSession(request) {
+      const args = [
+        '-p', request.prompt,
+        '--model', request.model,
+        '--effort', request.effort ?? input.role.effort ?? 'medium',
+        '--output-format', 'json',
+        '--dangerously-skip-permissions',
+        '--print-timeout', `${request.timeoutSec}s`,
+      ];
+      if (!request.write) args.push('--mode', 'plan');
+      if (request.resume && request.sessionId) args.push('--conversation', request.sessionId);
+      const collected = await collect(input.spawn, bin, args, { cwd: request.worktree, env: input.env }, request.timeoutSec);
+      if (collected.code === 124) {
+        return {
+          ok: false,
+          sessionId: request.sessionId ?? null,
+          text: '',
+          retryable: false,
+          timedOut: true,
+          tokens: emptyTokens(),
+          error: 'agy timed out',
+        };
+      }
+      return parseSessionStdout(collected.stdout, collected.stderr, request.sessionId, collected.code);
+    },
   };
 }
 
@@ -382,45 +498,114 @@ function commandAdapter(input: { role: RoleConfig; spawn: ProcessSpawn; env?: No
   const template = input.role.command;
   if (!template) throw new Error('command harness requires a command template');
   const supportsJsonSchema = input.role.jsonSchema === true;
+
+  async function execTemplate(opts: {
+    prompt: string;
+    model: string;
+    effort?: string;
+    write: boolean;
+    schema: string;
+    worktree: string;
+    timeoutSec: number;
+    role: string;
+    sessionId?: string;
+    resume?: boolean;
+  }): Promise<Collected | null> {
+    const dir = await mkdtemp(join(tmpdir(), 'rt-prompt-'));
+    const promptFile = join(dir, 'prompt.txt');
+    try {
+      await writeFile(promptFile, opts.prompt);
+      const mode = opts.write ? 'write' : 'plan';
+      const sessionId = opts.sessionId ?? '';
+      const resume = opts.resume ? '1' : '0';
+      const args = splitCommand(template, {
+        model: opts.model,
+        effort: opts.effort ?? input.role.effort ?? '',
+        mode,
+        schema: opts.schema,
+        worktree: opts.worktree,
+        timeout: String(opts.timeoutSec),
+        promptFile,
+        sessionId,
+        resume,
+      });
+      const [command, ...rest] = args;
+      if (!command) return null;
+      const env = {
+        ...(input.env ?? process.env),
+        ROUNDTABLE_PROMPT: opts.prompt,
+        ROUNDTABLE_MODEL: opts.model,
+        ROUNDTABLE_MODE: mode,
+        ROUNDTABLE_SCHEMA: opts.schema,
+        ROUNDTABLE_WORKTREE: opts.worktree,
+        ROUNDTABLE_ROLE: opts.role,
+        ROUNDTABLE_SESSION_ID: sessionId,
+        ROUNDTABLE_RESUME: resume,
+      };
+      return await collect(input.spawn, command, rest, { cwd: opts.worktree, env }, opts.timeoutSec);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
   return {
     name: 'command',
     supportsJsonSchema,
     async run(request) {
       const prompt = supportsJsonSchema ? request.prompt : `${request.prompt}\n\n${ROLE_RESULT_CONTRACT}`;
-      const dir = await mkdtemp(join(tmpdir(), 'rt-prompt-'));
-      const promptFile = join(dir, 'prompt.txt');
-      try {
-        await writeFile(promptFile, prompt);
-        const mode = request.write ? 'write' : 'plan';
-        const schema = supportsJsonSchema ? JSON.stringify(roleResultSchema()) : '';
-        const args = splitCommand(template, {
-          model: request.model,
-          effort: request.effort ?? input.role.effort ?? '',
-          mode,
-          schema,
-          worktree: request.worktree,
-          timeout: String(request.timeoutSec),
-          promptFile,
-        });
-        const [command, ...rest] = args;
-        if (!command) return { result: bare('error', 'empty command template'), retryable: false, tokens: emptyTokens() };
-        const env = {
-          ...(input.env ?? process.env),
-          ROUNDTABLE_PROMPT: prompt,
-          ROUNDTABLE_MODEL: request.model,
-          ROUNDTABLE_MODE: mode,
-          ROUNDTABLE_SCHEMA: schema,
-          ROUNDTABLE_WORKTREE: request.worktree,
-          ROUNDTABLE_ROLE: request.role,
-        };
-        const collected = await collect(input.spawn, command, rest, { cwd: request.worktree, env }, request.timeoutSec);
-        if (collected.code === 124) {
-          return { result: bare('timeout', 'command harness timed out'), retryable: false, tokens: emptyTokens() };
-        }
-        return parseHarnessStdout(collected.stdout, collected.stderr);
-      } finally {
-        await rm(dir, { recursive: true, force: true });
+      const schema = supportsJsonSchema ? JSON.stringify(roleResultSchema()) : '';
+      const collected = await execTemplate({
+        prompt,
+        model: request.model,
+        effort: request.effort,
+        write: request.write,
+        schema,
+        worktree: request.worktree,
+        timeoutSec: request.timeoutSec,
+        role: request.role,
+      });
+      if (!collected) return { result: bare('error', 'empty command template'), retryable: false, tokens: emptyTokens() };
+      if (collected.code === 124) {
+        return { result: bare('timeout', 'command harness timed out'), retryable: false, tokens: emptyTokens() };
       }
+      return parseHarnessStdout(collected.stdout, collected.stderr);
+    },
+    async runSession(request) {
+      const collected = await execTemplate({
+        prompt: request.prompt,
+        model: request.model,
+        effort: request.effort,
+        write: request.write,
+        schema: '',
+        worktree: request.worktree,
+        timeoutSec: request.timeoutSec,
+        role: request.role ?? 'supervisor',
+        sessionId: request.sessionId,
+        resume: request.resume,
+      });
+      if (!collected) {
+        return {
+          ok: false,
+          sessionId: request.sessionId ?? null,
+          text: '',
+          retryable: false,
+          timedOut: false,
+          tokens: emptyTokens(),
+          error: 'empty command template',
+        };
+      }
+      if (collected.code === 124) {
+        return {
+          ok: false,
+          sessionId: request.sessionId ?? null,
+          text: '',
+          retryable: false,
+          timedOut: true,
+          tokens: emptyTokens(),
+          error: 'command harness timed out',
+        };
+      }
+      return parseSessionStdout(collected.stdout, collected.stderr, request.sessionId, collected.code);
     },
   };
 }

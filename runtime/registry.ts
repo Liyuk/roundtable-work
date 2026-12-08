@@ -1,5 +1,6 @@
 /** Global project registry and per-project runtime data. Nothing here is written into a repo. */
-import { access, mkdir, readFile, writeFile, appendFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rename, rm, writeFile, appendFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { join } from 'node:path';
 
@@ -59,6 +60,19 @@ export type PendingPin = {
   issue: number;
 };
 
+export type SupervisorSessionStatus = 'idle' | 'running' | 'stopped' | 'error';
+
+export type SupervisorSession = {
+  sessionId: string;
+  lastTurnAt: string | null;
+  status: SupervisorSessionStatus;
+  createdAt: string;
+  turnCount: number;
+  harness?: string;
+  model?: string;
+  lastError?: string | null;
+};
+
 export function dataRoot(home: string): string {
   return join(home, '.roundtable');
 }
@@ -73,6 +87,10 @@ export function projectDir(home: string, slug: string): string {
 
 export function pendingPinPath(home: string): string {
   return join(dataRoot(home), 'pending-pin.json');
+}
+
+export function supervisorSessionPath(home: string): string {
+  return join(dataRoot(home), 'supervisor-session.json');
 }
 
 export function slugFor(owner: string, repo: string): string {
@@ -224,4 +242,39 @@ export async function writePendingPin(home: string, pending: PendingPin | null):
     return;
   }
   await writeFile(path, `${JSON.stringify(pending)}\n`);
+}
+
+const VALID_SESSION_STATUSES = new Set<SupervisorSessionStatus>(['idle', 'running', 'stopped', 'error']);
+
+export async function loadSupervisorSession(home: string): Promise<SupervisorSession | null> {
+  try {
+    const parsed = JSON.parse(await readFile(supervisorSessionPath(home), 'utf8')) as Partial<SupervisorSession>;
+    if (!parsed || typeof parsed.sessionId !== 'string' || !parsed.sessionId) return null;
+    if (typeof parsed.status !== 'string' || !VALID_SESSION_STATUSES.has(parsed.status as SupervisorSessionStatus)) return null;
+    return {
+      sessionId: parsed.sessionId,
+      lastTurnAt: typeof parsed.lastTurnAt === 'string' ? parsed.lastTurnAt : null,
+      status: parsed.status as SupervisorSessionStatus,
+      createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : new Date(0).toISOString(),
+      turnCount: typeof parsed.turnCount === 'number' && Number.isFinite(parsed.turnCount) ? parsed.turnCount : 0,
+      ...(typeof parsed.harness === 'string' ? { harness: parsed.harness } : {}),
+      ...(typeof parsed.model === 'string' ? { model: parsed.model } : {}),
+      ...(parsed.lastError !== undefined ? { lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSupervisorSession(home: string, session: SupervisorSession): Promise<void> {
+  const root = dataRoot(home);
+  const path = supervisorSessionPath(home);
+  await mkdir(root, { recursive: true });
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(session, null, 2)}\n`);
+  await rename(tmp, path);
+}
+
+export async function clearSupervisorSession(home: string): Promise<void> {
+  await rm(supervisorSessionPath(home), { force: true });
 }

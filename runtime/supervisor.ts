@@ -1,23 +1,23 @@
-/** One supervisor, every registered project, a handful of lanes. */
+/** Liveness, crash-restart/rollback, and pin-upgrade wrapper around the persistent supervisor session. */
+import { appendFile, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-import { createHarness } from './harness.ts';
-import { runLaneCycle, displayStage, type LaneCycleDeps } from './lanes.ts';
+import { openInbox, type InboxRow } from './inbox.ts';
+import { displayStage, runProjectCycle } from './lanes.ts';
 import { loadProjectConfig } from './project-config.ts';
 import {
   appendProjectLog,
   dataRoot,
   loadRegistry,
   loadState,
+  loadSupervisorSession,
   projectDir,
   readPendingPin,
   saveState,
   type ProjectRecord,
   type ProjectState,
 } from './registry.ts';
-import { settleAsks } from './ask.ts';
-import { splitOpenRequirements } from './split.ts';
 import { oneLine } from './redact.ts';
 import {
   activateInstalledPin,
@@ -35,6 +35,19 @@ import {
   type UpgradeForge,
 } from './upgrade.ts';
 import type { ProcessSpawn } from './types.ts';
+
+export type SupervisorEvent = InboxRow;
+
+export type SupervisorWakeResult = {
+  restart?: boolean;
+  upgradeSha?: string;
+  upgradeCheckout?: string;
+};
+
+export type SupervisorSession = {
+  ensureAlive(): Promise<void>;
+  deliver(events: SupervisorEvent[]): Promise<SupervisorWakeResult | void>;
+};
 
 export function formatProjectStatus(record: Pick<ProjectRecord, 'owner' | 'repo'>, state: ProjectState): string {
   const lines = [`${record.owner}/${record.repo}`];
@@ -58,42 +71,26 @@ export function formatProjectStatus(record: Pick<ProjectRecord, 'owner' | 'repo'
 
 export async function formatRegistryStatus(home: string): Promise<string> {
   const registry = await loadRegistry(home);
-  if (!registry.projects.length) return 'projects: none\n';
   const blocks: string[] = [];
-  for (const project of registry.projects) {
-    let config;
-    try {
-      config = await loadProjectConfig(project.checkout);
-    } catch {
-      config = undefined;
+  if (!registry.projects.length) {
+    blocks.push('projects: none');
+  } else {
+    for (const project of registry.projects) {
+      let config;
+      try {
+        config = await loadProjectConfig(project.checkout);
+      } catch {
+        config = undefined;
+      }
+      const state = await loadState(home, project.slug, config);
+      blocks.push(formatProjectStatus(project, state).trimEnd());
     }
-    const state = await loadState(home, project.slug, config);
-    blocks.push(formatProjectStatus(project, state).trimEnd());
+  }
+  const session = await loadSupervisorSession(home);
+  if (session) {
+    blocks.push(`supervisor  ${session.status}  ${session.sessionId}  turns=${session.turnCount}`);
   }
   return `${blocks.join('\n')}\n`;
-}
-
-export async function runProjectCycle(deps: LaneCycleDeps & { checkout: string }): Promise<{ restart: boolean }> {
-  const prior = deps.beforeClaim;
-  const splitter = createHarness({
-    role: deps.config.roles.splitter.harness ? deps.config.roles.splitter : deps.config.roles.implementer,
-    spawn: deps.spawn,
-    sensitivePaths: deps.config.sensitivePaths,
-    env: deps.env,
-  });
-  return runLaneCycle({
-    ...deps,
-    beforeClaim: async () => {
-      await splitOpenRequirements({
-        config: deps.config,
-        forge: deps.forge,
-        harness: splitter,
-        worktree: deps.checkout,
-      });
-      await settleAsks(deps.forge, deps.now?.() ?? Date.now());
-      if (prior) await prior();
-    },
-  });
 }
 
 export type SuperviseDeps = {
@@ -103,13 +100,24 @@ export type SuperviseDeps = {
   entryPath?: string;
   releasesRoot?: string;
   once?: boolean;
+  cycleMs?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   installPin?: (checkout: string, sha: string) => Promise<void>;
   upgradeForge?: UpgradeForge;
   onRollback?: (pending: { sha: string; slug: string; issue: number } | null) => Promise<void>;
+  session?: SupervisorSession;
+  inbox?: ReturnType<typeof openInbox>;
+  onError?: (err: unknown) => void | Promise<void>;
 };
 
+const DEFAULT_CYCLE_MS = 300_000;
+
+/**
+ * Liveness and pin-upgrade wrapper around the persistent supervisor session.
+ * Handles launchd crash-restart counting/rollback, wakes the supervisor session
+ * with pending inbox and tick events, and exits with UPGRADE_RESTART_EXIT on pin upgrades.
+ */
 export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
   const home = deps.home ?? homedir();
   const env = deps.env ?? process.env;
@@ -121,27 +129,81 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
     }
   }
   const sleep = deps.sleep ?? ((ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); }));
+  const session = deps.session ?? createDefaultSupervisorSession(deps, home);
+  const cycleMs = deps.cycleMs ?? DEFAULT_CYCLE_MS;
+
   for (;;) {
-    const projects = await listProjects(home);
-    let restart = false;
-    for (const project of projects) {
-      try {
-        const outcome = await cycleProject(project, home, deps);
-        if (outcome.restart) restart = true;
-      } catch (err) {
-        const line = oneLine(err instanceof Error ? err.message : String(err));
-        await appendProjectLog(home, project.slug, line);
+    try {
+      await session.ensureAlive();
+      const inbox = deps.inbox ?? openInbox(home);
+      const pending = inbox.rows().filter((row) => !inbox.applied(row.id));
+      const nowMs = deps.now?.() ?? Date.now();
+      const tick: SupervisorEvent = {
+        id: `tick:${nowMs}`,
+        kind: 'tick',
+        body: { at: new Date(nowMs).toISOString() },
+      };
+      const outcome = await session.deliver([...pending, tick]);
+      for (const row of pending) {
+        inbox.markApplied(row.id);
       }
+      if (outcome?.upgradeSha) {
+        await applyPinUpgrade(deps, outcome.upgradeCheckout ?? '', outcome.upgradeSha);
+        return UPGRADE_RESTART_EXIT;
+      }
+      if (outcome?.restart) {
+        return UPGRADE_RESTART_EXIT;
+      }
+    } catch (err) {
+      const line = oneLine(err instanceof Error ? err.message : String(err));
+      await appendSupervisorLog(home, line);
+      await deps.onError?.(err);
+      if (deps.once) return 1;
     }
-    if (restart) return UPGRADE_RESTART_EXIT;
     if (deps.once) return 0;
-    const wait = projects.length ? 300_000 : 300_000;
-    await sleep(wait);
+    await sleep(cycleMs);
   }
 }
 
-async function listProjects(home: string): Promise<ProjectRecord[]> {
-  return (await loadRegistry(home)).projects;
+export function createDefaultSupervisorSession(deps: SuperviseDeps, home: string): SupervisorSession {
+  return {
+    async ensureAlive() {
+      // In-process fallback wrapper has no external daemon process to respawn.
+    },
+    async deliver() {
+      const projects = (await loadRegistry(home)).projects;
+      let restart = false;
+      for (const project of projects) {
+        try {
+          const outcome = await cycleProject(project, home, deps);
+          if (outcome.restart) restart = true;
+        } catch (err) {
+          const line = oneLine(err instanceof Error ? err.message : String(err));
+          await appendProjectLog(home, project.slug, line);
+        }
+      }
+      return { restart };
+    },
+  };
+}
+
+async function applyPinUpgrade(deps: SuperviseDeps, checkout: string, sha: string): Promise<void> {
+  if (deps.installPin) {
+    await deps.installPin(checkout, sha);
+    return;
+  }
+  const spawn = requireSpawn(deps.spawn);
+  const releasesRoot = deps.releasesRoot ?? (deps.entryPath ? releasesRootForEntry(deps.entryPath) : defaultReleasesRoot(checkout));
+  if (await pinInstallIsCurrent(releasesRoot, sha)) return;
+  const dest = candidateInstallDir(releasesRoot, sha);
+  await extractPinFromGitArchive(checkout, sha, dest, spawn);
+  await activateInstalledPin(releasesRoot, sha);
+}
+
+async function appendSupervisorLog(home: string, line: string): Promise<void> {
+  const dir = join(dataRoot(home), 'logs');
+  await mkdir(dir, { recursive: true });
+  await appendFile(join(dir, 'supervisor.log'), `${line.replace(/\n/g, ' ')}\n`);
 }
 
 function requireSpawn(spawn: ProcessSpawn | undefined): ProcessSpawn {
@@ -169,21 +231,11 @@ async function cycleProject(project: ProjectRecord, home: string, deps: Supervis
     slug: project.slug,
     checkout: project.checkout,
     env: deps.env,
-    installPin: async (sha) => {
-      if (deps.installPin) {
-        await deps.installPin(project.checkout, sha);
-        return;
-      }
-      const releasesRoot = deps.releasesRoot ?? (deps.entryPath ? releasesRootForEntry(deps.entryPath) : defaultReleasesRoot(project.checkout));
-      if (await pinInstallIsCurrent(releasesRoot, sha)) return;
-      const dest = candidateInstallDir(releasesRoot, sha);
-      await extractPinFromGitArchive(project.checkout, sha, dest, spawn);
-      await activateInstalledPin(releasesRoot, sha);
-    },
+    installPin: async (sha) => applyPinUpgrade(deps, project.checkout, sha),
   });
 }
 
-async function rollbackPending(deps: SuperviseDeps, home: string, startsAt: string): Promise<number> {
+export async function rollbackPending(deps: SuperviseDeps, home: string, startsAt: string): Promise<number> {
   const pending = await readPendingPin(home);
   const entryPath = deps.entryPath ?? '';
   const releasesRoot = deps.releasesRoot ?? (entryPath ? releasesRootForEntry(entryPath) : '');
@@ -212,4 +264,4 @@ async function labelBlocked(home: string, pending: { slug: string; issue: number
   await services.forge.comment(pending.issue, '<!-- rt:note -->\nThe new pin failed to start and was rolled back.\n');
 }
 
-export { UPGRADE_RESTART_EXIT };
+export { runProjectCycle, UPGRADE_RESTART_EXIT };
