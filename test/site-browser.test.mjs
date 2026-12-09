@@ -122,11 +122,9 @@ test('in a real browser: no horizontal scrolling at 320, 375, 768 and 1280px, in
         assert.equal(await browser.evaluate('document.documentElement.lang'), 'en');
         const dark = await browser.evaluate('getComputedStyle(document.body).backgroundColor');
         assert.equal(dark === 'rgb(19, 18, 16)', scheme === 'dark', `${scheme} colours are applied (${dark})`);
-        // Open the module with the longest name and the walkthrough stepper's last step, then look again.
+        // Open the module with the longest name, then look again.
         await browser.evaluate(`(() => { const b = [...document.querySelectorAll('button.mod')].sort((a, c) => c.textContent.length - a.textContent.length)[0]; b.click(); })()`);
         await check('with a module open');
-        await browser.evaluate(`document.querySelector('[data-goto]:last-of-type, .dot:last-child')?.click()`);
-        await check('with the walkthrough on its last step');
       }
     } finally { await browser.stop(); }
   });
@@ -145,22 +143,23 @@ test('in a real browser: the skip link is the first tab stop, and a module opens
       // Keyboard: focus a module button, Enter opens it, Space on another one switches, Escape closes.
       const state = (id) => browser.evaluate(`(() => { const b = document.querySelector('button.mod[data-module="${id}"]'); const p = document.getElementById('module-panel');
         return { expanded: b.getAttribute('aria-expanded'), hidden: p.hidden, panel: p.textContent.replace(/\\s+/g, ' '), focus: document.activeElement === b }; })()`);
-      await browser.evaluate(`document.querySelector('button.mod[data-module="inbox"]').focus()`);
+      await browser.evaluate(`document.querySelector('button.mod[data-module="supervisor-session"]').focus()`);
       await browser.key('Enter', 'Enter', 13, '\r');
-      let s = await state('inbox');
+      let s = await state('supervisor-session');
       assert.deepEqual([s.expanded, s.hidden], ['true', false], 'Enter opens the module');
-      assert.match(s.panel, /Event inbox and claims/);
-      assert.match(s.panel, /Implemented/);
-      assert.match(s.panel, /runtime\/lib\/event-inbox\.mjs/);
-      assert.match(s.panel, /#266/);
-      await browser.evaluate(`document.querySelector('button.mod[data-module="timers"]').focus()`);
+      assert.match(s.panel, /Supervisor session/);
+      assert.match(s.panel, /Control plane/);
+      assert.match(s.panel, /runtime\/supervisor-session\.ts/);
+      assert.match(s.panel, /advance, hold, unblock/);
+      await browser.evaluate(`document.querySelector('button.mod[data-module="lane-stages"]').focus()`);
       await browser.key(' ', 'Space', 32, ' ');
-      s = await state('timers');
+      s = await state('lane-stages');
       assert.deepEqual([s.expanded, s.hidden], ['true', false], 'Space opens another module');
-      assert.match(s.panel, /Due timers/);
-      assert.equal((await state('inbox')).expanded, 'false', 'only one module is open');
+      assert.match(s.panel, /7-stage pipeline/);
+      assert.match(s.panel, /runtime\/lanes\.ts/);
+      assert.equal((await state('supervisor-session')).expanded, 'false', 'only one module is open');
       await browser.key('Escape', 'Escape', 27);
-      s = await state('timers');
+      s = await state('lane-stages');
       assert.deepEqual([s.expanded, s.hidden, s.focus], ['false', true, true], 'Escape closes the panel and keeps focus on the module');
     } finally { await browser.stop(); }
   });
