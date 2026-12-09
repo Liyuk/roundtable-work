@@ -6,8 +6,17 @@ import test from 'node:test';
 
 import { openInbox } from '../../runtime/inbox.ts';
 import { runProjectCycle } from '../../runtime/lanes.ts';
-import { writePendingPin } from '../../runtime/registry.ts';
-import { supervise, UPGRADE_RESTART_EXIT } from '../../runtime/supervisor.ts';
+import { defaultProjectConfig, writeProjectConfig } from '../../runtime/project-config.ts';
+import { addProject, emptyState, saveState, writePendingPin } from '../../runtime/registry.ts';
+import {
+  MAX_NEW_GO_PER_WAKE,
+  collectSupervisorSnapshot,
+  DEFAULT_STALL_MS,
+  executeSupervisorActions,
+  formatQueueStatus,
+  parseSupervisorDirectives,
+} from '../../runtime/supervisor-control.ts';
+import { formatRegistryStatus, supervise, UPGRADE_RESTART_EXIT } from '../../runtime/supervisor.ts';
 import { readActiveSha, recordSupervisedStart, writeActiveSha, writePreviousSha } from '../../runtime/upgrade.ts';
 
 test('supervise wakes session with pending inbox and tick events and marks inbox applied', async () => {
@@ -186,4 +195,676 @@ test('launchd crash-restart budget triggers rollbackPending before waking superv
 
 test('runProjectCycle lives in runtime/lanes.ts as a function for supervisor-directed lane workers', () => {
   assert.equal(typeof runProjectCycle, 'function');
+});
+
+test('supervise skips no-op ticks when fingerprint is unchanged, delivers on queue-empty transition and 6h heartbeat', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-tickskip-'));
+  try {
+    const project = await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const state = emptyState(1);
+    state.lanes[0].issue = 10;
+    state.lanes[0].stage = 'implement';
+    await saveState(home, project.slug, state);
+
+    const issues = [{ number: 10, title: 'Busy', body: '', labels: ['rt:wip'], state: 'open' }];
+    const forge = {
+      async listIssues() { return issues; },
+      async addLabels() {},
+      async removeLabels() {},
+      async comment() {},
+      async listComments() { return []; },
+      async findPull() { return null; },
+      async defaultBranch() { return 'main'; },
+      async defaultHead() { return 'abc'; },
+      async checks() { return []; },
+      async failedLog() { return ''; },
+      async merge() {},
+      async openPull() { return { number: 1 }; },
+      async createIssue(input) {
+      const next = issues.reduce((max, item) => Math.max(max, item.number), 98) + 1;
+      issues.push({
+        number: next,
+        title: input.title,
+        body: input.body,
+        labels: [...input.labels],
+        state: 'open',
+      });
+      return { number: next };
+    },
+      async diff() { return ''; },
+    };
+
+    const t0 = 1_700_000_000_000;
+    const SIX_HOURS = 6 * 60 * 60 * 1000;
+    const times = [
+      t0,                       // 1. initial tick (lane busy) -> DELIVER
+      t0 + 300_000,             // 2. unchanged, lane still busy -> SKIP
+      t0 + 600_000,             // 3. lane became idle & queue empty -> DELIVER (transition)
+      t0 + 900_000,             // 4. unchanged, queue still empty -> SKIP
+      t0 + 600_000 + SIX_HOURS, // 5. 6h heartbeat due -> DELIVER
+      t0 + 900_000 + SIX_HOURS, // 6. unchanged, < 6h since heartbeat -> SKIP
+      t0 + 1_200_000 + SIX_HOURS, // 7. pending inbox event -> DELIVER and exit
+    ];
+    let idx = 0;
+    const deliveredAt = [];
+    const inbox = openInbox(home);
+
+    const code = await supervise({
+      home,
+      inbox,
+      openForge: async () => forge,
+      now: () => times[Math.min(idx, times.length - 1)],
+      sleep: async () => {
+        idx += 1;
+        if (idx === 2) {
+          // Transition to idle + empty queue
+          state.lanes[0].issue = null;
+          state.lanes[0].stage = null;
+          await saveState(home, project.slug, state);
+          issues.length = 0;
+        } else if (idx === 6) {
+          inbox.append({ id: 'ev-wake', kind: 'webhook', body: { ok: true } });
+        }
+      },
+      session: {
+        async ensureAlive() {},
+        async deliver(events) {
+          deliveredAt.push(events.map((e) => e.id));
+          if (events.some((e) => e.id === 'ev-wake')) return { restart: true };
+        },
+      },
+    });
+
+    assert.equal(code, UPGRADE_RESTART_EXIT);
+    assert.deepEqual(deliveredAt, [
+      [`tick:${t0}`],
+      [`tick:${t0 + 600_000}`],
+      [`tick:${t0 + 600_000 + SIX_HOURS}`],
+      ['ev-wake', `tick:${t0 + 1_200_000 + SIX_HOURS}`],
+    ]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('collectSupervisorSnapshot fingerprint changes when a lane PR CI phase changes between pending, green, and red', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-ciphase-'));
+  try {
+    const config = defaultProjectConfig();
+    config.requiredChecks = ['ci'];
+    await writeProjectConfig(home, config);
+
+    const project = await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const state = emptyState(1);
+    state.lanes[0].issue = 10;
+    state.lanes[0].stage = 'ci-wait';
+    state.lanes[0].pr = 42;
+    state.lanes[0].head = 'sha-pr-42';
+    await saveState(home, project.slug, state);
+
+    let currentChecks = [{ name: 'ci', status: 'in_progress', conclusion: null }];
+    const forge = {
+      async listIssues() { return [{ number: 10, title: 'PR active', body: '', labels: ['rt:wip'], state: 'open' }]; },
+      async addLabels() {},
+      async removeLabels() {},
+      async comment() {},
+      async listComments() { return []; },
+      async findPull(branch) {
+        return branch === 'rt/10'
+          ? { number: 42, branch, headSha: 'sha-pr-42', merged: false, body: '' }
+          : null;
+      },
+      async defaultBranch() { return 'main'; },
+      async defaultHead() { return 'abc'; },
+      async checks() { return currentChecks; },
+      async failedLog() { return ''; },
+      async merge() {},
+      async openPull() { return { number: 42 }; },
+      async createIssue(input) {
+      const next = issues.reduce((max, item) => Math.max(max, item.number), 98) + 1;
+      issues.push({
+        number: next,
+        title: input.title,
+        body: input.body,
+        labels: [...input.labels],
+        state: 'open',
+      });
+      return { number: next };
+    },
+      async diff() { return ''; },
+    };
+
+    const snapPending1 = await collectSupervisorSnapshot(home, { openForge: async () => forge });
+    const snapPending2 = await collectSupervisorSnapshot(home, { openForge: async () => forge });
+    assert.equal(snapPending1.fingerprint, snapPending2.fingerprint);
+
+    currentChecks = [{ name: 'ci', status: 'completed', conclusion: 'success' }];
+    const snapGreen = await collectSupervisorSnapshot(home, { openForge: async () => forge });
+    assert.notEqual(snapGreen.fingerprint, snapPending1.fingerprint);
+
+    currentChecks = [{ name: 'ci', status: 'completed', conclusion: 'failure' }];
+    const snapRed = await collectSupervisorSnapshot(home, { openForge: async () => forge });
+    assert.notEqual(snapRed.fingerprint, snapPending1.fingerprint);
+    assert.notEqual(snapRed.fingerprint, snapGreen.fingerprint);
+
+    // Falls back to forge.findPull when lane.head is null.
+    state.lanes[0].head = null;
+    await saveState(home, project.slug, state);
+    const snapFallbackRed = await collectSupervisorSnapshot(home, { openForge: async () => forge });
+    assert.equal(snapFallbackRed.fingerprint, snapRed.fingerprint);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('supervise wakes when a lane PR CI phase transitions to green or red', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-ciwake-'));
+  try {
+    const config = defaultProjectConfig();
+    config.requiredChecks = ['ci'];
+    await writeProjectConfig(home, config);
+
+    const project = await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const state = emptyState(1);
+    state.lanes[0].issue = 10;
+    state.lanes[0].stage = 'ci-wait';
+    state.lanes[0].pr = 42;
+    state.lanes[0].head = 'sha-pr-42';
+    await saveState(home, project.slug, state);
+
+    let currentChecks = [{ name: 'ci', status: 'in_progress', conclusion: null }];
+    const forge = {
+      async listIssues() { return [{ number: 10, title: 'PR active', body: '', labels: ['rt:wip'], state: 'open' }]; },
+      async addLabels() {},
+      async removeLabels() {},
+      async comment() {},
+      async listComments() { return []; },
+      async findPull() { return null; },
+      async defaultBranch() { return 'main'; },
+      async defaultHead() { return 'abc'; },
+      async checks() { return currentChecks; },
+      async failedLog() { return ''; },
+      async merge() {},
+      async openPull() { return { number: 42 }; },
+      async createIssue(input) {
+      const next = issues.reduce((max, item) => Math.max(max, item.number), 98) + 1;
+      issues.push({
+        number: next,
+        title: input.title,
+        body: input.body,
+        labels: [...input.labels],
+        state: 'open',
+      });
+      return { number: next };
+    },
+      async diff() { return ''; },
+    };
+
+    const t0 = 1_700_000_000_000;
+    const times = [
+      t0,             // 1. initial tick (pending) -> DELIVER
+      t0 + 300_000,   // 2. still pending -> SKIP
+      t0 + 600_000,   // 3. CI -> green -> DELIVER
+      t0 + 900_000,   // 4. still green -> SKIP
+      t0 + 1_200_000, // 5. CI -> red -> DELIVER and exit
+    ];
+    let idx = 0;
+    const deliveredAt = [];
+
+    const code = await supervise({
+      home,
+      inbox: openInbox(home),
+      openForge: async () => forge,
+      now: () => times[Math.min(idx, times.length - 1)],
+      sleep: async () => {
+        idx += 1;
+        if (idx === 2) {
+          currentChecks = [{ name: 'ci', status: 'completed', conclusion: 'success' }];
+        } else if (idx === 4) {
+          currentChecks = [{ name: 'ci', status: 'completed', conclusion: 'failure' }];
+        }
+      },
+      session: {
+        async ensureAlive() {},
+        async deliver(events) {
+          deliveredAt.push(events.map((e) => e.id));
+          if (idx === 4) return { restart: true };
+        },
+      },
+    });
+
+    assert.equal(code, UPGRADE_RESTART_EXIT);
+    assert.deepEqual(deliveredAt, [
+      [`tick:${t0}`],
+      [`tick:${t0 + 600_000}`],
+      [`tick:${t0 + 1_200_000}`],
+    ]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+function mockForge(issues, commentsByIssue = {}) {
+  return {
+    async listIssues() { return issues; },
+    async addLabels(number, labels) {
+      const row = issues.find((item) => item.number === number);
+      if (row) row.labels = [...new Set([...row.labels, ...labels])];
+    },
+    async removeLabels(number, labels) {
+      const row = issues.find((item) => item.number === number);
+      if (row) row.labels = row.labels.filter((label) => !labels.includes(label));
+    },
+    async comment() {},
+    async listComments(number) { return commentsByIssue[number] ?? []; },
+    async findPull() { return null; },
+    async defaultBranch() { return 'main'; },
+    async defaultHead() { return 'abc'; },
+    async checks() { return []; },
+    async failedLog() { return ''; },
+    async merge() {},
+    async openPull() { return { number: 1 }; },
+    async createIssue(input) {
+      const next = issues.reduce((max, item) => Math.max(max, item.number), 98) + 1;
+      issues.push({
+        number: next,
+        title: input.title,
+        body: input.body,
+        labels: [...input.labels],
+        state: 'open',
+      });
+      return { number: next };
+    },
+    async diff() { return ''; },
+  };
+}
+
+test('promote skips candidates with open dependencies and promotes once closed', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-deps-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const issues = [
+      { number: 10, title: 'Prereq', body: '', labels: [], state: 'open' },
+      { number: 11, title: 'Blocked by #10', body: '## Goal\nDo B\n\n## Dependencies\nDepends on #10', labels: [], state: 'open' },
+      { number: 12, title: 'List dep #10', body: '## Dependencies\n- #10\n- #99', labels: [], state: 'open' },
+    ];
+    const forge = mockForge(issues);
+
+    const first = await executeSupervisorActions(
+      [{ type: 'promote', issue: 11 }, { type: 'promote', issue: 12 }],
+      { home, openForge: async () => forge },
+    );
+    assert.equal(issues.find((i) => i.number === 11).labels.includes('rt:go'), false);
+    assert.equal(issues.find((i) => i.number === 12).labels.includes('rt:go'), false);
+    assert.equal(first.skippedPromotes?.length, 2);
+    assert.match(first.skippedPromotes[0].reason, /#11.*open dependency #10/i);
+    assert.match(first.skippedPromotes[1].reason, /#12.*open dependency #10/i);
+
+    const logText = readFileSync(join(home, '.roundtable', 'logs', 'supervisor.log'), 'utf8');
+    assert.match(logText, /promote #11 skipped: open dependency #10/);
+    assert.match(logText, /promote #12 skipped: open dependency #10/);
+
+    // Close #10 (#99 is not open either): now #11 and #12 can be promoted.
+    issues[0].state = 'closed';
+    const second = await executeSupervisorActions(
+      [{ type: 'promote', issue: 11 }, { type: 'promote', issue: 12 }],
+      { home, openForge: async () => forge },
+    );
+    assert.equal(issues.find((i) => i.number === 11).labels.includes('rt:go'), true);
+    assert.equal(issues.find((i) => i.number === 12).labels.includes('rt:go'), true);
+    assert.equal(second.skippedPromotes, undefined);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('promote skips candidates with unpassed operator-run or exam prerequisites and promotes once passed', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-exam-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const issues = [
+      { number: 20, title: 'Needs exam', body: '## Dependencies\n- 72-hour exam', labels: [], state: 'open' },
+      { number: 21, title: 'Needs operator-run', body: 'Depends on: operator-run smoke test', labels: [], state: 'open' },
+      { number: 22, title: 'Inline checked', body: '## Dependencies\n- [x] operator-run smoke test', labels: [], state: 'open' },
+    ];
+    const commentsByIssue = {
+      20: [{ body: '72-hour exam not passed yet', createdAt: '2026-12-01T00:00:00Z' }],
+    };
+    const forge = mockForge(issues, commentsByIssue);
+
+    const first = await executeSupervisorActions(
+      [{ type: 'promote', issue: 20 }, { type: 'promote', issue: 21 }, { type: 'promote', issue: 22 }],
+      { home, openForge: async () => forge },
+    );
+    assert.equal(issues.find((i) => i.number === 20).labels.includes('rt:go'), false);
+    assert.equal(issues.find((i) => i.number === 21).labels.includes('rt:go'), false);
+    assert.equal(issues.find((i) => i.number === 22).labels.includes('rt:go'), true);
+    assert.equal(first.skippedPromotes?.length, 2);
+    assert.match(first.skippedPromotes[0].reason, /unpassed operator-run\/exam prerequisite/i);
+    assert.match(first.skippedPromotes[1].reason, /unpassed operator-run\/exam prerequisite/i);
+
+    const logText = readFileSync(join(home, '.roundtable', 'logs', 'supervisor.log'), 'utf8');
+    assert.match(logText, /promote #20 skipped: unpassed operator-run\/exam prerequisite/);
+    assert.match(logText, /promote #21 skipped: unpassed operator-run\/exam prerequisite/);
+
+    // Record passes in comments for #20 and #21; both now promote.
+    commentsByIssue[20].push({ body: '72-hour exam passed', createdAt: '2026-12-02T00:00:00Z' });
+    commentsByIssue[21] = [{ body: 'operator-run: pass', createdAt: '2026-12-02T00:00:00Z' }];
+    await executeSupervisorActions(
+      [{ type: 'promote', issue: 20 }, { type: 'promote', issue: 21 }],
+      { home, openForge: async () => forge },
+    );
+    assert.equal(issues.find((i) => i.number === 20).labels.includes('rt:go'), true);
+    assert.equal(issues.find((i) => i.number === 21).labels.includes('rt:go'), true);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('supervisor candidate list includes Dependencies section and supervise logs promote skip reason', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-wrap-deps-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const issues = [
+      { number: 30, title: 'Open prereq', body: '', labels: [], state: 'open' },
+      {
+        number: 31,
+        title: 'Gated feature',
+        body: '## Goal\nShip it\n\n## Dependencies\nDepends on #30\n72h exam\n\n## Size estimate\nChanged lines: 10',
+        labels: ['enhancement'],
+        state: 'open',
+      },
+    ];
+    const forge = mockForge(issues);
+
+    const snapshot = await collectSupervisorSnapshot(home, { openForge: async () => forge });
+    const queueStatus = formatQueueStatus(snapshot);
+    assert.ok(queueStatus);
+    assert.match(queueStatus, /#31 \[enhancement\] Gated feature/);
+    assert.match(queueStatus, /Dependencies: Depends on #30 72h exam/);
+
+    const prompts = [];
+    const adapter = {
+      name: 'fake',
+      async runSession(opts) {
+        prompts.push(opts.prompt);
+        return {
+          ok: true,
+          text: '```roundtable-directives\n{"actions":[{"type":"promote","issue":31}]}\n```',
+          sessionId: 'sess-1',
+        };
+      },
+    };
+
+    const code = await supervise({
+      home,
+      once: true,
+      openForge: async () => forge,
+      supervisorBinding: { adapter, model: 'fake', worktree: home },
+    });
+    assert.equal(code, 0);
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /Dependencies: Depends on #30 72h exam/);
+    assert.equal(issues.find((i) => i.number === 31).labels.includes('rt:go'), false);
+    const logText = readFileSync(join(home, '.roundtable', 'logs', 'supervisor.log'), 'utf8');
+    assert.match(logText, /promote #31 skipped: open dependency #30/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('parseSupervisorDirectives parses create directives and rejects invalid ones', () => {
+  const actions = parseSupervisorDirectives([
+    'Filing a standalone issue.',
+    '```roundtable-directives',
+    JSON.stringify({
+      actions: [
+        {
+          type: 'create',
+          title: 'Add healthcheck endpoint',
+          body: 'Return 200 OK on /healthz.',
+          files: ['runtime/server.ts', 'test/server.test.mjs'],
+          acceptance: 'GET /healthz returns 200.',
+        },
+        {
+          type: 'create',
+          title: 'Fix typo',
+          files: 'README.md, docs/guide.md',
+          acceptance: 'Typo fixed.',
+          slug: 'acme__widget',
+        },
+        { type: 'create', title: 'Missing body and acceptance' },
+        { type: 'create', body: 'Missing title' },
+      ],
+    }),
+    '```',
+  ].join('\n'));
+
+  assert.deepEqual(actions, [
+    {
+      type: 'create',
+      title: 'Add healthcheck endpoint',
+      body: 'Return 200 OK on /healthz.',
+      files: ['runtime/server.ts', 'test/server.test.mjs'],
+      acceptance: 'GET /healthz returns 200.',
+    },
+    {
+      type: 'create',
+      title: 'Fix typo',
+      body: '',
+      files: ['README.md', 'docs/guide.md'],
+      acceptance: 'Typo fixed.',
+      slug: 'acme__widget',
+    },
+  ]);
+});
+
+test('executeSupervisorActions creates standalone rt:go issues and enforces MAX_NEW_GO_PER_WAKE across create/split/promote', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-create-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const issues = [
+      { number: 10, title: 'Parent requirement', body: 'Big feature', labels: ['rt:requirement'], state: 'open' },
+      { number: 11, title: 'Ready backlog item', body: 'Concrete fix', labels: [], state: 'open' },
+    ];
+    const forge = mockForge(issues);
+    const notes = [];
+
+    const actions = parseSupervisorDirectives([
+      '```roundtable-directives',
+      JSON.stringify({
+        actions: [
+          {
+            type: 'create',
+            title: 'Standalone bugfix',
+            body: 'Handle null input safely.',
+            files: ['runtime/a.ts'],
+            acceptance: 'Null input does not throw.',
+          },
+          {
+            type: 'split',
+            issue: 10,
+            children: [
+              { title: 'Child 1', body: 'Part 1', files: ['runtime/b.ts'], acceptance: 'Part 1 works.' },
+              { title: 'Child 2', body: 'Part 2', files: ['runtime/c.ts'], acceptance: 'Part 2 works.' },
+              { title: 'Child 3', body: 'Part 3', files: ['runtime/d.ts'], acceptance: 'Part 3 works.' },
+            ],
+          },
+          {
+            type: 'create',
+            title: 'Should be capped out',
+            body: 'Fourth new rt:go in same wake.',
+            files: ['runtime/e.ts'],
+            acceptance: 'Should not be created.',
+          },
+          {
+            type: 'promote',
+            issue: 11,
+          },
+        ],
+      }),
+      '```',
+    ].join('\n'));
+
+    await executeSupervisorActions(actions, {
+      home,
+      openForge: async () => forge,
+      onNote: (line) => { notes.push(line); },
+    });
+
+    assert.equal(MAX_NEW_GO_PER_WAKE, 3);
+    const created = issues.filter((i) => i.number >= 99);
+    assert.equal(created.length, 3);
+
+    const standalone = created[0];
+    assert.equal(standalone.title, 'Standalone bugfix');
+    assert.deepEqual(standalone.labels, ['rt:go']);
+    assert.doesNotMatch(standalone.body, /^Parent:/m);
+    assert.match(standalone.body, /^Files: runtime\/a\.ts$/m);
+    assert.match(standalone.body, /^Acceptance: Null input does not throw\.$/m);
+    assert.match(standalone.body, /Handle null input safely\./);
+
+    assert.equal(created[1].title, 'Child 1');
+    assert.equal(created[2].title, 'Child 2');
+    assert.equal(issues.find((i) => i.number === 11).labels.includes('rt:go'), false);
+    assert.equal(notes.length, 1);
+    assert.match(notes[0], /created #99: Standalone bugfix/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('collectSupervisorSnapshot flags stalled non-idle lanes past threshold, changes fingerprint, and resets on stage progress', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-stall-snap-'));
+  try {
+    const project = await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const state = emptyState(2);
+    state.lanes[0].issue = 10;
+    state.lanes[0].title = 'Long implement';
+    state.lanes[0].stage = 'implement';
+    // Lane 2 remains idle and must never be flagged as stalled.
+    await saveState(home, project.slug, state);
+
+    const issues = [{ number: 10, title: 'Long implement', body: '', labels: ['rt:wip'], state: 'open' }];
+    const forge = mockForge(issues);
+    const t0 = 1_700_000_000_000;
+
+    // Initial snapshot: not stalled.
+    const snap0 = await collectSupervisorSnapshot(home, { openForge: async () => forge, now: () => t0 });
+    assert.equal(snap0.stalledLanes.length, 0);
+
+    // 29m later (< default 30m): still not stalled, fingerprint unchanged.
+    const snap29m = await collectSupervisorSnapshot(home, {
+      openForge: async () => forge,
+      now: () => t0 + DEFAULT_STALL_MS - 60_000,
+    });
+    assert.equal(snap29m.stalledLanes.length, 0);
+    assert.equal(snap29m.fingerprint, snap0.fingerprint);
+
+    // 30m later (>= default 30m): flagged as stalled, fingerprint changes.
+    const snap30m = await collectSupervisorSnapshot(home, {
+      openForge: async () => forge,
+      now: () => t0 + DEFAULT_STALL_MS,
+    });
+    assert.equal(snap30m.stalledLanes.length, 1);
+    assert.deepEqual(snap30m.stalledLanes[0], {
+      slug: project.slug,
+      repo: 'acme/widget',
+      laneId: '1',
+      issue: 10,
+      stage: 'implement',
+      stalledMs: DEFAULT_STALL_MS,
+    });
+    assert.notEqual(snap30m.fingerprint, snap0.fingerprint);
+
+    const statusText = await formatRegistryStatus(home, { now: () => t0 + DEFAULT_STALL_MS });
+    assert.match(statusText, /lane 1\s+#10\s+Long implement\s+implement.*stalled \(30m\)/);
+    assert.doesNotMatch(statusText, /lane 2\s+idle.*stalled/);
+
+    // Configurable stallMs: 45m threshold clears the 30m stall.
+    const snapCustom = await collectSupervisorSnapshot(home, {
+      openForge: async () => forge,
+      now: () => t0 + DEFAULT_STALL_MS,
+      stallMs: 45 * 60_000,
+    });
+    assert.equal(snapCustom.stalledLanes.length, 0);
+    assert.equal(snapCustom.fingerprint, snap0.fingerprint);
+
+    // Stage progression resets the stall timer.
+    state.lanes[0].stage = 'pr';
+    await saveState(home, project.slug, state);
+    const snapProgressed = await collectSupervisorSnapshot(home, {
+      openForge: async () => forge,
+      now: () => t0 + DEFAULT_STALL_MS + 60_000,
+    });
+    assert.equal(snapProgressed.stalledLanes.length, 0);
+    assert.notEqual(snapProgressed.fingerprint, snap30m.fingerprint);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('supervise wakes on lane stall detection before 6h heartbeat and includes stalled status in prompt', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-stall-wake-'));
+  try {
+    const project = await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const state = emptyState(1);
+    state.lanes[0].issue = 15;
+    state.lanes[0].title = 'Stuck PR';
+    state.lanes[0].stage = 'review';
+    await saveState(home, project.slug, state);
+
+    const forge = mockForge([{ number: 15, title: 'Stuck PR', body: '', labels: ['rt:wip'], state: 'open' }]);
+    const t0 = 1_700_000_000_000;
+    const stallMs = 10 * 60_000;
+    const times = [
+      t0,              // 1. initial tick -> DELIVER
+      t0 + 5 * 60_000, // 2. < 10m stall threshold -> SKIP
+      t0 + 10 * 60_000,// 3. >= 10m stall threshold -> DELIVER (stall wake)
+      t0 + 15 * 60_000,// 4. still stalled, fingerprint unchanged -> SKIP
+      t0 + 20 * 60_000,// 5. stage progressed -> DELIVER and exit
+    ];
+    let idx = 0;
+    const prompts = [];
+    const adapter = {
+      name: 'fake',
+      async runSession(opts) {
+        prompts.push({ at: times[Math.min(idx, times.length - 1)], prompt: opts.prompt });
+        return {
+          ok: true,
+          text: idx >= 4
+            ? '```roundtable-directives\n{"actions":[{"type":"restart"}]}\n```'
+            : '```roundtable-directives\n{"actions":[{"type":"hold"}]}\n```',
+          sessionId: 'sess-stall',
+        };
+      },
+    };
+
+    const code = await supervise({
+      home,
+      inbox: openInbox(home),
+      openForge: async () => forge,
+      stallMs,
+      now: () => times[Math.min(idx, times.length - 1)],
+      sleep: async () => {
+        idx += 1;
+        if (idx === 4) {
+          state.lanes[0].stage = 'merge';
+          await saveState(home, project.slug, state);
+        }
+      },
+      supervisorBinding: { adapter, model: 'fake', worktree: home },
+    });
+
+    assert.equal(code, UPGRADE_RESTART_EXIT);
+    assert.deepEqual(
+      prompts.map((p) => p.at),
+      [t0, t0 + 10 * 60_000, t0 + 20 * 60_000],
+    );
+    assert.doesNotMatch(prompts[0].prompt, /stalled \(/);
+    assert.match(prompts[1].prompt, /lane 1\s+#15\s+Stuck PR\s+review.*stalled \(10m\)/);
+    assert.doesNotMatch(prompts[2].prompt, /stalled \(/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

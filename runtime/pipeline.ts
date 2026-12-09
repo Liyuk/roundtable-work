@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { delimiter, join, relative, resolve } from 'node:path';
+import { HARNESS_ROWS } from './harness-rows.ts';
 
 import {
   buildPrompt,
@@ -1107,42 +1108,11 @@ export function assertDispatchTarget(
   if (attempt.model !== undefined && attempt.model !== model) {
     throw new Error(`role "${role}" is dispatched to model "${model}"; refusing "${attempt.model}"`);
   }
-  if (harness !== SHIPPED_HARNESS) {
+  if (!Object.hasOwn(HARNESS_ROWS, harness)) {
     throw new Error(`unsupported harness: ${harness}`);
   }
   if (!model) throw new Error('dispatch row requires a model');
   return { harness, model };
-}
-
-function buildGrokArgs(input: {
-  promptFile: string;
-  systemPromptFile: string;
-  cwd: string;
-  model: string;
-  maxTurns: number;
-  role: RoleName;
-  safetyPaths: string[];
-}): string[] {
-  const args = [
-    '--prompt-file', input.promptFile,
-    '--system-prompt-file', input.systemPromptFile,
-    '--cwd', input.cwd,
-    '--output-format', 'json',
-    '-m', input.model,
-    '--max-turns', String(input.maxTurns),
-    '--no-memory',
-  ];
-
-  if (input.role === 'reviewer') {
-    args.push('--permission-mode', 'auto', '--sandbox', 'enabled');
-  } else {
-    // Headless grok cannot approve shell commands, so writers bypass the prompt.
-    // Deny rules still apply under bypassPermissions.
-    args.push('--permission-mode', 'bypassPermissions');
-    for (const p of input.safetyPaths) args.push('--deny', p);
-  }
-
-  return args;
 }
 
 const EXCERPT_LIMIT = 500;
@@ -1340,13 +1310,14 @@ async function runGrokProcess(
   }
 }
 
-async function grokDispatch(
+async function dispatchRole(
   deps: CreateAdapterDeps,
   request: RoleRequest,
 ): Promise<RoleResult> {
   const runId = randomUUID();
-  const { model } = assertDispatchTarget(deps.settings, request.role);
-  const command = deps.grokCommand ?? 'grok';
+  const { harness, model } = assertDispatchTarget(deps.settings, request.role);
+  const row = HARNESS_ROWS[harness];
+  const command = harness === 'grok' ? (deps.grokCommand ?? row.command) : row.command;
   const safetyPaths = deps.settings.merge?.safetyPaths ?? [];
   const tmpDir = await mkdtemp(join(tmpdir(), 'rt-adapter-'));
 
@@ -1357,7 +1328,8 @@ async function grokDispatch(
     await writeFile(promptFile, request.prompt, 'utf8');
     await writeFile(systemPromptFile, ROLE_PROMPTS[request.role], 'utf8');
 
-    const args = buildGrokArgs({
+    const args = row.buildArgs({
+      prompt: request.prompt,
       promptFile,
       systemPromptFile,
       cwd: request.worktree,
@@ -1365,6 +1337,7 @@ async function grokDispatch(
       maxTurns: request.maxTurns,
       role: request.role,
       safetyPaths,
+      rolePrompt: ROLE_PROMPTS[request.role],
     });
 
     if (args.some((a) => a === '--worktree' || a === '--worktree-ref')) {
@@ -1425,7 +1398,7 @@ export function createAdapter(deps: CreateAdapterDeps): HarnessAdapter {
       if (row.mode === 'native') {
         return deps.native.run(request);
       }
-      return grokDispatch(deps, request);
+      return dispatchRole(deps, request);
     },
   };
 }
@@ -1434,4 +1407,4 @@ export function roleResultSchema() {
   return ROLE_RESULT_SCHEMA;
 }
 
-export { SHIPPED_HARNESS, ROLE_PROMPTS };
+export { SHIPPED_HARNESS, HARNESS_ROWS, ROLE_PROMPTS };

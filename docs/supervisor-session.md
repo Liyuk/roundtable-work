@@ -76,6 +76,20 @@ The session answers with a `roundtable-directives` fence. The wrapper executes `
 
 The automated cover is `test/pipeline/supervisor-chat.test.mjs` (start, resume, one unblock, and a wake that does not advance unless the session says so).
 
+## Directives
+
+The supervisor session ends each reply with a `roundtable-directives` JSON fence. The wrapper executes:
+
+- `advance` — run one lane cycle across registered projects.
+- `hold` — do not run a lane cycle this turn.
+- `unblock` / `block` — record the owner or owner-proxy decision and mirror `rt:go` or `rt:blocked`.
+- `split` — create child issues labeled `rt:go` (with `Parent: #<issue>`, `Files:`, and acceptance) from a parent requirement issue and add `rt:hold` to the parent if absent.
+- `promote` — add `rt:go` to a concrete open feature issue.
+- `upgrade` — install a merged `pinAfterMerge` SHA.
+- `restart` — exit with the upgrade restart code so `launchd` starts the new pin.
+
+`split` and `promote` skip issues labeled `rt:deferred`, `rt:ask`, or `rt:blocked`. `rt:hold` blocks `promote` of the parent itself, `promote` never promotes an issue with an open PR, and at most 3 new `rt:go` issues are created or promoted per wake.
+
 ## What supervise is not
 
-`roundtable supervise` under `io.roundtable.supervisor` is the keeper. Each wake ensures the session exists, delivers pending inbox rows plus a tick, and runs only the directives in the session's reply (`advance`, `unblock`, `block`, `hold`, `upgrade`, `restart`). Pin install and the launchd start budget stay in the wrapper. The v1 observe-only heartbeat supervisor in [supervisor.md](supervisor.md) is not this process. The per-workspace front Chief in [front-chief.md](front-chief.md) is not this session.
+`roundtable supervise` under `io.roundtable.supervisor` is the keeper. Each wake ensures the session exists, delivers pending inbox rows plus a tick, and runs only the directives in the session's reply (`advance`, `unblock`, `block`, `split`, `promote`, `hold`, `upgrade`, `restart`). When there are no pending inbox events and the lane/queue fingerprint is unchanged, `roundtable supervise` skips no-op tick turns (still delivering at least once when the queue first becomes empty, and a heartbeat at most every 6h). Pin install and the launchd start budget stay in the wrapper. The v1 observe-only heartbeat supervisor in [supervisor.md](supervisor.md) is not this process. The per-workspace front Chief in [front-chief.md](front-chief.md) is not this session.

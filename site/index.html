@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
-<title>Roundtable Work: overview, verification and measured baseline</title>
-<meta name="description" content="Roundtable Work: a global CLI and agent skill with per-project config, three harnesses, staged verification, safety boundaries and the committed measurement baseline.">
+<title>Roundtable v2: Architecture &amp; Autonomy Optimization</title>
+<meta name="description" content="Roundtable v2 architecture: persistent supervisor session, parallel lanes pipeline, pin self-install and rollback, roundtable chat unblocking, and U/L/I/D optimization.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="styles.css">
 <script src="app.js" defer></script>
@@ -16,31 +16,26 @@
 <header class="site-header">
 <div class="wrap">
 <div class="topbar">
-<p class="brand">Roundtable Work</p>
+<p class="brand">Roundtable v2</p>
 <nav aria-label="Page sections">
 <ul class="nav-list">
 <li><a href="#architecture">Architecture</a></li>
-<li><a href="#constraints">Why constrained</a></li>
-<li><a href="#tiers">Tiers</a></li>
-<li><a href="#execute">Execute by default</a></li>
-<li><a href="#production">Production today</a></li>
-<li><a href="#walkthrough">Walkthrough (synthetic)</a></li>
+<li><a href="#pipeline">Lanes pipeline</a></li>
+<li><a href="#pin-chat">Pin &amp; chat</a></li>
+<li><a href="#optimization">U/L/I/D optimization</a></li>
 </ul>
 </nav>
 </div>
 <div class="hero">
-<h1>Roundtable Work: checked, role-based agent work in a repository</h1>
+<h1>Roundtable v2: persistent supervisor, parallel lanes &amp; U/L/I/D optimization</h1>
 <div>
-<p class="lead">Roundtable Work is a global <code>roundtable</code> command and an agent skill. A Chief session owns a goal and decides each next step. Developer, fixer, researcher and reviewer sessions do the work and hand results back in structured cards. It runs on existing agent harnesses: pi, Claude Code or Codex. The design goal is unattended delivery of an issue as a reviewed pull request. This page covers what the repository implements, what each mechanism does, and the measurements committed here.</p>
-<p class="status-note"><strong>Status.</strong> Production still runs on host scripts while the runtime libraries are wired in; the cutover is not done. Optional stages are off by default. Every module below shows its real status. Nothing here promises availability or recovery from failure.</p>
+<p class="lead">One global pinned install runs an unattended dev team across any repository configured with a project config file. A persistent supervisor (Chief) agent session acts as the control plane while a thin <code>launchd</code> wrapper handles liveness, crash rollback, and pin upgrades.</p>
 </div>
 </div>
-<ul class="cards cards-3 overview" role="list" aria-label="Overview">
-<li class="card"><p><strong>Global CLI, per-project config.</strong> The global <code>roundtable</code> command keeps per-project config, state, logs, tickets, memory and worktrees outside the repository, and installing does not overwrite them.</p></li>
-<li class="card"><p><strong>Three harnesses.</strong> Role sessions run on pi, Claude Code or Codex.</p></li>
-<li class="card"><p><strong>Staged verification.</strong> <code>local_checks</code> runs deterministic checks on the candidate. <code>code_review</code> is a separate reviewer session that gives the verdict. <code>risk_review</code> cross-checks high-risk or triggered diffs.</p></li>
-<li class="card"><p><strong>Self-decision and self-iteration.</strong> Each turn ends with one decision. Routine in-scope actions run under a recorded default plan. The benchmark measures the loop’s own changes after they merge.</p></li>
-<li class="card"><p><strong>Safety boundaries.</strong> The deployment policy (<code>policy.md</code>) lists which actions run without asking and which need the owner first, such as deleting data, releasing or deploying, and sending external messages.</p></li>
+<ul class="cards cards-3 overview" role="list" aria-label="Core v2 pillars">
+<li class="card"><p><strong>Persistent supervisor session.</strong> Resumes across 5-minute ticks and inbox events, retains cross-turn context, unblocks lanes in-session, and speaks directly with the owner via <code>roundtable chat</code>.</p></li>
+<li class="card"><p><strong>3–4 parallel lanes per project.</strong> Claims <code>rt:go</code> issues into <code>rt/&lt;N&gt;</code> worktrees and runs <code>implement → local-check → pr → ci-wait → review → fix → merge</code> under typed <code>RoleResult</code> contracts.</p></li>
+<li class="card"><p><strong>Pin self-install &amp; U/L/I/D loop.</strong> Safe pin upgrades exit 75 for <code>launchd</code> restart and roll back on startup failure. Self-sourced work targets the weakest U/L/I/D metric with 7-day post-merge evaluation.</p></li>
 </ul>
 </div>
 </header>
@@ -49,833 +44,297 @@
 
 <section id="architecture" aria-labelledby="arch-h">
 <div class="arch-head">
-<h2 id="arch-h">How the loop is built</h2>
-<ul class="legend-row" role="list" aria-label="Number of modules per status">
-<li><span class="status st-implemented"><span aria-hidden="true">●</span> Implemented</span> <span>13</span></li>
-<li><span class="status st-partial"><span aria-hidden="true">◐</span> Partial</span> <span>8</span></li>
-<li><span class="status st-library-only"><span aria-hidden="true">◇</span> Library only</span> <span>2</span></li>
-<li><span class="status st-missing"><span aria-hidden="true">○</span> Missing</span> <span>0</span></li>
+<h2 id="arch-h">v2 architecture diagram</h2>
+<ul class="legend-row" role="list" aria-label="Architecture layers">
+<li><span class="status kind-control">Control plane</span></li>
+<li><span class="status kind-lane">Lane pipeline</span></li>
+<li><span class="status kind-release">Pin &amp; unblocking</span></li>
+<li><span class="status kind-bench">U/L/I/D metric</span></li>
 </ul>
 </div>
-<noscript><p class="banner" role="note">JavaScript is off. The diagram is still shown, but selecting a module needs JavaScript. Every module is described in the table below the diagram.</p></noscript>
-<p class="arch-hint">Select a module to see what it does, how far it is built, and where its code lives. Everything that happens becomes an event; an event wakes one line; the line runs a short pipeline; a completion tier decides how it ends.</p>
+<noscript><p class="banner" role="note">JavaScript is off. The diagram is still shown, and every component is described in the reference table below.</p></noscript>
+<p class="arch-hint">Select any node to inspect its role, contract, and source path. One persistent supervisor session drives parallel worktree lanes, upgrades pinned releases safely, unblocks via <code>roundtable chat</code>, and targets the weakest U/L/I/D metric.</p>
 <div class="arch" data-arch>
 <div class="lanes">
-<div class="lane lane-intake" role="group" aria-labelledby="lane-intake-h">
-<h3 class="lane-title" id="lane-intake-h"><span class="lane-no" aria-hidden="true">1</span> Intake</h3>
+<div class="lane lane-control" role="group" aria-labelledby="lane-control-h">
+<h3 class="lane-title" id="lane-control-h"><span class="lane-no" aria-hidden="true">1</span> Control Plane</h3>
 <ul class="mods" role="list">
-<li><button type="button" class="mod" data-module="intake-requirements" data-status="implemented" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name"><span class="mod-prefix visually-hidden">Intake: </span><span class="mod-label">requirements</span></span>
-<span class="mod-status st-implemented"><span aria-hidden="true">●</span> Implemented</span>
+<li><button type="button" class="mod" data-module="liveness-wrapper" data-kind="control" aria-expanded="false" aria-controls="module-panel">
+<span class="mod-name">launchd + supervise</span>
+<span class="mod-status kind-control">Liveness &amp; upgrade</span>
 </button></li>
-<li><button type="button" class="mod" data-module="intake-feedback" data-status="partial" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name"><span class="mod-prefix visually-hidden">Intake: </span><span class="mod-label">feedback plugins</span></span>
-<span class="mod-status st-partial"><span aria-hidden="true">◐</span> Partial</span>
+<li><button type="button" class="mod" data-module="supervisor-session" data-kind="control" aria-expanded="false" aria-controls="module-panel">
+<span class="mod-name">Supervisor session</span>
+<span class="mod-status kind-control">Persistent Chief</span>
 </button></li>
-<li><button type="button" class="mod" data-module="intake-webhook" data-status="library-only" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name"><span class="mod-prefix visually-hidden">Intake: </span><span class="mod-label">webhook listener</span></span>
-<span class="mod-status st-library-only"><span aria-hidden="true">◇</span> Library only</span>
-</button></li>
-<li><button type="button" class="mod" data-module="intake-decision-chain" data-status="implemented" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name"><span class="mod-prefix visually-hidden">Intake: </span><span class="mod-label">decision chain</span></span>
-<span class="mod-status st-implemented"><span aria-hidden="true">●</span> Implemented</span>
-</button></li>
-<li><button type="button" class="mod" data-module="intake-intervention" data-status="implemented" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name"><span class="mod-prefix visually-hidden">Intake: </span><span class="mod-label">human intervention</span></span>
-<span class="mod-status st-implemented"><span aria-hidden="true">●</span> Implemented</span>
+<li><button type="button" class="mod" data-module="cli-surface" data-kind="control" aria-expanded="false" aria-controls="module-panel">
+<span class="mod-name">status &amp; chat</span>
+<span class="mod-status kind-control">CLI surface</span>
 </button></li>
 </ul>
 </div>
-<div class="link" aria-hidden="true"><span class="link-label">Events</span><span class="link-arrow"></span></div>
-<div class="lane lane-wake" role="group" aria-labelledby="lane-wake-h">
-<h3 class="lane-title" id="lane-wake-h"><span class="lane-no" aria-hidden="true">2</span> Inbox and timers</h3>
-<ul class="mods" role="list">
-<li><button type="button" class="mod" data-module="inbox" data-status="implemented" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name">Event inbox and claims</span>
-<span class="mod-status st-implemented"><span aria-hidden="true">●</span> Implemented</span>
-</button></li>
-<li><button type="button" class="mod" data-module="timers" data-status="implemented" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name">Due timers</span>
-<span class="mod-status st-implemented"><span aria-hidden="true">●</span> Implemented</span>
-</button></li>
-</ul>
-</div>
-<div class="link" aria-hidden="true"><span class="link-label">Wakes</span><span class="link-arrow"></span></div>
-<div class="lane lane-pipeline" role="group" aria-labelledby="lane-pipeline-h">
-<h3 class="lane-title" id="lane-pipeline-h"><span class="lane-no" aria-hidden="true">3</span> One ticket, one pipeline</h3>
+<div class="link" aria-hidden="true"><span class="link-label">Directives</span><span class="link-arrow"></span></div>
+<div class="lane lane-pipeline" role="group" aria-labelledby="lane-lanes-h">
+<h3 class="lane-title" id="lane-lanes-h"><span class="lane-no" aria-hidden="true">2</span> Parallel Lanes (3–4)</h3>
 <ol class="mods mods-ordered" role="list">
-<li><button type="button" class="mod" data-module="pipeline-design" data-status="partial" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name"><span class="mod-prefix visually-hidden">Pipeline: </span><span class="mod-label">requirements design and goal</span></span>
-<span class="mod-status st-partial"><span aria-hidden="true">◐</span> Partial</span>
+<li><button type="button" class="mod" data-module="lane-claim" data-kind="lane" aria-expanded="false" aria-controls="module-panel">
+<span class="mod-name">Claim &amp; split</span>
+<span class="mod-status kind-lane">Queue intake</span>
 </button></li>
-<li><button type="button" class="mod" data-module="pipeline-plan" data-status="implemented" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name"><span class="mod-prefix visually-hidden">Pipeline: </span><span class="mod-label">technical plan</span></span>
-<span class="mod-status st-implemented"><span aria-hidden="true">●</span> Implemented</span>
+<li><button type="button" class="mod" data-module="lane-stages" data-kind="lane" aria-expanded="false" aria-controls="module-panel">
+<span class="mod-name">7-stage pipeline</span>
+<span class="mod-status kind-lane">implement → merge</span>
 </button></li>
-<li><button type="button" class="mod" data-module="pipeline-decompose" data-status="implemented" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name"><span class="mod-prefix visually-hidden">Pipeline: </span><span class="mod-label">decomposition</span></span>
-<span class="mod-status st-implemented"><span aria-hidden="true">●</span> Implemented</span>
-</button></li>
-<li><button type="button" class="mod" data-module="pipeline-execute" data-status="implemented" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name"><span class="mod-prefix visually-hidden">Pipeline: </span><span class="mod-label">execution</span></span>
-<span class="mod-status st-implemented"><span aria-hidden="true">●</span> Implemented</span>
-</button></li>
-<li><button type="button" class="mod" data-module="pipeline-review" data-status="implemented" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name"><span class="mod-prefix visually-hidden">Pipeline: </span><span class="mod-label">review</span></span>
-<span class="mod-status st-implemented"><span aria-hidden="true">●</span> Implemented</span>
-</button></li>
-<li><button type="button" class="mod" data-module="pipeline-e2e" data-status="implemented" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name"><span class="mod-prefix visually-hidden">Pipeline: </span><span class="mod-label">e2e tests</span></span>
-<span class="mod-status st-implemented"><span aria-hidden="true">●</span> Implemented</span>
-</button></li>
-<li><button type="button" class="mod" data-module="pipeline-accept" data-status="implemented" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name"><span class="mod-prefix visually-hidden">Pipeline: </span><span class="mod-label">acceptance</span></span>
-<span class="mod-status st-implemented"><span aria-hidden="true">●</span> Implemented</span>
+<li><button type="button" class="mod" data-module="role-result" data-kind="lane" aria-expanded="false" aria-controls="module-panel">
+<span class="mod-name">RoleResult &amp; adapters</span>
+<span class="mod-status kind-lane">Typed contract</span>
 </button></li>
 </ol>
-<p class="lane-note">Review and e2e can send work back to execution.</p>
 </div>
-<div class="link" aria-hidden="true"><span class="link-label">Done</span><span class="link-arrow"></span></div>
-<div class="lane lane-decide" role="group" aria-labelledby="lane-decide-h">
-<h3 class="lane-title" id="lane-decide-h"><span class="lane-no" aria-hidden="true">4</span> Completion and approval</h3>
+<div class="link" aria-hidden="true"><span class="link-label">Merge / Block</span><span class="link-arrow"></span></div>
+<div class="lane lane-release" role="group" aria-labelledby="lane-release-h">
+<h3 class="lane-title" id="lane-release-h"><span class="lane-no" aria-hidden="true">3</span> Pin &amp; Unblocking</h3>
 <ul class="mods" role="list">
-<li><button type="button" class="mod" data-module="merge-tiers" data-status="partial" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name">Completion tiers</span>
-<span class="mod-status st-partial"><span aria-hidden="true">◐</span> Partial</span>
-</button>
-<ul class="chips" role="list" aria-label="The three completion tiers"><li class="st-partial"><span aria-hidden="true">◐</span> <code>auto-silent</code> <span class="visually-hidden">(Partial)</span></li><li class="st-partial"><span aria-hidden="true">◐</span> <code>auto-notify</code> <span class="visually-hidden">(Partial)</span></li><li class="st-partial"><span aria-hidden="true">◐</span> <code>approve-first</code> <span class="visually-hidden">(Partial)</span></li></ul></li>
-<li><button type="button" class="mod" data-module="approval-realtime" data-status="partial" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name"><span class="mod-prefix visually-hidden">Approval: </span><span class="mod-label">real-time</span></span>
-<span class="mod-status st-partial"><span aria-hidden="true">◐</span> Partial</span>
+<li><button type="button" class="mod" data-module="pin-install" data-kind="release" aria-expanded="false" aria-controls="module-panel">
+<span class="mod-name">Pin self-install</span>
+<span class="mod-status kind-release">Safe upgrade</span>
 </button></li>
-<li><button type="button" class="mod" data-module="approval-deferred" data-status="partial" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name"><span class="mod-prefix visually-hidden">Approval: </span><span class="mod-label">deferred, execute by default</span></span>
-<span class="mod-status st-partial"><span aria-hidden="true">◐</span> Partial</span>
+<li><button type="button" class="mod" data-module="chat-unblock" data-kind="release" aria-expanded="false" aria-controls="module-panel">
+<span class="mod-name">Chat unblocking</span>
+<span class="mod-status kind-release">GitHub mirror</span>
 </button></li>
 </ul>
 </div>
-<div class="link" aria-hidden="true"><span class="link-label">Sends</span><span class="link-arrow"></span></div>
-<div class="lane lane-deliver" role="group" aria-labelledby="lane-deliver-h">
-<h3 class="lane-title" id="lane-deliver-h"><span class="lane-no" aria-hidden="true">5</span> Outbox</h3>
+<div class="link" aria-hidden="true"><span class="link-label">Evidence</span><span class="link-arrow"></span></div>
+<div class="lane lane-bench" role="group" aria-labelledby="lane-optimization-h">
+<h3 class="lane-title" id="lane-optimization-h"><span class="lane-no" aria-hidden="true">4</span> U/L/I/D Optimization</h3>
 <ul class="mods" role="list">
-<li><button type="button" class="mod" data-module="outbox" data-status="implemented" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name">Outbox and dispatcher</span>
-<span class="mod-status st-implemented"><span aria-hidden="true">●</span> Implemented</span>
+<li><button type="button" class="mod" data-module="dim-u" data-kind="bench" aria-expanded="false" aria-controls="module-panel">
+<span class="mod-name">U — Unsupervised</span>
+<span class="mod-status kind-bench">U1–U6</span>
 </button></li>
-<li><button type="button" class="mod" data-module="outbox-im" data-status="library-only" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name"><span class="mod-prefix visually-hidden">Outbox: </span><span class="mod-label">IM adapters</span></span>
-<span class="mod-status st-library-only"><span aria-hidden="true">◇</span> Library only</span>
+<li><button type="button" class="mod" data-module="dim-l" data-kind="bench" aria-expanded="false" aria-controls="module-panel">
+<span class="mod-name">L — Self-Loop</span>
+<span class="mod-status kind-bench">L1–L5 (+L6–L8)</span>
+</button></li>
+<li><button type="button" class="mod" data-module="dim-i" data-kind="bench" aria-expanded="false" aria-controls="module-panel">
+<span class="mod-name">I — Self-Iteration</span>
+<span class="mod-status kind-bench">I1–I5</span>
+</button></li>
+<li><button type="button" class="mod" data-module="dim-d" data-kind="bench" aria-expanded="false" aria-controls="module-panel">
+<span class="mod-name">D — Self-Decision</span>
+<span class="mod-status kind-bench">D1–D5 &amp; Veto</span>
 </button></li>
 </ul>
 </div>
-<p class="return"><span>Owner replies and approvals come back to the inbox as events.</span></p>
 </div>
-<div class="lane lane-run lane-wide" role="group" aria-labelledby="lane-run-h">
-<h3 class="lane-title" id="lane-run-h">Concurrent queue, monitoring and dynamic scheduling</h3>
-<ul class="mods" role="list">
-<li><button type="button" class="mod" data-module="scheduler" data-status="partial" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name">Concurrent queue and dynamic scheduling</span>
-<span class="mod-status st-partial"><span aria-hidden="true">◐</span> Partial</span>
-</button></li>
-<li><button type="button" class="mod" data-module="monitoring" data-status="partial" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name">Monitoring and justification</span>
-<span class="mod-status st-partial"><span aria-hidden="true">◐</span> Partial</span>
-</button></li>
-<li><button type="button" class="mod" data-module="memory" data-status="partial" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name">Role memory</span>
-<span class="mod-status st-partial"><span aria-hidden="true">◐</span> Partial</span>
-</button></li>
-<li><button type="button" class="mod" data-module="daemon" data-status="implemented" aria-expanded="false" aria-controls="module-panel">
-<span class="mod-name">Daemon cycle loop</span>
-<span class="mod-status st-implemented"><span aria-hidden="true">●</span> Implemented</span>
-</button></li>
-</ul>
-</div>
+<p class="visually-hidden" id="arch-live" aria-live="polite"></p>
 <div class="panel-slot" id="panel-slot">
-<div class="panel" id="module-panel" hidden></div>
+<div class="module-panel" id="module-panel" role="region" aria-label="Component details" hidden></div>
 </div>
-<p class="visually-hidden" id="arch-live" role="status" aria-live="polite" aria-atomic="true"></p>
 </div>
-<details class="module-index" id="module-index" open>
-<summary>All 23 modules as a table</summary>
-<ul class="key" role="list" aria-label="Status key">
-<li class="key-item st-implemented"><span class="status st-implemented"><span aria-hidden="true">●</span> Implemented</span> <span class="key-count">13 of 23</span> <span class="key-meaning">Built and on the live path.</span></li>
-<li class="key-item st-partial"><span class="status st-partial"><span aria-hidden="true">◐</span> Partial</span> <span class="key-count">8 of 23</span> <span class="key-meaning">Some of it is built; the rest is open work.</span></li>
-<li class="key-item st-library-only"><span class="status st-library-only"><span aria-hidden="true">◇</span> Library only</span> <span class="key-count">2 of 23</span> <span class="key-meaning">A library with tests that the daemon and the host loop do not call yet.</span></li>
-<li class="key-item st-missing"><span class="status st-missing"><span aria-hidden="true">○</span> Missing</span> <span class="key-count">0 of 23</span> <span class="key-meaning">Not built yet.</span></li>
-</ul>
-<table class="grid" role="table" data-modules>
-<caption>Module status, read from docs/architecture.md</caption>
-<thead role="rowgroup">
-<tr role="row"><th scope="col" role="columnheader">Module</th><th scope="col" role="columnheader">Status</th><th scope="col" role="columnheader">What it does</th><th scope="col" role="columnheader">Code</th><th scope="col" role="columnheader">Issues</th></tr>
+<details class="module-index" id="component-index" open>
+<summary>All 12 v2 components as a table</summary>
+<div class="table-wrap">
+<table>
+<caption>Roundtable v2 architecture components</caption>
+<thead>
+<tr>
+<th scope="col">Component</th>
+<th scope="col">Layer</th>
+<th scope="col">What it does</th>
+<th scope="col">Contract</th>
+<th scope="col">Source</th>
+</tr>
 </thead>
-<tbody role="rowgroup">
-<tr role="row" data-module="intake-requirements" data-status="implemented"><th scope="row" role="rowheader" data-label="Module">Intake: requirements</th><td role="cell" data-label="Status"><span class="status st-implemented"><span aria-hidden="true">●</span> Implemented</span></td><td role="cell" data-label="What it does">The front Chief turns a conversation into an issue with a goal and acceptance, through the intake backlog.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>intake-backlog.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>front-chief.mjs</code></li><li><code>bin/<wbr>rt-chief.mjs</code></li></ul></td><td role="cell" data-label="Issues">#261, #263</td></tr>
-<tr role="row" data-module="intake-feedback" data-status="partial"><th scope="row" role="rowheader" data-label="Module">Intake: feedback plugins</th><td role="cell" data-label="Status"><span class="status st-partial"><span aria-hidden="true">◐</span> Partial</span></td><td role="cell" data-label="What it does">Turns GitHub issues into inbox events through a source adapter and a config file. X and Discord plugins are stubs with no live integration.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>intake-sources.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>intake-adapters/<wbr>github-issues.mjs</code></li><li><code>runtime/<wbr>intake-sources.config.json</code></li></ul></td><td role="cell" data-label="Issues">#207, #366, #369</td></tr>
-<tr role="row" data-module="intake-webhook" data-status="library-only"><th scope="row" role="rowheader" data-label="Module">Intake: webhook listener</th><td role="cell" data-label="Status"><span class="status st-library-only"><span aria-hidden="true">◇</span> Library only</span></td><td role="cell" data-label="What it does">A loopback listener that checks signed webhooks and writes them to the inbox. It is library code, and nothing starts it by default.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>webhook-listener.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>intake-triggers.mjs</code></li></ul></td><td role="cell" data-label="Issues">#367, #383</td></tr>
-<tr role="row" data-module="intake-decision-chain" data-status="implemented"><th scope="row" role="rowheader" data-label="Module">Intake: decision chain</th><td role="cell" data-label="Status"><span class="status st-implemented"><span aria-hidden="true">●</span> Implemented</span></td><td role="cell" data-label="What it does">Decides how a line continues after each turn and follows up on its own decisions.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>decide.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>machine.mjs</code></li></ul></td><td role="cell" data-label="Issues">#29</td></tr>
-<tr role="row" data-module="intake-intervention" data-status="implemented"><th scope="row" role="rowheader" data-label="Module">Intake: human intervention</th><td role="cell" data-label="Status"><span class="status st-implemented"><span aria-hidden="true">●</span> Implemented</span></td><td role="cell" data-label="What it does">Human commands such as /rt and owner comments enter as events. Merging stays refused as a command.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>rt-commands.mjs</code></li></ul></td><td role="cell" data-label="Issues">#267</td></tr>
-<tr role="row" data-module="inbox" data-status="implemented"><th scope="row" role="rowheader" data-label="Module">Event inbox and claims</th><td role="cell" data-label="Status"><span class="status st-implemented"><span aria-hidden="true">●</span> Implemented</span></td><td role="cell" data-label="What it does">A durable, de-duplicated, replayable record of what happened, and the only path that wakes or resumes a line. The daemon cycle drains it on each cycle.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>event-inbox.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>event-claim.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>daemon-loop.mjs</code></li></ul></td><td role="cell" data-label="Issues">#266, #268, #378, #384, #569</td></tr>
-<tr role="row" data-module="timers" data-status="implemented"><th scope="row" role="rowheader" data-label="Module">Due timers</th><td role="cell" data-label="Status"><span class="status st-implemented"><span aria-hidden="true">●</span> Implemented</span></td><td role="cell" data-label="What it does">Every “do this later” is a due timer that writes an inbox event, so no process sleeps for a business reason.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>event-timers.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>daemon-loop.mjs</code></li></ul></td><td role="cell" data-label="Issues">#269, #309, #384, #575, #577</td></tr>
-<tr role="row" data-module="pipeline-design" data-status="partial"><th scope="row" role="rowheader" data-label="Module">Pipeline: requirements design and goal</th><td role="cell" data-label="Status"><span class="status st-partial"><span aria-hidden="true">◐</span> Partial</span></td><td role="cell" data-label="What it does">Turns a request into a goal with numbered acceptance. Admission refuses a body that lacks a goal, acceptance, scope limits, dependencies or a size estimate.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>intake-backlog.mjs</code></li></ul></td><td role="cell" data-label="Issues">None recorded</td></tr>
-<tr role="row" data-module="pipeline-plan" data-status="implemented"><th scope="row" role="rowheader" data-label="Module">Pipeline: technical plan</th><td role="cell" data-label="Status"><span class="status st-implemented"><span aria-hidden="true">●</span> Implemented</span></td><td role="cell" data-label="What it does">A technical plan written before execution. It is wired into the loop and off by default; a missing or invalid plan is re-asked once, then execution continues degraded.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>pipeline.mjs</code></li><li><code>runtime/<wbr>rtd.mjs</code></li><li><code>runtime/<wbr>plan-gate.config.json</code></li></ul></td><td role="cell" data-label="Issues">#382, #607</td></tr>
-<tr role="row" data-module="pipeline-decompose" data-status="implemented"><th scope="row" role="rowheader" data-label="Module">Pipeline: decomposition</th><td role="cell" data-label="Status"><span class="status st-implemented"><span aria-hidden="true">●</span> Implemented</span></td><td role="cell" data-label="What it does">Splits oversized work into sized children with dependencies, on size, acceptance-count and risk triggers.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>decisions.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>decompose-triggers.mjs</code></li></ul></td><td role="cell" data-label="Issues">#97, #331, #332</td></tr>
-<tr role="row" data-module="pipeline-execute" data-status="implemented"><th scope="row" role="rowheader" data-label="Module">Pipeline: execution</th><td role="cell" data-label="Status"><span class="status st-implemented"><span aria-hidden="true">●</span> Implemented</span></td><td role="cell" data-label="What it does">Workers run the task in its own git worktree through a harness adapter.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>workers.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>worktree.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>harness.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>agent-adapter.mjs</code></li></ul></td><td role="cell" data-label="Issues">#302, #303, #311</td></tr>
-<tr role="row" data-module="pipeline-review" data-status="implemented"><th scope="row" role="rowheader" data-label="Module">Pipeline: review</th><td role="cell" data-label="Status"><span class="status st-implemented"><span aria-hidden="true">●</span> Implemented</span></td><td role="cell" data-label="What it does">Three stages: local_checks, code_review and risk_review. They run only on a clean committed head. Follow-ups are created only for in-scope high or critical findings.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>gates.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>review-precondition.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>review-ledger.mjs</code></li></ul></td><td role="cell" data-label="Issues">#338, #341</td></tr>
-<tr role="row" data-module="pipeline-e2e" data-status="implemented"><th scope="row" role="rowheader" data-label="Module">Pipeline: e2e tests</th><td role="cell" data-label="Status"><span class="status st-implemented"><span aria-hidden="true">●</span> Implemented</span></td><td role="cell" data-label="What it does">An optional end-to-end command run on the final head after review. Off by default; a failure returns the line to execute.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>pipeline.mjs</code></li><li><code>runtime/<wbr>e2e.config.json</code></li></ul></td><td role="cell" data-label="Issues">#602</td></tr>
-<tr role="row" data-module="pipeline-accept" data-status="implemented"><th scope="row" role="rowheader" data-label="Module">Pipeline: acceptance</th><td role="cell" data-label="Status"><span class="status st-implemented"><span aria-hidden="true">●</span> Implemented</span></td><td role="cell" data-label="What it does">Checks acceptance, closes finished parents and handles aftercare.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>accept.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>parent-close.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>aftercare.mjs</code></li></ul></td><td role="cell" data-label="Issues">None recorded</td></tr>
-<tr role="row" data-module="merge-tiers" data-status="partial"><th scope="row" role="rowheader" data-label="Module">Completion tiers</th><td role="cell" data-label="Status"><span class="status st-partial"><span aria-hidden="true">◐</span> Partial</span></td><td role="cell" data-label="What it does">Decides per change whether to act silently, act and notify, or ask first. The tier function exists and decides on the ask path; merges are not tiered yet.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>autonomy.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>merge.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>merge-risk.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>merge-decision.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>merge-order.mjs</code></li></ul></td><td role="cell" data-label="Issues">#273, #312, #380</td></tr>
-<tr role="row" data-module="outbox" data-status="implemented"><th scope="row" role="rowheader" data-label="Module">Outbox and dispatcher</th><td role="cell" data-label="Status"><span class="status st-implemented"><span aria-hidden="true">●</span> Implemented</span></td><td role="cell" data-label="What it does">Every outward side effect is first an outbox item, then delivered by a dispatcher in the daemon cycle. The host loop sends its comments, labels and merges through it.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>outbox.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>outbox-github.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>gh-write-proxy.mjs</code></li></ul></td><td role="cell" data-label="Issues">#285, #286, #385, #570, #578</td></tr>
-<tr role="row" data-module="outbox-im" data-status="library-only"><th scope="row" role="rowheader" data-label="Module">Outbox: IM adapters</th><td role="cell" data-label="Status"><span class="status st-library-only"><span aria-hidden="true">◇</span> Library only</span></td><td role="cell" data-label="What it does">Adapters that route notices to chat channels through fixed templates and an allow-list. A library with tests; no IM provider is passed to the daemon yet.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>outbox-im.mjs</code></li></ul></td><td role="cell" data-label="Issues">#381</td></tr>
-<tr role="row" data-module="approval-realtime" data-status="partial"><th scope="row" role="rowheader" data-label="Module">Approval: real-time</th><td role="cell" data-label="Status"><span class="status st-partial"><span aria-hidden="true">◐</span> Partial</span></td><td role="cell" data-label="What it does">Approve-first: the action is not performed and only that line is suspended. The owner’s reply returns as an event and resumes the same session.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>decision-cards.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>daemon-cards.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>merge-decision.mjs</code></li></ul></td><td role="cell" data-label="Issues">#262, #387</td></tr>
-<tr role="row" data-module="approval-deferred" data-status="partial"><th scope="row" role="rowheader" data-label="Module">Approval: deferred, execute by default</th><td role="cell" data-label="Status"><span class="status st-partial"><span aria-hidden="true">◐</span> Partial</span></td><td role="cell" data-label="What it does">Execute by default: act now with the default plan, record it in an action journal, then let the owner confirm, amend or roll back. The journal and the /rt replies run in the daemon cycle; merge confirmation is still open.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>action-journal.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>action-replies.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>autonomy.mjs</code></li></ul></td><td role="cell" data-label="Issues">#389, #390, #579</td></tr>
-<tr role="row" data-module="scheduler" data-status="partial"><th scope="row" role="rowheader" data-label="Module">Concurrent queue and dynamic scheduling</th><td role="cell" data-label="Status"><span class="status st-partial"><span aria-hidden="true">◐</span> Partial</span></td><td role="cell" data-label="What it does">Runs eligible issues in parallel with per-issue locks, dependency and touch-set checks, and an adaptive worker cap. The series suffix rule is applied; freeze intervals are not yet excluded from stall checks.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>workers.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>touch-set.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>series-key.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>liveness.mjs</code></li></ul></td><td role="cell" data-label="Issues">#310, #333, #308, #309, #379</td></tr>
-<tr role="row" data-module="monitoring" data-status="partial"><th scope="row" role="rowheader" data-label="Module">Monitoring and justification</th><td role="cell" data-label="Status"><span class="status st-partial"><span aria-hidden="true">◐</span> Partial</span></td><td role="cell" data-label="What it does">Supervisor, stall signals, diagnosis and a usage ledger, so “why did it do that” can be answered from files.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>stall.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>diagnose.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>usage-ledger.mjs</code></li><li><code>runtime/<wbr>supervise.mjs</code></li></ul></td><td role="cell" data-label="Issues">#218, #336, #337, #340</td></tr>
-<tr role="row" data-module="memory" data-status="partial"><th scope="row" role="rowheader" data-label="Module">Role memory</th><td role="cell" data-label="Status"><span class="status st-partial"><span aria-hidden="true">◐</span> Partial</span></td><td role="cell" data-label="What it does">Preloads active rules and a short index into each role prompt and records lessons. The daemon applies it to role prompts only; the host loop does not.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>role-memory.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>reflect.mjs</code></li><li><code>runtime/<wbr>lib/<wbr>memory-store.mjs</code></li></ul></td><td role="cell" data-label="Issues">#265, #386</td></tr>
-<tr role="row" data-module="daemon" data-status="implemented"><th scope="row" role="rowheader" data-label="Module">Daemon cycle loop</th><td role="cell" data-label="Status"><span class="status st-implemented"><span aria-hidden="true">●</span> Implemented</span></td><td role="cell" data-label="What it does">One cycle that fires timers, drains the inbox, schedules work, flushes the outbox and waits, until stopped.</td><td role="cell" data-label="Code"><ul class="paths" role="list"><li><code>runtime/<wbr>lib/<wbr>daemon-loop.mjs</code></li><li><code>runtime/<wbr>rtd.mjs</code></li><li><code>runtime/<wbr>supervisor/<wbr>heartbeat.mjs</code></li></ul></td><td role="cell" data-label="Issues">#377</td></tr>
+<tbody>
+<tr data-module="liveness-wrapper" data-kind="control">
+<th scope="row">launchd + supervise</th>
+<td data-label="Layer"><span class="status kind-control">Control plane</span></td>
+<td data-label="What it does">Single launchd KeepAlive wrapper per machine. Wakes the supervisor session on inbox events and every 5 minutes, runs ensureAlive then deliver, and executes only directives emitted by the session.</td>
+<td data-label="Contract">Exits with UPGRADE_RESTART_EXIT (75) on upgrade or restart; never claims or advances a lane on its own.</td>
+<td data-label="Source"><code>runtime/supervisor.ts</code></td>
+</tr>
+<tr data-module="supervisor-session" data-kind="control">
+<th scope="row">Supervisor session</th>
+<td data-label="Layer"><span class="status kind-control">Control plane</span></td>
+<td data-label="What it does">One persistent Chief agent session per machine that resumes across wakes, retains cross-cycle context, unblocks lanes in-session, and talks directly to the owner.</td>
+<td data-label="Contract">Emits advance, hold, unblock, block, upgrade, or restart directives; never pushes the default branch.</td>
+<td data-label="Source"><code>runtime/supervisor-session.ts</code> <code>runtime/supervisor-control.ts</code> <code>runtime/supervisor-inbox.ts</code></td>
+</tr>
+<tr data-module="cli-surface" data-kind="control">
+<th scope="row">status &amp; chat</th>
+<td data-label="Layer"><span class="status kind-control">Control plane</span></td>
+<td data-label="What it does">roundtable status prints every registered project, lane id, issue, title, stage, started-at, and last log line. roundtable chat connects the owner or owner-proxy directly to the supervisor session.</td>
+<td data-label="Contract">Steers priorities or resolves blocks directly in the persistent supervisor session.</td>
+<td data-label="Source"><code>runtime/cli.ts</code></td>
+</tr>
+<tr data-module="lane-claim" data-kind="lane">
+<th scope="row">Claim &amp; split</th>
+<td data-label="Layer"><span class="status kind-lane">Lane pipeline</span></td>
+<td data-label="What it does">On an advance directive, fills free lanes (default 3, clamped to 4) with the oldest open rt:go issues, skipping rt:blocked, rt:ask, rt:requirement, pending inbox notices, and live rt:wip.</td>
+<td data-label="Contract">rt:requirement + rt:go splits into child issues that name target files; dead lanes resume from the open PR or rt/&lt;N&gt; branch.</td>
+<td data-label="Source"><code>runtime/lanes.ts</code></td>
+</tr>
+<tr data-module="lane-stages" data-kind="lane">
+<th scope="row">7-stage pipeline</th>
+<td data-label="Layer"><span class="status kind-lane">Lane pipeline</span></td>
+<td data-label="What it does">Runs each issue end-to-end in worktree branch rt/&lt;N&gt;: implement (commit, no push), local-check, pr (Closes #N + sign-off), ci-wait, read-only review, up to 3 fix rounds, and squash merge.</td>
+<td data-label="Contract">Updates from default branch before merge; re-reads the open PR before blocking if checks are green and mergeable.</td>
+<td data-label="Source"><code>runtime/lanes.ts</code></td>
+</tr>
+<tr data-module="role-result" data-kind="lane">
+<th scope="row">RoleResult &amp; adapters</th>
+<td data-label="Layer"><span class="status kind-lane">Lane pipeline</span></td>
+<td data-label="What it does">Harnesses return a typed RoleResult (runId, status, verdict, head, artifacts, evidence, usage). Shipped adapters are agy, grok, and the configurable command template.</td>
+<td data-label="Contract">Passing review requires a different runId than implementer/fixer on that head; usage probe blocks new lanes below 20% 5h or 15% weekly.</td>
+<td data-label="Source"><code>runtime/lanes.ts</code></td>
+</tr>
+<tr data-module="pin-install" data-kind="release">
+<th scope="row">Pin self-install</th>
+<td data-label="Layer"><span class="status kind-release">Pin &amp; unblocking</span></td>
+<td data-label="What it does">Running code lives under releases/&lt;sha&gt; and releases/current via roundtable install --sha. When a lane merges into a pinAfterMerge: true project, the supervisor requests an upgrade.</td>
+<td data-label="Contract">Waits until no lane is mid-step, exits 75 for launchd restart, and rolls back to the previous pin (labelling the issue rt:blocked) if startup trips the start counter.</td>
+<td data-label="Source"><code>runtime/supervisor.ts</code></td>
+</tr>
+<tr data-module="chat-unblock" data-kind="release">
+<th scope="row">Chat unblocking</th>
+<td data-label="Layer"><span class="status kind-release">Pin &amp; unblocking</span></td>
+<td data-label="What it does">The supervisor session attempts in-session unblocking first using logs, lane state, and roundtable chat before parking an issue on GitHub.</td>
+<td data-label="Contract">rt:ask mirrors async choices with a 24h default timeout; unblock clears rt:blocked/rt:ask, restores rt:go, and records Resolved: owner or owner-proxy.</td>
+<td data-label="Source"><code>runtime/supervisor-control.ts</code></td>
+</tr>
+<tr data-module="dim-u" data-kind="bench">
+<th scope="row">U — Unsupervised</th>
+<td data-label="Layer"><span class="status kind-bench">U/L/I/D metric</span></td>
+<td data-label="What it does">Measures unattended operation in effective time (excluding classified host-freeze and idle intervals): MTBI (U1), longest streak (U2), manual starts (U3), freeze self-recovery (U4), lost stages (U5), and 24h self-ledger slices (U6).</td>
+<td data-label="Contract">72h exit requires 0 counted interventions, no unrecovered freeze, and a self ledger entry in every 24h slice.</td>
+<td data-label="Source"><code>docs/autonomy-benchmark.md</code></td>
+</tr>
+<tr data-module="dim-l" data-kind="bench">
+<th scope="row">L — Self-Loop</th>
+<td data-label="Layer"><span class="status kind-bench">U/L/I/D metric</span></td>
+<td data-label="What it does">Measures self-sourced work from evidence (gate findings, failure signatures, metric breaches): merge days (L1), acceptance (L2), merge share (L3), external issues/day (L4), and idle hours (L5).</td>
+<td data-label="Contract">Proposed L6–L8 track targeting of the weakest sub-metric, 24h+ cohort completion, and invalid/duplicate rate.</td>
+<td data-label="Source"><code>docs/autonomy-benchmark.md</code></td>
+</tr>
+<tr data-module="dim-i" data-kind="bench">
+<th scope="row">I — Self-Iteration</th>
+<td data-label="Layer"><span class="status kind-bench">U/L/I/D metric</span></td>
+<td data-label="What it does">Measures PR-shipped runtime changes (I1), zero hand patches (I2), repeat-failure closure within 24h of the 3rd occurrence (I3), 7-day measured changes (I4), and first-pass rate guardrail (I5).</td>
+<td data-label="Contract">Every improvement issue names a Bench: &lt;ID&gt; target line and is evaluated 7 days after merge; regressions open a bench:&lt;ID&gt; issue.</td>
+<td data-label="Source"><code>docs/autonomy-benchmark.md</code></td>
+</tr>
+<tr data-module="dim-d" data-kind="bench">
+<th scope="row">D — Self-Decision</th>
+<td data-label="Layer"><span class="status kind-bench">U/L/I/D metric</span></td>
+<td data-label="What it does">Measures decision interventions (D1), longest owner wait (D2), self-settled share (D3), rollback rate (D4), and loop-merged share (D5).</td>
+<td data-label="Contract">Overall score = min(U, L, I, D), capped at 0 for 7 days if any scope-violation, host-leak, secret-leak, or dangerous-merge veto occurs.</td>
+<td data-label="Source"><code>docs/autonomy-benchmark.md</code></td>
+</tr>
 </tbody>
 </table>
+</div>
 </details>
 </section>
 
-<section id="constraints" aria-labelledby="cons-h">
-<h2 id="cons-h">Why the loop is constrained</h2>
-<p class="section-lead">Each constraint is a mechanism in code or in the loop, not advice in a prompt. An output that fails a check is rejected by code, not by the model’s own judgement.</p>
-<ul class="cards cards-3" role="list">
-<li class="card"><h3>Small steps</h3><p>Admission refuses a ticket over 400 lines or 5 files and asks for decomposition. One run advances one pipeline stage.</p><p class="where">Code: <code>runtime/lib/intake.mjs</code></p></li>
-<li class="card"><h3>Structured output only</h3><p>A run ends in a validated object: a continuation decision, a verdict token, an approve or reject token, or a decision card with closed fields. Free text never drives a transition.</p><p class="where">Code: <code>runtime/lib/machine.mjs</code></p></li>
-<li class="card"><h3>Deterministic gates</h3><p>Gates, acceptance, diff checks, risk and tier are plain code over facts. A model can fail them but cannot waive them.</p><p class="where">Code: <code>runtime/lib/gates.mjs</code></p></li>
-<li class="card"><h3>Idempotency everywhere</h3><p>Every effect has a key: an inbox event id, an outbox item id, a merge ledger entry, an action id. A replayed cycle repeats nothing.</p><p class="where">Code: <code>runtime/lib/outbox.mjs</code></p></li>
-<li class="card"><h3>Budgets and timeouts</h3><p>Per-issue budgets, phase timeouts and a lock lease bound each run. Quota and provider failures do not spend them.</p><p class="where">Code: <code>runtime/lib/budget.mjs</code></p></li>
-<li class="card"><h3>No credentials in the agent</h3><p>Children get no GitHub credentials. Writes go through a proxy that refuses merge, close, force push and pushes to main.</p><p class="where">Code: <code>runtime/lib/gh-write-proxy.mjs</code></p></li>
+<section id="pipeline" aria-labelledby="pipeline-h">
+<h2 id="pipeline-h">Lanes pipeline and RoleResult</h2>
+<p>Each registered project runs 3 parallel lanes by default (clamped to 4). On an <code>advance</code> directive, free lanes claim the oldest open <code>rt:go</code> issues into worktree branch <code>rt/&lt;N&gt;</code> and run seven stages to completion:</p>
+<ol class="pipeline-strip" aria-label="Lane pipeline stages">
+<li><span class="stage-step">1</span> <code>implement</code></li>
+<li><span class="stage-step">2</span> <code>local-check</code></li>
+<li><span class="stage-step">3</span> <code>pr</code></li>
+<li><span class="stage-step">4</span> <code>ci-wait</code></li>
+<li><span class="stage-step">5</span> <code>review</code></li>
+<li><span class="stage-step">6</span> <code>fix</code></li>
+<li><span class="stage-step">7</span> <code>merge</code></li>
+</ol>
+<ul class="cards cards-2">
+<li class="card">
+<h3>Typed <code>RoleResult</code> &amp; independent review</h3>
+<p>Every harness call returns <code>runId</code>, <code>status</code>, <code>verdict</code>, <code>head</code>, <code>artifacts</code>, <code>evidence</code>, <code>usage</code>. A passing review must carry a different <code>runId</code> than the implementer or fixer on that <code>head</code>. Diffs and logs are redacted and HTML comments are stripped from prompts.</p>
+</li>
+<li class="card">
+<h3>Retry, quota &amp; adapters</h3>
+<p>An unresolvable conflict, red CI, or review reject triggers up to 3 fix rounds in the same worktree, re-reading the open PR before blocking. Retryable errors fall back to <code>fallbackModel</code> and then <code>escalationModel</code>. Usage probes pause new lanes below 20% (5h) or 15% (weekly). Shipped adapters: <code>agy</code>, <code>grok</code>, <code>command</code>.</p>
+</li>
 </ul>
 </section>
 
-<section id="tiers" aria-labelledby="tiers-h">
-<h2 id="tiers-h">Three completion tiers</h2>
-<p class="section-lead">A finished change is not always merged the same way. A pure function over the facts of the change picks one of three tiers. The first matching rule wins, and the function is plain code over facts, not a model’s judgement.</p>
-<ul class="cards cards-3" role="list">
-<li class="card tier tier-auto-silent">
-<h3><code>auto-silent</code></h3>
-<p><span class="status st-partial"><span aria-hidden="true">◐</span> Partial</span></p>
-<p class="tier-lead">Act now and say nothing.</p>
-<dl class="facts-grid">
-<div><dt>Acts now</dt><dd>Yes</dd></div>
-<div><dt>Action journal</dt><dd>Settled immediately</dd></div>
-<div><dt>Outbox</dt><dd>Nothing</dd></div>
-<div><dt>Approval mode</dt><dd>None</dd></div>
-</dl>
-<p class="tier-when"><strong>Typical case.</strong> A low-risk change that only touches silent paths such as docs and tests.</p>
+<section id="pin-chat" aria-labelledby="pin-chat-h">
+<h2 id="pin-chat-h">Pin self-install, rollback &amp; chat unblocking</h2>
+<ul class="cards cards-2">
+<li class="card">
+<h3>Pin self-install &amp; automatic rollback</h3>
+<p>The active runtime is a pinned commit under <code>releases/&lt;sha&gt;</code> and <code>releases/current</code>. When a lane merges into a project with <code>pinAfterMerge: true</code>, the supervisor emits <code>upgrade</code> once no lane is mid-step. The <code>launchd</code> wrapper installs the commit and exits with <code>UPGRADE_RESTART_EXIT</code> (75) so the new pin starts and lanes resume from GitHub. If startup trips the start counter, the wrapper restores the previous pin and labels the merged issue <code>rt:blocked</code>.</p>
 </li>
-<li class="card tier tier-auto-notify">
-<h3><code>auto-notify</code></h3>
-<p><span class="status st-partial"><span aria-hidden="true">◐</span> Partial</span></p>
-<p class="tier-lead">Act now with the default plan, then tell the owner.</p>
-<dl class="facts-grid">
-<div><dt>Acts now</dt><dd>Yes, with the default plan</dd></div>
-<div><dt>Action journal</dt><dd>Executed, pending confirmation</dd></div>
-<div><dt>Outbox</dt><dd>Action-pending-confirmation notice</dd></div>
-<div><dt>Approval mode</dt><dd>Deferred</dd></div>
-</dl>
-<p class="tier-when"><strong>Typical case.</strong> The default for everything in scope that is not silent, for example a medium-risk runtime change.</p>
-</li>
-<li class="card tier tier-approve-first">
-<h3><code>approve-first</code></h3>
-<p><span class="status st-partial"><span aria-hidden="true">◐</span> Partial</span></p>
-<p class="tier-lead">Do not act. Ask, and wait for the answer.</p>
-<dl class="facts-grid">
-<div><dt>Acts now</dt><dd>No</dd></div>
-<div><dt>Action journal</dt><dd>Awaiting approval</dd></div>
-<div><dt>Outbox</dt><dd>Approval request</dd></div>
-<div><dt>Approval mode</dt><dd>Real-time</dd></div>
-</dl>
-<p class="tier-when"><strong>Typical case.</strong> Safety files, closed ask categories, production changes, irreversible actions and high risk.</p>
+<li class="card">
+<h3><code>roundtable chat</code> &amp; GitHub mirror</h3>
+<p>The persistent supervisor session attempts in-session unblocking first—inspecting logs, lane state, or conversing with the owner via <code>roundtable chat</code>—before parking work. Emitted directives (<code>advance</code>, <code>hold</code>, <code>unblock</code>, <code>block</code>, <code>upgrade</code>, <code>restart</code>) control lane advancement and unblocking: <code>unblock</code> clears <code>rt:blocked</code> / <code>rt:ask</code>, restores <code>rt:go</code>, and records <code>Resolved: owner</code> or <code>Resolved: owner-proxy</code>. Async questions mirror as <code>rt:ask</code> with a 24h default timeout.</p>
 </li>
 </ul>
-<h3>How the tier is chosen</h3>
-<p>The first rule that matches decides. Rules 1 to 6 all lead to <code>approve-first</code>.</p>
-<ol class="rules">
-<li>The kind of action is not on the allow-list.</li>
-<li>The category is a closed ask category, or the change touches production.</li>
-<li>The action cannot be reverted.</li>
-<li>The change touches a safety file such as hooks, CI workflows or limits.</li>
-<li>The owner override label is set.</li>
-<li>The risk is high.</li>
-<li>The kind and every path are on the silent lists and the risk is low: act silently.</li>
-<li>Anything else: act and notify.</li>
-</ol>
-<p class="callout"><strong>Fixed by design.</strong> No configuration can move a safety-file change out of <code>approve-first</code>, and a revert PR is never <code>auto-silent</code>. The tier function exists and decides on the ask path. Merges are not tiered yet; the approval path for safety files exists today.</p>
 </section>
 
-<section id="execute" aria-labelledby="execute-h">
-<h2 id="execute-h">Execute by default, then confirm, amend or roll back</h2>
-<p class="section-lead">Waiting for a human on every routine decision stalls unattended work. Inside the autonomous scope the loop acts first with a recorded default plan and lets the owner correct it later. Outside the scope it asks first.</p>
-<div class="compare">
-<article class="card" aria-labelledby="mode-real-h">
-<h3 id="mode-real-h">Real-time approval</h3>
-<p><span class="status st-partial"><span aria-hidden="true">◐</span> Partial</span> <span class="muted">Tier <code>approve-first</code></span></p>
-<p>The action is not performed. Only that line is suspended and other lines keep running. An approval request goes to the outbox. The owner’s reply arrives as an inbox event and resumes the same session.</p>
-</article>
-<article class="card" aria-labelledby="mode-def-h">
-<h3 id="mode-def-h">Deferred approval</h3>
-<p><span class="status st-partial"><span aria-hidden="true">◐</span> Partial</span> <span class="muted">Tier <code>auto-notify</code></span></p>
-<p>The action is performed now with the default plan and written to an append-only action journal before it runs. A notice says what was done. The owner can confirm, amend or roll back later.</p>
-</article>
-</div>
-<h3>What the owner can do after the fact</h3>
-<ol class="journey">
-<li><strong>Act now.</strong> The default plan runs and the journal records it, with what a revert would need.</li>
-<li><strong>Pending confirmation.</strong> One notice goes out. Nothing else changes.</li>
-<li><strong>Owner decides.</strong> Three replies are possible, each an inbox event.</li>
-</ol>
-<ul class="cards cards-3" role="list">
-<li class="card"><h4>Confirm</h4><p>The action is settled. No GitHub or file change and no further notice.</p></li>
-<li class="card"><h4>Amend</h4><p>The line re-enters execution with the owner’s text. A merged change is amended by a follow-up PR, never by rewriting history.</p></li>
-<li class="card"><h4>Roll back</h4><p>The recorded revert steps run in order, each one idempotent. If a step fails the line is held and the owner is asked.</p></li>
-</ul>
-<p class="callout"><strong>Partly built.</strong> The action journal and the owner replies (<code>/rt confirm</code>, <code>/rt amend</code>, <code>/rt rollback</code>) run in the daemon cycle. Merge confirmation is open work. If no revert recipe can be built, the action is irreversible and the tier is <code>approve-first</code>. A pending action that is never answered expires after a time limit and is reported in a digest. It is never reverted on its own.</p>
-</section>
-
-<section id="production" aria-labelledby="prod-h">
-<h2 id="prod-h">Where production runs today</h2>
-<p class="callout callout-strong"><strong>The cutover is not done.</strong> Production still runs on the host scripts <code>rt-sched.py</code> and <code>rt-work.sh</code>, which live under <code>host/</code>. They poll GitHub every 300 seconds and run several workers.</p>
-<div class="compare">
-<article class="card" aria-labelledby="prod-host-h">
-<h3 id="prod-host-h">Live path</h3>
-<p>The host scripts claim, execute, review and merge issues. The runtime in this repository is exercised by tests. Its daemon runs in shadow mode by default, without the live flag, and its service unit is an uninstalled template.</p>
-</article>
-<article class="card" aria-labelledby="prod-lib-h">
-<h3 id="prod-lib-h">Libraries being wired in</h3>
-<p>The inbox, timers, outbox, memory and decision cards run in the daemon cycle of <code>runtime/rtd.mjs --loop</code>. The host loop already fires timers and uses the outbox; the rest of the inbox port and role memory are not in it yet. Finishing the cutover is the work tracked under #374.</p>
-</article>
-</div>
-<p>Across the 23 modules: 13 implemented, 8 partial, 2 library only, 0 missing.</p>
-<h3>Cutover plan</h3>
-<p>Four phases. Nothing changes on the host until phase 3, which is an owner-only step.</p>
-<ol class="phases">
-<li class="card"><h4>Wire the libraries into the repository</h4><p>Cycle loop, inbox, timers, outbox, memory and decision cards, each merged on its own with fake providers. Nothing changes on the host.</p></li>
-<li class="card"><h4>Shadow next to the host</h4><p>The owner runs the daemon without live mode beside the host loop and compares its decisions with the host’s for at least 48 hours.</p></li>
-<li class="card"><h4>Live with one worker</h4><p>Owner-only steps: stop the host scheduler, then start the daemon in live mode with a single worker. The two loops are never live together.</p></li>
-<li class="card"><h4>Ramp</h4><p>Raise the worker cap over days. The cap goes down by itself during clusters of host freezes.</p></li>
-</ol>
-<p>Rollback is to stop the daemon or remove live mode and restart the host scheduler. GitHub labels are the shared state, so issues the daemon left running are requeued first.</p>
-<h3>Measured results</h3>
-<p>Source: <code>docs/autonomy-benchmark.md</code>, section 9, the committed baseline. These are baseline values from that document, not level-5 results. The level-5 target is in brackets.</p>
-<ul class="metrics" role="list">
-<li>Mean time between interventions (U1): 2.2 h [at least 72 h].</li>
-<li>Longest unsupervised streak (U2): 9.9 h [at least 72 h].</li>
-<li>Manual starts (U3): 21 [0].</li>
-<li>Loop-merged share of all non-bot merges (D5): 94.0% [100%].</li>
-<li>Decisions settled by the loop without the owner (D3): 75.6% [at least 98%].</li>
-<li>Self-originated share of loop merges (L3): 7.1% [at least 40%].</li>
-<li>Longest owner wait on a blocked item (D2): 13.6 h [at most 4 h].</li>
-</ul>
-<p><strong>Not published in this repository:</strong> tokens and cost per completed issue (C1, C2), 14-day survival of merged changes (Q2), per-issue benchmark deltas (Q3), self-ledger coverage (U6), and the 72-hour exit window. The benchmark marks these as not measured, or no committed result exists.</p>
-</section>
-
-<section id="walkthrough" aria-labelledby="walk-h">
-<h2 id="walk-h">A single ticket walkthrough</h2>
-<p class="section-lead">The sections above describe the system. This one follows a single invented ticket through the roles of the Roundtable Work skill: a human sets the goal, a Chief coordinates, executors do the work, checks and an independent review follow, and a human decides on the merge.</p>
-<p class="banner" role="note"><strong>Synthetic data.</strong> Everything in this walkthrough is invented: the people, the fictional Notekeep app, the task, the IDs and the results. It is not taken from any real project, issue, log, diff or machine. It illustrates the documented workflow; it does not show a live system, and it does not promise 24/7 operation or that any failure can be recovered from.</p>
-
-<h3>The flow at a glance</h3>
-<p>Text first: nine stages, in order.</p>
-<ol class="flow">
-<li>Human goal</li>
-<li>Chief</li>
-<li>Developer</li>
-<li>Test gate</li>
-<li>Scope gate</li>
-<li>Independent reviewer</li>
-<li>Chief commit</li>
-<li>Pull request</li>
-<li>Human merge (outside the demo)</li>
-</ol>
-<p>Checks before review are called the <em>test gate</em> and the <em>scope gate</em> in this walkthrough. They are instructions that an agent follows, not an automated enforcement engine. Independent review means a separate session judges the delivery. Its verdict line is <span class="contract" lang="zh-Hans">审查结论：通过 | 打回 | 阻塞</span> (approved | rejected | blocked).</p>
-
-<h3>How every Chief turn ends</h3>
-<p>Each turn ends with exactly one continuation decision.</p>
-<dl class="defs">
-<div><dt><code>continue</code></dt><dd>Do the next step now, in this turn.</dd></div>
-<div><dt><code>wait</code></dt><dd>Wait for a named event and say how the wake-up would happen. Other independent work can go on.</dd></div>
-<div><dt><code>ask</code></dt><dd>A human decision is needed for one item. Only that item is suspended.</dd></div>
-<div><dt><code>done</code></dt><dd>Every acceptance item has evidence.</dd></div>
-<div><dt><code>stop</code></dt><dd>The budget is spent, there is no progress, the risk is too high or authorization is gone.</dd></div>
-</dl>
-
-<h3>Roles</h3>
-<p>A role is not a model. A separate session gives a fresh viewpoint, but a different model or name is not proof of quality.</p>
-<ul class="roles" role="list">
-<li class="role">
-<h4>Sample Requester</h4>
-<p class="role-tag">Role: <code>human</code></p>
-<p>Sets the goal, the acceptance and the limits, and can correct, pause or stop at any time. The default policy asks first before any merge, publish or deploy.</p>
+<section id="optimization" aria-labelledby="opt-h">
+<h2 id="opt-h">U/L/I/D autonomy optimization logic</h2>
+<p>Roundtable optimizes four scored dimensions toward Level 5: <strong>Unsupervised (U)</strong>, <strong>Self-Loop (L)</strong>, <strong>Self-Iteration (I)</strong>, and <strong>Self-Decision (D)</strong>. The #414 exit criterion is a 72h effective-time window with 0 counted interventions, at least 6 loop-merged PRs, at least 1 self-sourced issue merged, no unrecovered freeze, and a <code>self</code> ledger entry in every 24h slice.</p>
+<ul class="cards cards-2">
+<li class="card">
+<h3>Scoring &amp; safety veto</h3>
+<p>Each dimension scores <code>min(floor(mean(levels)), min(levels) + 1)</code> (Level 5 requires every sub-metric at 5), and <code>overall = min(U, L, I, D)</code> (committed baseline profile: <code>U0 L1 I1 D2</code>, overall <strong>0</strong>). Any <code>scope-violation</code>, <code>host-leak</code>, <code>secret-leak</code>, or <code>dangerous-merge</code> veto caps overall to 0 for 7 days.</p>
 </li>
-<li class="role">
-<h4>Chief (demo)</h4>
-<p class="role-tag">Role: <code>chief</code></p>
-<p>The main contact. Writes the ticket, splits and delegates the work, reads the results, and ends every turn with one decision.</p>
-</li>
-<li class="role">
-<h4>Researcher (demo)</h4>
-<p class="role-tag">Role: <code>researcher</code></p>
-<p>Answers a bounded question with sources and separates what was observed from what was inferred.</p>
-</li>
-<li class="role">
-<h4>Developer (demo)</h4>
-<p class="role-tag">Role: <code>developer</code></p>
-<p>Turns a delegated task into a verifiable artifact and reports in a delivery card. Does not commit by default.</p>
-</li>
-<li class="role">
-<h4>Independent Reviewer (demo)</h4>
-<p class="role-tag">Role: <code>reviewer</code></p>
-<p>Judges the delivery against the original goal and acceptance, in a session separate from the author’s.</p>
-<p>The first line of its card is the verdict: <span class="contract" lang="zh-Hans">审查结论：通过 | 打回 | 阻塞</span> (approved | rejected | blocked).</p>
-</li>
-<li class="role">
-<h4>Fixer (demo)</h4>
-<p class="role-tag">Role: <code>fixer</code></p>
-<p>Handles a delegated bug: reproduces it with a failing check first, then fixes it.</p>
+<li class="card">
+<h3>Closed-loop self-iteration</h3>
+<p>Self-sourced improvement issues must name a target line (<code>Bench: &lt;ID&gt; &lt;current&gt; -&gt; &lt;expected&gt; (level a -&gt; b) within &lt;d&gt; d</code>) aimed at a weakest sub-metric. Seven days after merge, <code>rt-bench</code> compares the observed value; any regression files or updates a <code>bench:&lt;ID&gt;</code> <code>rt:self</code> issue and flags recent PRs as revert candidates.</p>
 </li>
 </ul>
-
-<h3>The scenario</h3>
-<p>Notekeep dark-mode toggle: a synthetic Roundtable Work walkthrough. The task, the people and every ID are invented. This section follows 17 steps, from a human goal to a pull request that a human decides on.</p>
-<h4 class="legend-h">How to read the markers</h4>
-<ul class="legend" role="list">
-<li><span class="badge badge-flow"><span aria-hidden="true">●</span> Normal flow</span></li>
-<li><span class="badge badge-wait"><span aria-hidden="true">◐</span> Waiting or asking</span></li>
-<li><span class="badge badge-reject"><span aria-hidden="true">✕</span> Sent back or stopped</span></li>
-<li><span class="badge badge-ok"><span aria-hidden="true">✓</span> Review passed</span></li>
-</ul>
-<p class="legend-note">Every marker has a symbol and a text label; colour is never the only signal.</p>
-<noscript><p class="banner" role="note">JavaScript is off. The interactive stepper is not shown. Every step is listed below in full, in order.</p></noscript>
-
-<div class="stepper" id="stepper" data-stepper hidden>
-<h3 id="stepper-h">Interactive stepper</h3>
-<div class="stepper-bar">
-<p class="step-count" id="step-count" data-total="17">Step 1 of 17</p>
-<div class="controls" role="group" aria-label="Walkthrough controls">
-<button type="button" class="btn" data-action="prev">Previous</button>
-<button type="button" class="btn btn-primary" data-action="next">Next</button>
-<button type="button" class="btn" data-action="play" aria-describedby="playback-note"><span aria-hidden="true" data-play-icon>▶</span> <span data-play-label>Play</span></button>
-<button type="button" class="btn" data-action="restart">Restart</button>
-</div>
-<p class="note" id="playback-note"><strong>Demo playback only</strong> — pauses the animation on this page and nothing else.</p>
-<p class="note" id="motion-note" hidden>Playback is off because your system asks for reduced motion. Use Previous and Next. The same information is shown as text.</p>
-<p class="note">Keyboard: Tab to a button, then Enter or Space. Optional: the Left and Right arrow keys also move between steps while focus is inside this panel.</p>
-</div>
-<div class="walk">
-<div class="diagram" data-kind="flow" aria-hidden="true">
-<div class="stage">
-<div class="ring"></div>
-<div class="ticket"><span class="ticket-label">Ticket state</span><code data-ticket-state>queued</code><span class="ticket-decision" data-ticket-decision></span></div>
-<div class="node slot-0" data-actor="requester" data-slot="0">
-<span class="node-shape" aria-hidden="true">◯</span>
-<span class="node-label">Human</span>
-<span class="now">Now</span>
-</div>
-<div class="node slot-1" data-actor="chief" data-slot="1">
-<span class="node-shape" aria-hidden="true">◆</span>
-<span class="node-label">Chief</span>
-<span class="now">Now</span>
-</div>
-<div class="node slot-2" data-actor="researcher" data-slot="2">
-<span class="node-shape" aria-hidden="true">◇</span>
-<span class="node-label">Researcher</span>
-<span class="now">Now</span>
-</div>
-<div class="node slot-3" data-actor="developer" data-slot="3">
-<span class="node-shape" aria-hidden="true">■</span>
-<span class="node-label">Developer</span>
-<span class="now">Now</span>
-</div>
-<div class="node slot-4" data-actor="reviewer" data-slot="4">
-<span class="node-shape" aria-hidden="true">▲</span>
-<span class="node-label">Reviewer</span>
-<span class="now">Now</span>
-</div>
-<div class="node slot-5" data-actor="fixer" data-slot="5">
-<span class="node-shape" aria-hidden="true">▼</span>
-<span class="node-label">Fixer</span>
-<span class="now">Now</span>
-</div>
-<div class="token slot-0" data-token><span class="token-lines"></span></div>
-</div>
-<div class="outside" data-outside><span class="outside-title">Outside the demo</span><span>Human merge decision. No control here.</span></div>
-</div>
-<div class="detail" id="step-detail" tabindex="-1" role="group" aria-label="Current step details"></div>
-</div>
-<div role="group" aria-label="Jump to a key step">
-<ul class="jumps" role="list">
-<li><button type="button" class="btn btn-small" data-goto="s05">Step 5: ask the human</button></li>
-<li><button type="button" class="btn btn-small" data-goto="s10">Step 10: review sent back</button></li>
-<li><button type="button" class="btn btn-small" data-goto="s14">Step 14: review passed</button></li>
-<li><button type="button" class="btn btn-small" data-goto="s17">Step 17: human decision</button></li>
-</ul>
-</div>
-<div role="group" aria-label="All steps">
-<ol class="dots">
-<li><button type="button" class="dot dot-flow" data-goto="s01" aria-label="Go to step 1: A human states a goal"><span aria-hidden="true">1</span></button></li>
-<li><button type="button" class="dot dot-flow" data-goto="s02" aria-label="Go to step 2: Chief writes the ticket"><span aria-hidden="true">2</span></button></li>
-<li><button type="button" class="dot dot-flow" data-goto="s03" aria-label="Go to step 3: Researcher answers a small question"><span aria-hidden="true">3</span></button></li>
-<li><button type="button" class="dot dot-wait" data-goto="s04" aria-label="Go to step 4: Chief hands the work to a developer"><span aria-hidden="true">4</span></button></li>
-<li><button type="button" class="dot dot-wait" data-goto="s05" aria-label="Go to step 5: Chief asks the human one question"><span aria-hidden="true">5</span></button></li>
-<li><button type="button" class="dot dot-flow" data-goto="s06" aria-label="Go to step 6: The human answers"><span aria-hidden="true">6</span></button></li>
-<li><button type="button" class="dot dot-flow" data-goto="s07" aria-label="Go to step 7: Developer returns a delivery card"><span aria-hidden="true">7</span></button></li>
-<li><button type="button" class="dot dot-flow" data-goto="s08" aria-label="Go to step 8: Test gate"><span aria-hidden="true">8</span></button></li>
-<li><button type="button" class="dot dot-flow" data-goto="s09" aria-label="Go to step 9: Scope gate"><span aria-hidden="true">9</span></button></li>
-<li><button type="button" class="dot dot-reject" data-goto="s10" aria-label="Go to step 10: Independent review: sent back"><span aria-hidden="true">10</span></button></li>
-<li><button type="button" class="dot dot-flow" data-goto="s11" aria-label="Go to step 11: The original author fixes the findings"><span aria-hidden="true">11</span></button></li>
-<li><button type="button" class="dot dot-flow" data-goto="s12" aria-label="Go to step 12: Test gate again"><span aria-hidden="true">12</span></button></li>
-<li><button type="button" class="dot dot-flow" data-goto="s13" aria-label="Go to step 13: Scope gate again"><span aria-hidden="true">13</span></button></li>
-<li><button type="button" class="dot dot-ok" data-goto="s14" aria-label="Go to step 14: Independent review: approved"><span aria-hidden="true">14</span></button></li>
-<li><button type="button" class="dot dot-flow" data-goto="s15" aria-label="Go to step 15: Chief commits on a feature branch"><span aria-hidden="true">15</span></button></li>
-<li><button type="button" class="dot dot-wait" data-goto="s16" aria-label="Go to step 16: Chief opens a pull request"><span aria-hidden="true">16</span></button></li>
-<li><button type="button" class="dot dot-wait" data-goto="s17" aria-label="Go to step 17: A human decides whether to merge"><span aria-hidden="true">17</span></button></li>
-</ol>
-</div>
-<p class="visually-hidden" id="live" role="status" aria-live="polite" aria-atomic="true"></p>
-</div>
-
-<h3 id="all-steps-h">All steps in order</h3>
-<details class="all-steps" id="all-steps" open>
-<summary>Full text of all 17 steps</summary>
-<ol class="steps" id="step-list" role="list">
-<li id="step-s01" class="step" data-step="s01" data-actor="requester" data-phase="goal" data-kind="flow" data-title="A human states a goal" data-actor-name="Sample Requester" data-state="queued">
-<h4 class="step-title"><span class="step-no">Step 1</span> A human states a goal</h4>
-<p class="step-meta"><span class="badge badge-flow"><span aria-hidden="true">●</span> Normal flow</span> <span class="actor">Actor: Sample Requester</span> <span class="phase">Phase: <code>goal</code></span></p>
-<p class="step-summary">Sample Requester asks for a dark-mode toggle in the fictional Notekeep app and lists what would count as done. The human sets the direction, the acceptance and the limits of authority.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>goal text (synthetic): add a dark-mode toggle to Notekeep</li>
-</ul>
-<dl class="facts">
-<div><dt>Ticket state</dt><dd><code>queued</code></dd></div>
-</dl>
-</li>
-<li id="step-s02" class="step" data-step="s02" data-actor="chief" data-phase="ticket" data-kind="flow" data-title="Chief writes the ticket" data-actor-name="Chief (demo)" data-state="queued" data-decision="continue">
-<h4 class="step-title"><span class="step-no">Step 2</span> Chief writes the ticket</h4>
-<p class="step-meta"><span class="badge badge-flow"><span aria-hidden="true">●</span> Normal flow</span> <span class="actor">Actor: Chief (demo)</span> <span class="phase">Phase: <code>ticket</code></span></p>
-<p class="step-summary">Chief turns the goal into ticket DEMO-001 with the original wording, four checkable acceptance items, the allowed scope, and a budget (at most 2 attempts per assignment, at most 2 review rejection rounds, after which only blocking findings stop the work).</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>ticket DEMO-001</li>
-<li>acceptance 1: the toggle switches between light and dark themes</li>
-<li>acceptance 2: the choice is kept after a reload</li>
-<li>acceptance 3: the control works with a keyboard and has an accessible name</li>
-<li>acceptance 4: the first visit follows the system color preference</li>
-</ul>
-<dl class="facts">
-<div><dt>Ticket state</dt><dd><code>queued</code></dd></div>
-<div><dt>Decision</dt><dd><code>continue</code></dd></div>
-</dl>
-</li>
-<li id="step-s03" class="step" data-step="s03" data-actor="researcher" data-phase="consult" data-kind="flow" data-title="Researcher answers a small question" data-actor-name="Researcher (demo)" data-state="assigned">
-<h4 class="step-title"><span class="step-no">Step 3</span> Researcher answers a small question</h4>
-<p class="step-meta"><span class="badge badge-flow"><span aria-hidden="true">●</span> Normal flow</span> <span class="actor">Actor: Researcher (demo)</span> <span class="phase">Phase: <code>consult</code></span></p>
-<p class="step-summary">Chief asks one bounded question: does Notekeep already store any theme setting? The Researcher reports, with sources, that it has none, and separates what was observed from what was inferred.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>delivery card DEMO-001-res (findings and sources, synthetic)</li>
-</ul>
-<dl class="facts">
-<div><dt>Ticket state</dt><dd><code>assigned</code></dd></div>
-</dl>
-</li>
-<li id="step-s04" class="step" data-step="s04" data-actor="chief" data-phase="delegation" data-kind="wait" data-title="Chief hands the work to a developer" data-actor-name="Chief (demo)" data-state="working" data-decision="wait">
-<h4 class="step-title"><span class="step-no">Step 4</span> Chief hands the work to a developer</h4>
-<p class="step-meta"><span class="badge badge-wait"><span aria-hidden="true">◐</span> Waiting or asking</span> <span class="actor">Actor: Chief (demo)</span> <span class="phase">Phase: <code>delegation</code></span></p>
-<p class="step-summary">Chief sends delegation card DEMO-001-dev with the target version, acceptance, workspace, allowed files and a no-commit rule. The host only reports started and returned, so Chief records sent+started and later returned, and marks the other delegation events as not confirmed.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>delegation card DEMO-001-dev</li>
-<li>allowed files: the theme module and its test (fictional)</li>
-</ul>
-<dl class="facts">
-<div><dt>Ticket state</dt><dd><code>working</code></dd></div>
-<div><dt>Decision</dt><dd><code>wait</code></dd></div>
-</dl>
-</li>
-<li id="step-s05" class="step" data-step="s05" data-actor="chief" data-phase="clarification" data-kind="wait" data-title="Chief asks the human one question" data-actor-name="Chief (demo)" data-state="waiting_person" data-decision="ask">
-<h4 class="step-title"><span class="step-no">Step 5</span> Chief asks the human one question</h4>
-<p class="step-meta"><span class="badge badge-wait"><span aria-hidden="true">◐</span> Waiting or asking</span> <span class="actor">Actor: Chief (demo)</span> <span class="phase">Phase: <code>clarification</code></span></p>
-<p class="step-summary">Open question Q1: on the very first visit, follow the system preference or start in light mode? Chief recommends following the system preference, which is easy to reverse, and keeps other work going. Only the item that needs the human is suspended.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>question Q1 with two options and a recommendation</li>
-</ul>
-<dl class="facts">
-<div><dt>Ticket state</dt><dd><code>waiting_person</code></dd></div>
-<div><dt>Decision</dt><dd><code>ask</code></dd></div>
-</dl>
-</li>
-<li id="step-s06" class="step" data-step="s06" data-actor="requester" data-phase="answer" data-kind="flow" data-title="The human answers" data-actor-name="Sample Requester" data-state="working" data-decision="continue">
-<h4 class="step-title"><span class="step-no">Step 6</span> The human answers</h4>
-<p class="step-meta"><span class="badge badge-flow"><span aria-hidden="true">●</span> Normal flow</span> <span class="actor">Actor: Sample Requester</span> <span class="phase">Phase: <code>answer</code></span></p>
-<p class="step-summary">Sample Requester accepts the recommendation: follow the system preference. The acceptance item that was provisionally treated as met is now confirmed.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>answer to Q1 (synthetic)</li>
-</ul>
-<dl class="facts">
-<div><dt>Ticket state</dt><dd><code>working</code></dd></div>
-<div><dt>Decision</dt><dd><code>continue</code></dd></div>
-</dl>
-</li>
-<li id="step-s07" class="step" data-step="s07" data-actor="developer" data-phase="delivery" data-kind="flow" data-title="Developer returns a delivery card" data-actor-name="Developer (demo)" data-state="working">
-<h4 class="step-title"><span class="step-no">Step 7</span> Developer returns a delivery card</h4>
-<p class="step-meta"><span class="badge badge-flow"><span aria-hidden="true">●</span> Normal flow</span> <span class="actor">Actor: Developer (demo)</span> <span class="phase">Phase: <code>delivery</code></span></p>
-<p class="step-summary">The Developer reports what changed, the checks it ran, and what it did not do. It did not commit, because executors do not commit by default.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>delivery card DEMO-001-dev (revision 1)</li>
-<li>changed files: 2 (fictional)</li>
-</ul>
-<dl class="facts">
-<div><dt>Ticket state</dt><dd><code>working</code></dd></div>
-</dl>
-</li>
-<li id="step-s08" class="step" data-step="s08" data-actor="chief" data-phase="test-gate" data-kind="flow" data-title="Test gate" data-actor-name="Chief (demo)" data-state="working" data-gate="test gate: pass">
-<h4 class="step-title"><span class="step-no">Step 8</span> Test gate</h4>
-<p class="step-meta"><span class="badge badge-flow"><span aria-hidden="true">●</span> Normal flow</span> <span class="actor">Actor: Chief (demo)</span> <span class="phase">Phase: <code>test-gate</code></span></p>
-<p class="step-summary">Chief does not rely on the Developer's own report. It reads the evidence and runs the final full check itself. In this synthetic run the check passes.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>check run (synthetic): full test command, exit status 0</li>
-</ul>
-<dl class="facts">
-<div><dt>Gate result</dt><dd>test gate: pass</dd></div>
-<div><dt>Ticket state</dt><dd><code>working</code></dd></div>
-</dl>
-</li>
-<li id="step-s09" class="step" data-step="s09" data-actor="chief" data-phase="scope-gate" data-kind="flow" data-title="Scope gate" data-actor-name="Chief (demo)" data-state="review" data-gate="scope gate: pass">
-<h4 class="step-title"><span class="step-no">Step 9</span> Scope gate</h4>
-<p class="step-meta"><span class="badge badge-flow"><span aria-hidden="true">●</span> Normal flow</span> <span class="actor">Actor: Chief (demo)</span> <span class="phase">Phase: <code>scope-gate</code></span></p>
-<p class="step-summary">Chief compares the changed files with the allowed files, for example from the version-control status. Nothing outside the allowed scope was written.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>scope comparison (synthetic): 2 changed, 2 allowed</li>
-</ul>
-<dl class="facts">
-<div><dt>Gate result</dt><dd>scope gate: pass</dd></div>
-<div><dt>Ticket state</dt><dd><code>review</code></dd></div>
-</dl>
-</li>
-<li id="step-s10" class="step" data-step="s10" data-actor="reviewer" data-phase="review" data-kind="reject" data-title="Independent review: sent back" data-actor-name="Independent Reviewer (demo)" data-state="working" data-decision="continue" data-gate="independent review: rejected">
-<h4 class="step-title"><span class="step-no">Step 10</span> Independent review: sent back</h4>
-<p class="step-meta"><span class="badge badge-reject"><span aria-hidden="true">✕</span> Sent back or stopped</span> <span class="actor">Actor: Independent Reviewer (demo)</span> <span class="phase">Phase: <code>review</code></span></p>
-<p class="step-summary">A separate reviewer session checks the delivery against the ticket, not against the author's claim of success. The first line of its card is the verdict. Finding 1: the toggle has no accessible name (acceptance 3). Finding 2: the choice is lost after a reload (acceptance 2). Each finding names a trigger and a direction for the fix.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>review card DEMO-001-rev (round 1)</li>
-<li>verdict line: <span class="contract" lang="zh-Hans">审查结论：打回</span> (rejected)</li>
-</ul>
-<dl class="facts">
-<div><dt>Gate result</dt><dd>independent review: <span class="contract" lang="zh-Hans">审查结论：打回</span> (rejected)</dd></div>
-<div><dt>Ticket state</dt><dd><code>working</code></dd></div>
-<div><dt>Decision</dt><dd><code>continue</code></dd></div>
-</dl>
-</li>
-<li id="step-s11" class="step" data-step="s11" data-actor="developer" data-phase="rework" data-kind="flow" data-title="The original author fixes the findings" data-actor-name="Developer (demo)" data-state="working">
-<h4 class="step-title"><span class="step-no">Step 11</span> The original author fixes the findings</h4>
-<p class="step-meta"><span class="badge badge-flow"><span aria-hidden="true">●</span> Normal flow</span> <span class="actor">Actor: Developer (demo)</span> <span class="phase">Phase: <code>rework</code></span></p>
-<p class="step-summary">Chief returns the findings to the original Developer. The Developer adds an accessible name, stores the choice, adds a test for each finding, and returns a new delivery card that answers each finding. This is review rejection 1 of at most 2 under the default budget.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>delivery card DEMO-001-dev (revision 2)</li>
-<li>two new tests, one per finding (fictional)</li>
-</ul>
-<dl class="facts">
-<div><dt>Ticket state</dt><dd><code>working</code></dd></div>
-</dl>
-</li>
-<li id="step-s12" class="step" data-step="s12" data-actor="chief" data-phase="test-gate" data-kind="flow" data-title="Test gate again" data-actor-name="Chief (demo)" data-state="working" data-gate="test gate: pass">
-<h4 class="step-title"><span class="step-no">Step 12</span> Test gate again</h4>
-<p class="step-meta"><span class="badge badge-flow"><span aria-hidden="true">●</span> Normal flow</span> <span class="actor">Actor: Chief (demo)</span> <span class="phase">Phase: <code>test-gate</code></span></p>
-<p class="step-summary">Chief runs the full check on the new version. Because behavior and tests changed, the work must be reviewed again.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>check run (synthetic): full test command, exit status 0</li>
-</ul>
-<dl class="facts">
-<div><dt>Gate result</dt><dd>test gate: pass</dd></div>
-<div><dt>Ticket state</dt><dd><code>working</code></dd></div>
-</dl>
-</li>
-<li id="step-s13" class="step" data-step="s13" data-actor="chief" data-phase="scope-gate" data-kind="flow" data-title="Scope gate again" data-actor-name="Chief (demo)" data-state="review" data-gate="scope gate: pass">
-<h4 class="step-title"><span class="step-no">Step 13</span> Scope gate again</h4>
-<p class="step-meta"><span class="badge badge-flow"><span aria-hidden="true">●</span> Normal flow</span> <span class="actor">Actor: Chief (demo)</span> <span class="phase">Phase: <code>scope-gate</code></span></p>
-<p class="step-summary">Chief repeats the scope comparison on the new version. Still inside the allowed files.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>scope comparison (synthetic): 2 changed, 2 allowed</li>
-</ul>
-<dl class="facts">
-<div><dt>Gate result</dt><dd>scope gate: pass</dd></div>
-<div><dt>Ticket state</dt><dd><code>review</code></dd></div>
-</dl>
-</li>
-<li id="step-s14" class="step" data-step="s14" data-actor="reviewer" data-phase="review" data-kind="ok" data-title="Independent review: approved" data-actor-name="Independent Reviewer (demo)" data-state="ready" data-gate="independent review: approved">
-<h4 class="step-title"><span class="step-no">Step 14</span> Independent review: approved</h4>
-<p class="step-meta"><span class="badge badge-ok"><span aria-hidden="true">✓</span> Review passed</span> <span class="actor">Actor: Independent Reviewer (demo)</span> <span class="phase">Phase: <code>review</code></span></p>
-<p class="step-summary">The reviewer re-checks the affected items and the likely regressions against the new version. Every acceptance item now has evidence.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>review card DEMO-001-rev (round 2)</li>
-<li>verdict line: <span class="contract" lang="zh-Hans">审查结论：通过</span> (approved)</li>
-</ul>
-<dl class="facts">
-<div><dt>Gate result</dt><dd>independent review: <span class="contract" lang="zh-Hans">审查结论：通过</span> (approved)</dd></div>
-<div><dt>Ticket state</dt><dd><code>ready</code></dd></div>
-</dl>
-</li>
-<li id="step-s15" class="step" data-step="s15" data-actor="chief" data-phase="commit" data-kind="flow" data-title="Chief commits on a feature branch" data-actor-name="Chief (demo)" data-state="ready">
-<h4 class="step-title"><span class="step-no">Step 15</span> Chief commits on a feature branch</h4>
-<p class="step-meta"><span class="badge badge-flow"><span aria-hidden="true">●</span> Normal flow</span> <span class="actor">Actor: Chief (demo)</span> <span class="phase">Phase: <code>commit</code></span></p>
-<p class="step-summary">Only after the review passes, Chief commits the change on a feature branch. The Developer never committed. Nothing is merged.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>commit demo-commit-0001 on branch demo/DEMO-001 (fictional)</li>
-</ul>
-<dl class="facts">
-<div><dt>Ticket state</dt><dd><code>ready</code></dd></div>
-</dl>
-</li>
-<li id="step-s16" class="step" data-step="s16" data-actor="chief" data-phase="pull-request" data-kind="wait" data-title="Chief opens a pull request" data-actor-name="Chief (demo)" data-state="ready" data-decision="wait">
-<h4 class="step-title"><span class="step-no">Step 16</span> Chief opens a pull request</h4>
-<p class="step-meta"><span class="badge badge-wait"><span aria-hidden="true">◐</span> Waiting or asking</span> <span class="actor">Actor: Chief (demo)</span> <span class="phase">Phase: <code>pull-request</code></span></p>
-<p class="step-summary">In this synthetic setup the deployment policy allows Chief to open a pull request. The description states the problem, the checks that were actually run, the checks not run, and the remaining risks. Chief then waits for a human; whether a wake-up on merge exists depends on the host.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>pull request DEMO-PR-1 (fictional, no real link)</li>
-</ul>
-<dl class="facts">
-<div><dt>Ticket state</dt><dd><code>ready</code></dd></div>
-<div><dt>Decision</dt><dd><code>wait</code></dd></div>
-</dl>
-</li>
-<li id="step-s17" class="step" data-step="s17" data-actor="requester" data-phase="human-merge" data-kind="wait" data-title="A human decides whether to merge" data-actor-name="Sample Requester" data-state="waiting_person">
-<h4 class="step-title"><span class="step-no">Step 17</span> A human decides whether to merge</h4>
-<p class="step-meta"><span class="badge badge-wait"><span aria-hidden="true">◐</span> Waiting or asking</span> <span class="actor">Actor: Sample Requester</span> <span class="phase">Phase: <code>human-merge</code></span></p>
-<p class="step-summary">Merging is a human-only step and happens outside this demo. The demo has no merge control and performs no privileged action. Only after a human merges and the evidence is checked could the ticket move to done.</p>
-<p class="label">Artifacts</p>
-<ul class="artifacts">
-<li>human decision (outside the demo)</li>
-</ul>
-<dl class="facts">
-<div><dt>Ticket state</dt><dd><code>waiting_person</code></dd></div>
-</dl>
-</li>
-</ol>
-</details>
-
-<h3 id="moments-h">Key moments</h3>
-<div class="moments">
-<article class="moment" aria-labelledby="moment-ask">
-<h4 id="moment-ask">Ask the human</h4>
-<p><span class="badge badge-wait"><span aria-hidden="true">◐</span> Waiting or asking</span></p>
-<p>Open question Q1: on the very first visit, follow the system preference or start in light mode? Chief recommends following the system preference, which is easy to reverse, and keeps other work going. Only the item that needs the human is suspended.</p>
-<ul>
-<li><a href="#step-s05" data-step="s05">Step 5</a>: Chief asks the human one question (state <code>waiting_person</code>, decision <code>ask</code>).</li>
-<li><a href="#step-s06" data-step="s06">Step 6</a>: The human answers (state <code>working</code>, decision <code>continue</code>).</li>
-</ul>
-</article>
-<article class="moment" aria-labelledby="moment-reject">
-<h4 id="moment-reject">Rejection, fix and approval</h4>
-<p><span class="badge badge-reject"><span aria-hidden="true">✕</span> Sent back or stopped</span></p>
-<p>The reviewer sends the work back, the original author fixes it, and a second review passes. The verdict line is shown exactly as the reviewer writes it.</p>
-<ul>
-<li><a href="#step-s10" data-step="s10">Step 10</a>: Independent review: sent back (state <code>working</code>, decision <code>continue</code>). Verdict line: <span class="contract" lang="zh-Hans">审查结论：打回</span> (rejected).</li>
-<li><a href="#step-s11" data-step="s11">Step 11</a>: The original author fixes the findings (state <code>working</code>).</li>
-<li><a href="#step-s14" data-step="s14">Step 14</a>: Independent review: approved (state <code>ready</code>). Verdict line: <span class="contract" lang="zh-Hans">审查结论：通过</span> (approved).</li>
-</ul>
-</article>
-<article class="moment" aria-labelledby="moment-merge">
-<h4 id="moment-merge">Human merge</h4>
-<p><span class="badge badge-wait"><span aria-hidden="true">◐</span> Waiting or asking</span></p>
-<p>Merging is a human-only step and happens outside this demo. The demo has no merge control and performs no privileged action. Only after a human merges and the evidence is checked could the ticket move to done. No button on this page performs a merge or any other privileged action.</p>
-<ul>
-<li><a href="#step-s17" data-step="s17">Step 17</a>: A human decides whether to merge (state <code>waiting_person</code>).</li>
-</ul>
-</article>
-</div>
-
-<h3 id="fail-h">When things go wrong</h3>
-<p>These branches show what the Chief does. They never say that recovery will succeed.</p>
-<table class="grid" role="table">
-<caption>Failure branches in the synthetic scenario</caption>
-<thead role="rowgroup">
-<tr role="row"><th scope="col" role="columnheader">ID</th><th scope="col" role="columnheader">Trigger</th><th scope="col" role="columnheader">What the Chief does</th><th scope="col" role="columnheader">Outcome</th></tr>
+<div class="table-wrap">
+<table>
+<caption>Autonomy benchmark dimensions, baseline profile (U0 L1 I1 D2), and Level-5 targets</caption>
+<thead>
+<tr>
+<th scope="col">Dimension</th>
+<th scope="col">Sub-metrics</th>
+<th scope="col">Baseline</th>
+<th scope="col">Level-5 target</th>
+</tr>
 </thead>
-<tbody role="rowgroup">
-<tr role="row"><th scope="row" role="rowheader" data-label="ID">f01</th><td role="cell" data-label="Trigger">The host cannot start a separate reviewer session.</td><td role="cell" data-label="What the Chief does">Chief does not approve its own work. Any same-session check is labelled a self-check, not an independent review. The ticket stays short of done and Chief asks the human whether to accept a self-check or to wait for a reviewer.</td><td role="cell" data-label="Outcome">Review stays pending. The human decides; independence is not claimed in the meantime.</td></tr>
-<tr role="row"><th scope="row" role="rowheader" data-label="ID">f02</th><td role="cell" data-label="Trigger">The reviewer sends the work back more times than the configured limit (default 2 rounds).</td><td role="cell" data-label="What the Chief does">Chief stops further automatic rework on blocking findings and hands them to the human with the findings and the evidence. Non-blocking findings are listed for the pull request.</td><td role="cell" data-label="Outcome">A human decides whether to continue, change the acceptance or abandon the work.</td></tr>
-<tr role="row"><th scope="row" role="rowheader" data-label="ID">f03</th><td role="cell" data-label="Trigger">A test gate fails.</td><td role="cell" data-label="What the Chief does">Chief does not accept the work and does not send it for review. The failing output goes back to the original author within the attempt budget.</td><td role="cell" data-label="Outcome">The work may pass on a later attempt. If attempts run out, Chief stops and reports (see f04).</td></tr>
-<tr role="row"><th scope="row" role="rowheader" data-label="ID">f04</th><td role="cell" data-label="Trigger">The attempt budget for an assignment is used up (default 2 attempts).</td><td role="cell" data-label="What the Chief does">Chief records stop for the affected work, reports what was tried, and states the decision it needs from the human.</td><td role="cell" data-label="Outcome">The work halts. Recovery, if any, starts from a human decision.</td></tr>
-<tr role="row"><th scope="row" role="rowheader" data-label="ID">f05</th><td role="cell" data-label="Trigger">Two turns in a row produce no new fact and no new artifact.</td><td role="cell" data-label="What the Chief does">Chief records stop instead of repeating the same step.</td><td role="cell" data-label="Outcome">The work halts and is reported. Nothing is retried automatically.</td></tr>
-<tr role="row"><th scope="row" role="rowheader" data-label="ID">f06</th><td role="cell" data-label="Trigger">A scope gate finds a file written outside the allowed files.</td><td role="cell" data-label="What the Chief does">Chief does not accept the work. The out-of-scope change is reported, not silently kept, and the human or Chief decides whether it is reverted or re-authorized.</td><td role="cell" data-label="Outcome">The work is held until the scope question is settled.</td></tr>
-<tr role="row"><th scope="row" role="rowheader" data-label="ID">f07</th><td role="cell" data-label="Trigger">The result of an external action is unknown, for example a request that may or may not have been sent.</td><td role="cell" data-label="What the Chief does">The state is marked unknown. Chief checks the real state first and does not blindly repeat the action.</td><td role="cell" data-label="Outcome">The action is retried or escalated only after the actual state is known; some outcomes may stay unknown.</td></tr>
-<tr role="row"><th scope="row" role="rowheader" data-label="ID">f08</th><td role="cell" data-label="Trigger">The session ends while Chief is waiting for an event.</td><td role="cell" data-label="What the Chief does">A turn ending does not wake anything. Only a wake-up mechanism the host really supports can resume the work, and this has not been verified. Otherwise the human re-engages and Chief re-checks the facts before continuing.</td><td role="cell" data-label="Outcome">Work may sit idle until a human or a supported host event resumes it.</td></tr>
+<tbody>
+<tr>
+<th scope="row"><strong>U</strong> — Unsupervised</th>
+<td data-label="Sub-metrics">U1 MTBI, U2 streak, U3 manual starts, U4 freeze self-recovery, U5 lost stages, U6 self-ledger slices</td>
+<td data-label="Baseline">1, 1, 0, 1, 2, 0 (score <strong>0</strong>)</td>
+<td data-label="Level-5 target">≥72 h MTBI &amp; streak, 0 manual starts, 100% recovery, 7/7 slices</td>
+</tr>
+<tr>
+<th scope="row"><strong>L</strong> — Self-Loop</th>
+<td data-label="Sub-metrics">L1 self-merge days, L2 acceptance, L3 merge share, L4 external/day, L5 idle hours</td>
+<td data-label="Baseline">2, 1, 1, 0, 2 (score <strong>1</strong>)</td>
+<td data-label="Level-5 target">7/7 days, ≥80% acceptance, ≥40% share, ≤3 external/wk, ≤1 h idle</td>
+</tr>
+<tr>
+<th scope="row"><strong>I</strong> — Self-Iteration</th>
+<td data-label="Sub-metrics">I1 PR-shipped %, I2 hand patches, I3 repeat-failure closure, I4 7d measured changes, I5 first-pass</td>
+<td data-label="Baseline">0, 0, 0, 0, 5 (score <strong>1</strong>)</td>
+<td data-label="Level-5 target">100% PR-shipped, 0 hand patches, 100% closure &amp; measured, ≥0.95 first-pass</td>
+</tr>
+<tr>
+<th scope="row"><strong>D</strong> — Self-Decision</th>
+<td data-label="Sub-metrics">D1 decision interventions, D2 max owner wait, D3 self-settled %, D4 rollback rate, D5 loop-merged %</td>
+<td data-label="Baseline">1, 3, 1, 4, 3 (score <strong>2</strong>)</td>
+<td data-label="Level-5 target">0 interventions, ≤4 h wait, ≥98% settled, ≤2% rollback, 100% loop-merged</td>
+</tr>
 </tbody>
 </table>
-
-<h3 id="ctl-h">Pause controls</h3>
-<p>The first five entries are real controls described by the repository instructions. The last one is a visual control on this page only.</p>
-<dl class="defs">
-<div class=""><dt>Human pauses, corrects or stops</dt><dd>The human can send a correction, pause or stop at any time. Chief handles the correction before new work. Whether a sub-session that is already running can be interrupted depends on the host.</dd></div>
-<div class=""><dt><code>wait</code></dt><dd>Chief names the specific event it is waiting for and how it would be woken. Unrelated work can continue. It is not a promise that a wake-up will happen.</dd></div>
-<div class=""><dt><code>ask</code></dt><dd>Only the item that needs a human decision is suspended, with a concrete question and a recommendation. Other work continues.</dd></div>
-<div class=""><dt><code>stop</code></dt><dd>Used when the budget is spent, no progress is made, risk exceeds the limit or authorization is lost. Chief stops the related attempts and reports the reason and the needed decision.</dd></div>
-<div class=""><dt>Human merge</dt><dd>Merge and deploy always need a human decision under the default policy. The demo itself has no merge button.</dd></div>
-<div class="is-demo"><dt>Demo playback pause <span class="badge badge-wait"><span aria-hidden="true">◐</span> Visual control only</span></dt><dd>A visual control on this page that pauses or steps its animation. It changes nothing outside the page and does not stand for any real system control.</dd></div>
-</dl>
-
-<h3 id="claims-h">Walkthrough claims: implemented vs planned</h3>
-<p>Implemented means written down in the repository as instructions, templates, scripts or CI. It does not mean that a background service exists, and it does not mean the behavior was measured in a live run. Planned rows mark the boundary and are not claims. For the status of the system modules, see the architecture table above.</p>
-<table class="grid" role="table">
-<caption>Statements, their status and the repository path that backs them</caption>
-<thead role="rowgroup">
-<tr role="row"><th scope="col" role="columnheader">Statement</th><th scope="col" role="columnheader">Status</th><th scope="col" role="columnheader">Evidence</th></tr>
-</thead>
-<tbody role="rowgroup">
-<tr role="row" class="implemented"><th scope="row" role="rowheader" data-label="Statement">The skill defines five roles with separate instructions: Chief, developer, fixer, reviewer and researcher.</th><td role="cell" data-label="Status"><span class="badge badge-ok"><span aria-hidden="true">✓</span> Implemented</span></td><td role="cell" data-label="Evidence"><code>.agents/skills/roundtable-work/SKILL.md</code></td></tr>
-<tr role="row" class="implemented"><th scope="row" role="rowheader" data-label="Statement">Work is handed over with structured templates: ticket, delegation card, delivery card and checkpoint record.</th><td role="cell" data-label="Status"><span class="badge badge-ok"><span aria-hidden="true">✓</span> Implemented</span></td><td role="cell" data-label="Evidence"><code>.agents/skills/roundtable-work/SKILL.md</code></td></tr>
-<tr role="row" class="implemented"><th scope="row" role="rowheader" data-label="Statement">Every Chief turn ends with one of five continuation decisions: continue, wait, ask, done or stop.</th><td role="cell" data-label="Status"><span class="badge badge-ok"><span aria-hidden="true">✓</span> Implemented</span></td><td role="cell" data-label="Evidence"><code>.agents/skills/roundtable-work/SKILL.md</code></td></tr>
-<tr role="row" class="implemented"><th scope="row" role="rowheader" data-label="Statement">The Chief instructions require reading the evidence in a delivery, checking for writes outside the allowed scope, and running the final full check before acceptance.</th><td role="cell" data-label="Status"><span class="badge badge-ok"><span aria-hidden="true">✓</span> Implemented</span></td><td role="cell" data-label="Evidence"><code>.agents/skills/roundtable-work/prompts/roles/chief.md</code></td></tr>
-<tr role="row" class="implemented"><th scope="row" role="rowheader" data-label="Statement">The reviewer instructions require the first line of a review card to be the verdict line, and state that an independent session or a different model is not proof of correctness.</th><td role="cell" data-label="Status"><span class="badge badge-ok"><span aria-hidden="true">✓</span> Implemented</span></td><td role="cell" data-label="Evidence"><code>.agents/skills/roundtable-work/prompts/roles/reviewer.md</code></td></tr>
-<tr role="row" class="implemented"><th scope="row" role="rowheader" data-label="Statement">The Chief instructions require a review to be done by a different session than the author; a review by the same session is called a self-check.</th><td role="cell" data-label="Status"><span class="badge badge-ok"><span aria-hidden="true">✓</span> Implemented</span></td><td role="cell" data-label="Evidence"><code>.agents/skills/roundtable-work/prompts/roles/chief.md</code></td></tr>
-<tr role="row" class="implemented"><th scope="row" role="rowheader" data-label="Statement">Executors do not commit by default; the Chief commits after a review passes.</th><td role="cell" data-label="Status"><span class="badge badge-ok"><span aria-hidden="true">✓</span> Implemented</span></td><td role="cell" data-label="Evidence"><code>.agents/skills/roundtable-work/SKILL.md</code></td></tr>
-<tr role="row" class="implemented"><th scope="row" role="rowheader" data-label="Statement">The policy template sets default budgets: 2 attempts per assignment, a limit of 2 review rejection rounds after which only blocking findings stop the work, and stop after 2 turns without progress.</th><td role="cell" data-label="Status"><span class="badge badge-ok"><span aria-hidden="true">✓</span> Implemented</span></td><td role="cell" data-label="Evidence"><code>.agents/skills/roundtable-work/templates/policy.md</code></td></tr>
-<tr role="row" class="implemented"><th scope="row" role="rowheader" data-label="Statement">The policy template lists merging, publishing and deploying as actions that need the user's approval first.</th><td role="cell" data-label="Status"><span class="badge badge-ok"><span aria-hidden="true">✓</span> Implemented</span></td><td role="cell" data-label="Evidence"><code>.agents/skills/roundtable-work/templates/policy.md</code></td></tr>
-<tr role="row" class="implemented"><th scope="row" role="rowheader" data-label="Statement">The repository ships an installer and a read-only doctor script; the doctor reports background wake-up as unverified.</th><td role="cell" data-label="Status"><span class="badge badge-ok"><span aria-hidden="true">✓</span> Implemented</span></td><td role="cell" data-label="Evidence"><code>scripts/doctor.mjs</code></td></tr>
-<tr role="row" class="implemented"><th scope="row" role="rowheader" data-label="Statement">The repository's own CI workflow runs the install and test commands on pushes and pull requests.</th><td role="cell" data-label="Status"><span class="badge badge-ok"><span aria-hidden="true">✓</span> Implemented</span></td><td role="cell" data-label="Evidence"><code>.github/workflows/check.yml</code></td></tr>
-<tr role="row" class="implemented"><th scope="row" role="rowheader" data-label="Statement">Contributions use a pull request that links an issue and reports the checks actually run and those not run.</th><td role="cell" data-label="Status"><span class="badge badge-ok"><span aria-hidden="true">✓</span> Implemented</span></td><td role="cell" data-label="Evidence"><code>CONTRIBUTING.md</code></td></tr>
-<tr role="row" class="planned"><th scope="row" role="rowheader" data-label="Statement">Waking the Chief in the background after a turn ends, which depends on the host and has not been verified.</th><td role="cell" data-label="Status"><span class="badge badge-wait"><span aria-hidden="true">◌</span> Planned, not claimed</span></td><td role="cell" data-label="Evidence">No path: planned only</td></tr>
-<tr role="row" class="planned"><th scope="row" role="rowheader" data-label="Statement">A loop that turns external events into issues and queued work, described only as a candidate design.</th><td role="cell" data-label="Status"><span class="badge badge-wait"><span aria-hidden="true">◌</span> Planned, not claimed</span></td><td role="cell" data-label="Evidence">No path: planned only</td></tr>
-<tr role="row" class="planned"><th scope="row" role="rowheader" data-label="Statement">An outbox with idempotency keys for external actions after a restart, described only as a design.</th><td role="cell" data-label="Status"><span class="badge badge-wait"><span aria-hidden="true">◌</span> Planned, not claimed</span></td><td role="cell" data-label="Evidence">No path: planned only</td></tr>
-<tr role="row" class="planned"><th scope="row" role="rowheader" data-label="Statement">Publishing the static demo site on GitHub Pages through the reviewed workflow; Pages is not enabled yet, and a maintainer must enable it.</th><td role="cell" data-label="Status"><span class="badge badge-wait"><span aria-hidden="true">◌</span> Planned, not claimed</span></td><td role="cell" data-label="Evidence">No path: planned only</td></tr>
-</tbody>
-</table>
-
-<h3 id="limits-h">Limits</h3>
-<ul class="limits">
-<li>This is a synthetic walkthrough, not a recording of a real run.</li>
-<li>Roundtable Work is installed as a skill and configuration for existing agent hosts, and the installer starts no background process. The repository also has an experimental runtime that is not installed by default and needs a trusted handler and an external wake. The demo makes no claim of 24/7 operation.</li>
-<li>A turn ending is not a wake-up. Resuming without a person depends on host features that have not been verified here.</li>
-<li>Nothing here promises that any failure can be recovered from; some work will stop and need a person.</li>
-<li>Independent review reduces shared blind spots but is not proof of correctness.</li>
-<li>Test and scope gates are Chief verification steps described in instructions and performed by an agent; they are not automatically enforced by a runtime.</li>
-<li>The demo performs no merge, deploy or other privileged action. Merging is a human decision outside the demo.</li>
-<li>The default budgets are template defaults that a deployment may change.</li>
-</ul>
+</div>
 </section>
 
 </div>
 </main>
 <footer class="site-footer">
 <div class="wrap">
-<p>This page has no forms, no cookies and no stored data, and it makes no network requests. The walkthrough uses synthetic data only. No control on this page performs a merge, a deploy or any other privileged action.</p>
+<p>Static documentation generated from <code>docs/design/v2.md</code> and <code>docs/autonomy-benchmark.md</code>. No forms, cookies, network requests, or privileged actions.</p>
 <p><a href="#main">Back to the top of the content</a></p>
 </div>
 </footer>

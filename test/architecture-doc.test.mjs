@@ -4,8 +4,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
-// Checks for docs/architecture.md: English only, one Mermaid system diagram, the required sections,
-// a valid module-status block whose code paths exist, and runtime paths that exist.
+// Checks for docs/architecture.md: English only, one Mermaid v2 system diagram, the required v2 and U/L/I/D
+// sections, no outdated v1 host-script claims, a valid module-status block, and runtime paths that exist.
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const doc = readFileSync(join(root, 'docs', 'architecture.md'), 'utf8');
@@ -15,35 +15,41 @@ test('architecture doc is English only', () => {
   assert.doesNotMatch(doc, CJK);
 });
 
-test('architecture doc has one Mermaid flowchart with the owner structure and status classes', () => {
+test('architecture doc has one Mermaid flowchart with the v2 structure, tiers, and status classes', () => {
   const blocks = [...doc.matchAll(/```mermaid\n([\s\S]*?)```/g)].map((m) => m[1]);
   assert.equal(blocks.length, 1);
   const [chart] = blocks;
   assert.match(chart, /^flowchart /);
-  for (const node of ['INTAKE', 'INBOX', 'PIPE', 'TIERS', 'APPROVAL', 'OUTBOX', 'IM', 'SCHED']) {
+  for (const node of ['HOST', 'CONTROL', 'LANES', 'TIERS', 'MIRROR', 'SUP', 'CHAT', 'UPGRADE', 'BENCH']) {
     assert.match(chart, new RegExp(`\\b${node}\\b`), node);
+  }
+  for (const stage of ['implement', 'local-check', 'pr', 'ci-wait', 'review', 'fix', 'merge']) {
+    assert.ok(chart.includes(stage), `stage ${stage} in diagram`);
   }
   for (const cls of ['impl', 'partial', 'lib', 'missing']) assert.match(chart, new RegExp(`classDef ${cls} `), cls);
 });
 
-test('architecture doc has the required sections', () => {
+test('architecture doc has the required v2 and U/L/I/D sections', () => {
   for (const heading of [
-    '## The daemon cycle',
-    '## Modules',
-    '## Decision rules: tiers and approval modes',
-    '## Execute by default, confirm, amend, roll back',
-    '### Rollback contract',
-    '### Owner reply flows',
-    '## Weak-model constraints',
-    '## Real failures and their mechanisms',
-    '## Production cutover plan',
+    '## System architecture',
+    '## Control plane and execution flow',
+    '### 1. Persistent supervisor session (`roundtable supervise`)',
+    '### 2. Lanes pipeline',
+    '### 3. Pin self-install and rollback',
+    '### 4. In-session unblocking and GitHub mirror',
+    '## U / L / I / D optimization logic',
+    '## Failure recovery',
+    '## Module status catalog',
   ]) assert.ok(doc.includes(`\n${heading}\n`), heading);
   for (const tier of ['auto-silent', 'auto-notify', 'approve-first']) assert.ok(doc.includes(`\`${tier}\``), tier);
+  for (const dim of ['**U — Unsupervised**', '**L — Self-loop**', '**I — Self-iteration**', '**D — Self-decision**']) {
+    assert.ok(doc.includes(dim), dim);
+  }
 });
 
-test('every real failure 1-14 has a row', () => {
-  const section = doc.split('## Real failures and their mechanisms')[1].split('\n## ')[0];
-  for (let n = 1; n <= 14; n++) assert.match(section, new RegExp(`^\\| ${n} \\|`, 'm'), `failure ${n}`);
+test('architecture doc has no outdated v1 host-script or cutover claims', () => {
+  const prose = doc.split('<!-- rt:module-status -->')[0];
+  assert.doesNotMatch(prose, /host\/rt-sched\.py|host\/rt-work\.sh|Production cutover plan|status\.tsv/);
 });
 
 test('module-status block is valid and its code paths exist', () => {
@@ -62,11 +68,8 @@ test('module-status block is valid and its code paths exist', () => {
 });
 
 test('runtime paths named in the doc exist', () => {
-  const paths = new Set([...doc.matchAll(/`((?:runtime|bin|scripts|deploy)\/[\w./-]+\.(?:mjs|json|service))`/g)].map((m) => m[1]));
-  // Files that this document names as future work.
-  const planned = new Set(['scripts/cutover-check.mjs']);
+  const paths = new Set([...doc.matchAll(/`((?:runtime|bin|scripts|deploy)\/[\w./-]+\.(?:ts|mjs|json|service))`/g)].map((m) => m[1]));
   for (const path of paths) {
-    if (planned.has(path)) continue;
     assert.ok(existsSync(join(root, path)), path);
   }
 });

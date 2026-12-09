@@ -1,17 +1,20 @@
 /** The supervisor agent session is the control plane. The wrapper only executes its directives. */
-import { appendFile, mkdir, readFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { createHarness, type HarnessAdapter } from './harness.ts';
-import type { LaneForge } from './lanes.ts';
+import { checksPhase, laneBranch, listedPaths, type IssueCard, type LaneForge } from './lanes.ts';
 import { loadGlobalConfig, loadProjectConfig, resolveSupervisorRole, type RoleConfig } from './project-config.ts';
 import {
   dataRoot,
   loadRegistry,
+  loadState,
   projectDir,
+  type LaneState,
   type ProjectRecord,
 } from './registry.ts';
 import { oneLine } from './redact.ts';
+import { childBody, type ChildSpec } from './split.ts';
 import {
   applyInboxResolutions,
   openSupervisorInbox,
@@ -26,11 +29,19 @@ import type { ProcessSpawn } from './types.ts';
 const ROLE_URL = new URL('./prompts/supervisor-session.md', import.meta.url);
 const TRANSCRIPT_LIMIT = 12;
 
+export const MAX_NEW_GO_PER_WAKE = 3;
+const SPLIT_BLOCKED_LABELS = new Set(['rt:deferred', 'rt:ask', 'rt:blocked']);
+const PROMOTE_BLOCKED_LABELS = new Set(['rt:deferred', 'rt:ask', 'rt:blocked', 'rt:hold', 'rt:wip', 'rt:go']);
+
 export type SupervisorAction =
   | { type: 'advance' }
   | { type: 'hold'; reason?: string }
   | { type: 'unblock'; issue: number; slug?: string; reply: string; by: string }
   | { type: 'block'; issue: number; slug?: string; reply: string; by: string }
+  | { type: 'create'; title: string; body: string; files: string[]; acceptance?: string; slug?: string }
+  | { type: 'split'; issue: number; slug?: string; children: ChildSpec[] }
+  | { type: 'promote'; issue: number; slug?: string }
+  | { type: 'remember'; note: string }
   | { type: 'upgrade'; sha: string; checkout?: string }
   | { type: 'restart' };
 
@@ -44,6 +55,7 @@ export type ControlWakeResult = {
   restart?: boolean;
   upgradeSha?: string;
   upgradeCheckout?: string;
+  skippedPromotes?: Array<{ issue: number; reason: string }>;
 };
 
 export type SupervisorBinding = {
@@ -58,6 +70,7 @@ export type ControlDeps = {
   spawn?: ProcessSpawn;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
+  stallMs?: number;
   binding?: SupervisorBinding;
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
   advance?: () => Promise<{ restart: boolean }>;
@@ -106,6 +119,46 @@ function normalizeAction(item: unknown): SupervisorAction | null {
       ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
     };
   }
+  if (row.type === 'promote') {
+    const issue = positiveInt(row.issue);
+    if (issue == null) return null;
+    return {
+      type: 'promote',
+      issue,
+      ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
+    };
+  }
+  if (row.type === 'create') {
+    const spec = normalizeIssueSpec(row);
+    if (!spec) return null;
+    return {
+      type: 'create',
+      ...spec,
+      ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
+    };
+  }
+  if (row.type === 'remember') {
+    const note = typeof row.note === 'string' && row.note.trim() ? oneLine(row.note, 500) : '';
+    if (!note) return null;
+    return { type: 'remember', note };
+  }
+  if (row.type === 'split') {
+    const issue = positiveInt(row.issue);
+    if (issue == null || !Array.isArray(row.children)) return null;
+    const children: ChildSpec[] = [];
+    for (const entry of row.children) {
+      if (!entry || typeof entry !== 'object') continue;
+      const spec = normalizeIssueSpec(entry as Record<string, unknown>);
+      if (spec) children.push(spec);
+    }
+    if (!children.length) return null;
+    return {
+      type: 'split',
+      issue,
+      children,
+      ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
+    };
+  }
   if (row.type === 'upgrade') {
     if (typeof row.sha !== 'string' || !/^[0-9a-f]{7,64}$/i.test(row.sha)) return null;
     return {
@@ -115,6 +168,21 @@ function normalizeAction(item: unknown): SupervisorAction | null {
     };
   }
   return null;
+}
+
+function normalizeIssueSpec(row: Record<string, unknown>): ChildSpec | null {
+  const title = typeof row.title === 'string' ? oneLine(row.title, 200) : '';
+  const body = typeof row.body === 'string' ? row.body.trim() : '';
+  const acceptance = typeof row.acceptance === 'string' && row.acceptance.trim()
+    ? row.acceptance.trim()
+    : undefined;
+  if (!title || (!body && !acceptance)) return null;
+  const files = Array.isArray(row.files)
+    ? row.files.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).map((f) => f.trim()).slice(0, 8)
+    : typeof row.files === 'string'
+      ? row.files.split(',').map((f) => f.trim()).filter(Boolean).slice(0, 8)
+      : [];
+  return { title, body, files, ...(acceptance ? { acceptance } : {}) };
 }
 
 function positiveInt(value: unknown): number | null {
@@ -130,6 +198,8 @@ export async function loadSupervisorRolePrompt(): Promise<string> {
 export function buildSupervisorPrompt(input: {
   role: string;
   status: string;
+  queueStatus?: string;
+  memory?: string;
   events: ControlEvent[];
   pending: SupervisorNotice[];
   transcript: string[];
@@ -147,26 +217,307 @@ export function buildSupervisorPrompt(input: {
     : '(none)';
   const transcript = input.transcript.length ? input.transcript.join('\n') : '(none)';
   const owner = input.ownerMessage?.trim() ? input.ownerMessage.trim() : '(none)';
-  return [
+  const sections = [
     input.role.trim(),
     '',
     `Mode: ${input.mode}`,
     '',
     'Lane status:',
     input.status.trim() || '(no projects)',
+  ];
+  if (input.queueStatus?.trim()) {
+    sections.push('', 'Queue status:', input.queueStatus.trim());
+  }
+  sections.push(
     '',
     'Events this wake:',
     events,
     '',
     'Pending blocks and asks:',
     pending,
+  );
+  if (input.memory?.trim()) {
+    sections.push('', 'Persistent memory:', input.memory.trim());
+  }
+  sections.push(
     '',
     'Recent session transcript:',
     transcript,
     '',
     'Owner message:',
     owner,
-  ].join('\n');
+  );
+  return sections.join('\n');
+}
+
+export type CandidateIssue = {
+  slug: string;
+  repo: string;
+  number: number;
+  title: string;
+  labels: string[];
+  dependencies?: string;
+};
+
+export const DEFAULT_STALL_MS = 30 * 60 * 1000;
+
+export type StalledLane = {
+  slug: string;
+  repo: string;
+  laneId: string;
+  issue: number;
+  stage: string;
+  stalledMs: number;
+};
+
+export type LaneStageRecord = {
+  signature: string;
+  since: number;
+};
+
+export type LaneStageMap = Record<string, LaneStageRecord>;
+
+export function resolveStallMs(deps: { stallMs?: number; env?: NodeJS.ProcessEnv } = {}): number {
+  if (typeof deps.stallMs === 'number' && Number.isFinite(deps.stallMs) && deps.stallMs > 0) {
+    return deps.stallMs;
+  }
+  const raw = deps.env?.ROUNDTABLE_STALL_MS;
+  if (raw != null && raw.trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_STALL_MS;
+}
+
+function laneStageSignature(lane: LaneState): string {
+  return `${lane.issue}:${lane.stage}:${lane.fixRound ?? 0}:${lane.pr ?? ''}:${lane.head ?? ''}`;
+}
+
+export async function readLaneStages(home: string): Promise<LaneStageMap> {
+  try {
+    const raw = JSON.parse(await readFile(join(dataRoot(home), 'supervisor-lane-stages.json'), 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const result: LaneStageMap = {};
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') continue;
+      const entry = value as Record<string, unknown>;
+      if (typeof entry.signature === 'string' && typeof entry.since === 'number' && Number.isFinite(entry.since)) {
+        result[key] = { signature: entry.signature, since: entry.since };
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+async function writeLaneStages(home: string, map: LaneStageMap): Promise<void> {
+  const dir = dataRoot(home);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'supervisor-lane-stages.json'), `${JSON.stringify(map, null, 2)}\n`, 'utf8');
+}
+
+export function evaluateLaneStall(
+  lane: LaneState,
+  prev: LaneStageRecord | undefined,
+  nowMs: number,
+  stallMs: number,
+): { stalled: boolean; stalledMs: number; next: LaneStageRecord | null } {
+  if (lane.issue == null || lane.stage === 'idle') {
+    return { stalled: false, stalledMs: 0, next: null };
+  }
+  const signature = laneStageSignature(lane);
+  let since: number;
+  if (prev && prev.signature === signature && Number.isFinite(prev.since)) {
+    since = prev.since;
+  } else if (!prev && lane.startedAt) {
+    const parsed = Date.parse(lane.startedAt);
+    since = Number.isFinite(parsed) && parsed <= nowMs ? parsed : nowMs;
+  } else {
+    since = nowMs;
+  }
+  const elapsedMs = Math.max(0, nowMs - since);
+  const stalled = elapsedMs >= stallMs;
+  return {
+    stalled,
+    stalledMs: stalled ? elapsedMs : 0,
+    next: { signature, since },
+  };
+}
+
+export type SupervisorSnapshot = {
+  fingerprint: string;
+  allLanesIdle: boolean;
+  goCount: number;
+  queueEmpty: boolean;
+  candidates: CandidateIssue[];
+  stalledLanes: StalledLane[];
+};
+
+export async function collectSupervisorSnapshot(
+  home: string,
+  deps: Pick<ControlDeps, 'openForge' | 'env' | 'now' | 'stallMs'> = {},
+): Promise<SupervisorSnapshot> {
+  const registry = await loadRegistry(home);
+  const pendingInbox = openSupervisorInbox(home, { now: deps.now }).pending();
+  const openForge = deps.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, deps.env));
+  const nowMs = deps.now?.() ?? Date.now();
+  const stallMs = resolveStallMs(deps);
+  const stageMap = await readLaneStages(home);
+  let stageMapDirty = false;
+  const activeStageKeys = new Set<string>();
+  let allLanesIdle = true;
+  let goCount = 0;
+  const candidates: CandidateIssue[] = [];
+  const stalledLanes: StalledLane[] = [];
+  const projectFingerprints: unknown[] = [];
+
+  for (const project of registry.projects) {
+    let config;
+    try {
+      config = await loadProjectConfig(project.checkout);
+    } catch {
+      config = undefined;
+    }
+    const state = await loadState(home, project.slug, config);
+
+    let forge: LaneForge | null = null;
+    try {
+      forge = await openForge(project);
+    } catch {
+      forge = null;
+    }
+
+    const requiredChecks = config?.requiredChecks ?? [];
+    const laneStates = await Promise.all(
+      state.lanes.map(async (lane) => {
+        if (lane.issue != null) allLanesIdle = false;
+        const stageKey = `${project.slug}:${lane.id}`;
+        activeStageKeys.add(stageKey);
+        const stall = evaluateLaneStall(lane, stageMap[stageKey], nowMs, stallMs);
+        if (stall.next) {
+          const prev = stageMap[stageKey];
+          if (!prev || prev.signature !== stall.next.signature || prev.since !== stall.next.since) {
+            stageMap[stageKey] = stall.next;
+            stageMapDirty = true;
+          }
+        } else if (stageMap[stageKey]) {
+          delete stageMap[stageKey];
+          stageMapDirty = true;
+        }
+        if (stall.stalled && lane.issue != null) {
+          stalledLanes.push({
+            slug: project.slug,
+            repo: `${project.owner}/${project.repo}`,
+            laneId: lane.id,
+            issue: lane.issue,
+            stage: lane.stage,
+            stalledMs: stall.stalledMs,
+          });
+        }
+        let ciPhase: 'pending' | 'red' | 'green' | null = null;
+        if (lane.issue != null && lane.pr != null && forge) {
+          try {
+            const headSha = lane.head ?? (await forge.findPull(laneBranch(lane.issue)))?.headSha ?? null;
+            if (headSha) {
+              ciPhase = checksPhase(await forge.checks(headSha), requiredChecks);
+            }
+          } catch {
+            ciPhase = null;
+          }
+        }
+        return {
+          id: lane.id,
+          issue: lane.issue ?? null,
+          stage: lane.stage ?? null,
+          pr: lane.pr ?? null,
+          ciPhase,
+          stalled: stall.stalled,
+        };
+      }),
+    );
+
+    let issues: IssueCard[] = [];
+    if (forge) {
+      try {
+        issues = await forge.listIssues();
+      } catch {
+        issues = [];
+      }
+    }
+
+    const openIssues = issues
+      .filter((row) => row.state === 'open')
+      .sort((a, b) => a.number - b.number);
+    for (const issue of openIssues) {
+      if (issue.labels.includes('rt:go')) {
+        goCount += 1;
+      } else if (!issue.labels.some((label) => PROMOTE_BLOCKED_LABELS.has(label))) {
+        const dependencies = extractDependenciesSection(issue.body);
+        candidates.push({
+          slug: project.slug,
+          repo: `${project.owner}/${project.repo}`,
+          number: issue.number,
+          title: issue.title,
+          labels: [...issue.labels].sort(),
+          ...(dependencies ? { dependencies } : {}),
+        });
+      }
+    }
+
+    projectFingerprints.push({
+      slug: project.slug,
+      pauseReason: state.pauseReason ?? null,
+      lanes: laneStates,
+      openIssues: openIssues.map((row) => ({
+        number: row.number,
+        labels: [...row.labels].sort(),
+      })),
+    });
+  }
+
+  for (const key of Object.keys(stageMap)) {
+    if (!activeStageKeys.has(key)) {
+      delete stageMap[key];
+      stageMapDirty = true;
+    }
+  }
+  if (stageMapDirty) {
+    await writeLaneStages(home, stageMap);
+  }
+
+  const fingerprint = JSON.stringify({
+    projects: projectFingerprints,
+    pending: pendingInbox.map((row) => `${row.id}:${row.kind}:${row.issue}`).sort(),
+  });
+  return {
+    fingerprint,
+    allLanesIdle,
+    goCount,
+    queueEmpty: allLanesIdle && goCount === 0,
+    candidates,
+    stalledLanes,
+  };
+}
+
+export function formatQueueStatus(snapshot: SupervisorSnapshot): string | undefined {
+  if (!snapshot.queueEmpty) return undefined;
+  const lines = [
+    'The rt:go queue is empty and all lanes are idle. Source work with `split` or `promote` instead of `hold` if candidate open issues exist.',
+    'Candidate open issues:',
+  ];
+  if (!snapshot.candidates.length) {
+    lines.push('(none)');
+  } else {
+    for (const item of snapshot.candidates.slice(0, 20)) {
+      const labels = item.labels.length ? `[${item.labels.join(', ')}]` : '[unlabeled]';
+      lines.push(`${item.repo} #${item.number} ${labels} ${oneLine(item.title, 140)}`);
+      if (item.dependencies) {
+        lines.push(`  Dependencies: ${oneLine(item.dependencies, 200)}`);
+      }
+    }
+  }
+  return lines.join('\n');
 }
 
 export async function loadSupervisorBinding(home: string, deps: ControlDeps = {}): Promise<SupervisorBinding> {
@@ -257,13 +608,59 @@ function bindingFromRole(role: RoleConfig, worktree: string, deps: ControlDeps, 
   };
 }
 
-type TranscriptLine = { role: 'owner' | 'supervisor'; text: string };
+export type TranscriptLine = { at?: string; role: 'owner' | 'supervisor'; text: string };
 
 function transcriptPath(home: string): string {
   return join(dataRoot(home), 'supervisor-session', 'transcript.jsonl');
 }
 
-async function readTranscript(home: string): Promise<TranscriptLine[]> {
+export function supervisorMemoryPath(home: string): string {
+  return join(dataRoot(home), 'supervisor-session', 'memory.md');
+}
+
+export async function readSupervisorMemory(home: string): Promise<string> {
+  try {
+    return (await readFile(supervisorMemoryPath(home), 'utf8')).trim();
+  } catch {
+    return '';
+  }
+}
+
+export async function appendSupervisorMemory(
+  home: string,
+  note: string,
+  now?: (() => number) | number,
+): Promise<void> {
+  const cleaned = oneLine(note, 500);
+  if (!cleaned) return;
+  const path = supervisorMemoryPath(home);
+  await mkdir(join(dataRoot(home), 'supervisor-session'), { recursive: true });
+  let existing = '';
+  try {
+    existing = await readFile(path, 'utf8');
+  } catch {
+    existing = '';
+  }
+  const existingNotes = new Set(
+    existing
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith('- '))
+      .map((line) => line.replace(/^- (?:\[\d{4}-\d{2}-\d{2}\]\s+)?/, '')),
+  );
+  if (existingNotes.has(cleaned)) return;
+  const ms = typeof now === 'function' ? now() : typeof now === 'number' ? now : Date.now();
+  const date = new Date(ms).toISOString().slice(0, 10);
+  const entry = `- [${date}] ${cleaned}\n`;
+  if (!existing.trim()) {
+    await appendFile(path, `# Supervisor Memory\n\n${entry}`);
+    return;
+  }
+  const prefix = existing.endsWith('\n') ? '' : '\n';
+  await appendFile(path, `${prefix}${entry}`);
+}
+
+export async function readTranscript(home: string): Promise<TranscriptLine[]> {
   try {
     const text = await readFile(transcriptPath(home), 'utf8');
     const lines: TranscriptLine[] = [];
@@ -272,7 +669,11 @@ async function readTranscript(home: string): Promise<TranscriptLine[]> {
       try {
         const parsed = JSON.parse(line) as TranscriptLine;
         if ((parsed.role === 'owner' || parsed.role === 'supervisor') && typeof parsed.text === 'string') {
-          lines.push({ role: parsed.role, text: parsed.text });
+          lines.push({
+            ...(typeof parsed.at === 'string' && parsed.at.trim() ? { at: parsed.at } : {}),
+            role: parsed.role,
+            text: parsed.text,
+          });
         }
       } catch {
         // torn or foreign line: skip, the journal is append-only
@@ -294,6 +695,29 @@ function formatTranscript(lines: TranscriptLine[]): string[] {
   return lines.slice(-TRANSCRIPT_LIMIT).map((line) => `${line.role}: ${oneLine(line.text, 500)}`);
 }
 
+function formatLocalTimestamp(at?: string): string {
+  if (!at) return '-';
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return at;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+export function formatChatHistory(lines: TranscriptLine[]): string {
+  if (!lines.length) return '';
+  let lastValidMs = 0;
+  const indexed = lines.map((line, index) => {
+    const parsed = line.at ? Date.parse(line.at) : Number.NaN;
+    const sortMs = Number.isFinite(parsed) ? parsed : lastValidMs;
+    if (Number.isFinite(parsed)) lastValidMs = parsed;
+    return { line, index, sortMs };
+  });
+  indexed.sort((a, b) => a.sortMs - b.sortMs || a.index - b.index);
+  return indexed
+    .map(({ line }) => `[${formatLocalTimestamp(line.at)}] ${line.role}: ${line.text}`)
+    .join('\n');
+}
+
 export async function executeSupervisorActions(
   actions: SupervisorAction[],
   input: {
@@ -302,13 +726,22 @@ export async function executeSupervisorActions(
     advance?: () => Promise<{ restart: boolean }>;
     openForge?: (project: ProjectRecord) => Promise<LaneForge>;
     env?: NodeJS.ProcessEnv;
+    maxNewGo?: number;
+    onNote?: (line: string) => void | Promise<void>;
   },
 ): Promise<ControlWakeResult> {
   let restart = false;
   let upgradeSha: string | undefined;
   let upgradeCheckout: string | undefined;
+  const maxNewGo = input.maxNewGo ?? MAX_NEW_GO_PER_WAKE;
+  let newGoCount = 0;
+  const skippedPromotes: Array<{ issue: number; reason: string }> = [];
+
   for (const action of actions) {
     if (action.type === 'hold') continue;
+    if (action.type === 'remember') {
+      await appendSupervisorMemory(input.home, action.note, input.now);
+    }
     if (action.type === 'restart') restart = true;
     if (action.type === 'upgrade') {
       upgradeSha = action.sha;
@@ -321,11 +754,255 @@ export async function executeSupervisorActions(
     if (action.type === 'unblock' || action.type === 'block') {
       await applySessionDecision(input.home, action, input);
     }
+    if (action.type === 'create') {
+      newGoCount += await applyCreate(input.home, action, input, maxNewGo - newGoCount);
+    }
+    if (action.type === 'split') {
+      newGoCount += await applySplit(input.home, action, input, maxNewGo - newGoCount);
+    }
+    if (action.type === 'promote') {
+      const outcome = await applyPromote(input.home, action, input, maxNewGo - newGoCount);
+      newGoCount += outcome.promoted;
+      if (outcome.skippedReason) {
+        skippedPromotes.push({ issue: action.issue, reason: outcome.skippedReason });
+      }
+    }
   }
   return {
     ...(restart ? { restart } : {}),
     ...(upgradeSha ? { upgradeSha, upgradeCheckout: upgradeCheckout ?? '' } : {}),
+    ...(skippedPromotes.length ? { skippedPromotes } : {}),
   };
+}
+
+function standaloneIssueBody(spec: ChildSpec): string {
+  const files = spec.files.length ? spec.files.join(', ') : listedPaths(spec.body).join(', ');
+  const acceptance = spec.acceptance?.trim() ?? '';
+  return [
+    files ? `Files: ${files}` : '',
+    acceptance ? `Acceptance: ${acceptance}` : '',
+    spec.body,
+  ].filter((line) => line !== '').join('\n');
+}
+
+async function applyCreate(
+  home: string,
+  action: Extract<SupervisorAction, { type: 'create' }>,
+  input: {
+    openForge?: (project: ProjectRecord) => Promise<LaneForge>;
+    env?: NodeJS.ProcessEnv;
+    onNote?: (line: string) => void | Promise<void>;
+  },
+  remainingCap: number,
+): Promise<number> {
+  if (remainingCap <= 0) return 0;
+  const registry = await loadRegistry(home);
+  const projects = registry.projects.filter((project) => !action.slug || project.slug === action.slug);
+  const openForge = input.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, input.env));
+  for (const project of projects) {
+    let forge: LaneForge;
+    try {
+      forge = await openForge(project);
+    } catch {
+      continue;
+    }
+    const res = await forge.createIssue({
+      title: action.title,
+      body: standaloneIssueBody(action),
+      labels: ['rt:go'],
+    });
+    await input.onNote?.(`created #${res.number}: ${action.title}`);
+    return 1;
+  }
+  return 0;
+}
+
+async function applySplit(
+  home: string,
+  action: Extract<SupervisorAction, { type: 'split' }>,
+  input: { openForge?: (project: ProjectRecord) => Promise<LaneForge>; env?: NodeJS.ProcessEnv },
+  remainingCap: number,
+): Promise<number> {
+  if (remainingCap <= 0) return 0;
+  const registry = await loadRegistry(home);
+  const projects = registry.projects.filter((project) => !action.slug || project.slug === action.slug);
+  const openForge = input.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, input.env));
+  for (const project of projects) {
+    let forge: LaneForge;
+    try {
+      forge = await openForge(project);
+    } catch {
+      continue;
+    }
+    const parent = (await forge.listIssues()).find((row) => row.number === action.issue && row.state === 'open');
+    if (!parent) continue;
+    if (parent.labels.some((label) => SPLIT_BLOCKED_LABELS.has(label))) return 0;
+    const created: number[] = [];
+    for (const child of action.children.slice(0, remainingCap)) {
+      const res = await forge.createIssue({
+        title: child.title,
+        body: childBody(parent.number, child),
+        labels: ['rt:go'],
+      });
+      created.push(res.number);
+    }
+    if (created.length) {
+      if (!parent.labels.includes('rt:hold')) {
+        await forge.addLabels(parent.number, ['rt:hold']);
+      }
+      if (parent.labels.includes('rt:go')) {
+        await forge.removeLabels(parent.number, ['rt:go']);
+      }
+      await forge.comment(parent.number, `Split into child issues: ${created.map((n) => `#${n}`).join(', ')}.`);
+    }
+    return created.length;
+  }
+  return 0;
+}
+
+const DEPENDENCY_LINE_RE = /^\s*(?:(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)?(?:\*\*|__|\*|_)?(?:depends on:?|blocked by:?)(?:\*\*|__|\*|_)?\s+(.+)$/i;
+const PREREQUISITE_LINE_RE = /^\s*(?:(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)(?:\*\*|__|\*|_)?(?:depends on|blocked by|prerequisite(?:s)?|requires?)\b|\b(?:depends on|blocked by|prerequisite(?:s)?|requires?)\b|^\s*(?:[-+*]|\d+[.)])\s+\[[ xX]\]\s+/i;
+const OPERATOR_EXAM_RE = /\b(?:operator[- ]run|exam)\b/i;
+const PASS_NEGATION_RE = /\b(?:not|no|never|un)\s*pass(?:ed)?\b|\bunpassed\b|\bfail(?:ed)?\b/i;
+const CHECKED_TASK_RE = /^\s*(?:[-+*]|\d+[.)])\s+\[[xX]\]\s+/;
+
+/** Extract the Dependencies section (or inline Dependencies line) from an issue body. */
+export function extractDependenciesSection(body = ''): string {
+  const headingMatch = /^#{1,6}\s+Dependencies\b[^\r\n]*\r?\n([\s\S]*?)(?=^#{1,6}\s+|(?![\s\S]))/im.exec(body);
+  if (headingMatch?.[1]?.trim()) return headingMatch[1].trim();
+  const inlineMatch = /^[ \t]*(?:\*\*|__)?Dependencies(?:\*\*|__)?\s*:\s*(.+)$/im.exec(body);
+  if (inlineMatch?.[1]?.trim()) return inlineMatch[1].trim();
+  return '';
+}
+
+/** Parse local `#N` dependency issue numbers from `Depends on` / `Blocked by` lines and the Dependencies section. */
+export function parseDependencyIssues(body = '', selfIssue?: number): number[] {
+  const found = new Set<number>();
+  const collectRefs = (text: string) => {
+    for (const match of text.matchAll(/(?<![\w./-])#(\d+)/g)) {
+      const num = Number(match[1]);
+      if (num > 0 && num !== selfIssue) found.add(num);
+    }
+  };
+  for (const line of body.split(/\r?\n/)) {
+    const match = DEPENDENCY_LINE_RE.exec(line);
+    if (match) collectRefs(match[1]);
+  }
+  const section = extractDependenciesSection(body);
+  if (section) collectRefs(section);
+  return [...found];
+}
+
+function lineRecordsPass(line: string, requireOperatorExamWord: boolean): boolean {
+  if (PASS_NEGATION_RE.test(line)) return false;
+  if (CHECKED_TASK_RE.test(line)) {
+    return !requireOperatorExamWord || OPERATOR_EXAM_RE.test(line);
+  }
+  const hasPassMarker = /\bpassed\b/i.test(line)
+    || /(?:status|verdict|result|operator[- ]run|exam)\s*:\s*pass(?:ed)?\b/i.test(line)
+    || /\(\s*pass(?:ed)?\s*\)/i.test(line);
+  if (!hasPassMarker) return false;
+  return !requireOperatorExamWord || OPERATOR_EXAM_RE.test(line);
+}
+
+/** Return operator-run or exam prerequisite lines from the body that have no pass recorded on the line itself. */
+export function parseUnpassedOperatorOrExamPrerequisites(body = ''): string[] {
+  const candidates = new Set<string>();
+  const section = extractDependenciesSection(body);
+  for (const line of section.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed && OPERATOR_EXAM_RE.test(trimmed)) candidates.add(trimmed);
+  }
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed && PREREQUISITE_LINE_RE.test(trimmed) && OPERATOR_EXAM_RE.test(trimmed)) {
+      candidates.add(trimmed);
+    }
+  }
+  return [...candidates].filter((line) => !lineRecordsPass(line, false));
+}
+
+function commentsRecordOperatorExamPass(comments: Array<{ body: string }>): boolean {
+  for (const comment of comments) {
+    for (const line of (comment.body ?? '').split(/\r?\n/)) {
+      if (lineRecordsPass(line, true)) return true;
+    }
+  }
+  return false;
+}
+
+async function recordPromoteSkip(
+  home: string,
+  reason: string,
+  onNote?: (line: string) => void | Promise<void>,
+): Promise<void> {
+  if (onNote) {
+    await onNote(reason);
+    return;
+  }
+  const dir = join(dataRoot(home), 'logs');
+  await mkdir(dir, { recursive: true });
+  await appendFile(join(dir, 'supervisor.log'), `${oneLine(reason, 500)}\n`);
+}
+
+async function applyPromote(
+  home: string,
+  action: Extract<SupervisorAction, { type: 'promote' }>,
+  input: {
+    openForge?: (project: ProjectRecord) => Promise<LaneForge>;
+    env?: NodeJS.ProcessEnv;
+    onNote?: (line: string) => void | Promise<void>;
+  },
+  remainingCap: number,
+): Promise<{ promoted: number; skippedReason?: string }> {
+  if (remainingCap <= 0) return { promoted: 0 };
+  const registry = await loadRegistry(home);
+  const projects = registry.projects.filter((project) => !action.slug || project.slug === action.slug);
+  const openForge = input.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, input.env));
+  for (const project of projects) {
+    let forge: LaneForge;
+    try {
+      forge = await openForge(project);
+    } catch {
+      continue;
+    }
+    const issues = await forge.listIssues();
+    const issue = issues.find((row) => row.number === action.issue && row.state === 'open');
+    if (!issue) continue;
+    if (issue.labels.some((label) => PROMOTE_BLOCKED_LABELS.has(label))) return { promoted: 0 };
+    const pr = await forge.findPull(laneBranch(issue.number));
+    if (pr && !pr.merged) return { promoted: 0 };
+
+    const deps = parseDependencyIssues(issue.body, issue.number);
+    if (deps.length) {
+      const openNumbers = new Set(issues.filter((row) => row.state === 'open').map((row) => row.number));
+      const openDeps = deps.filter((dep) => openNumbers.has(dep));
+      if (openDeps.length) {
+        const reason = `promote #${issue.number} skipped: open dependency ${openDeps.map((n) => `#${n}`).join(', ')}`;
+        await recordPromoteSkip(home, reason, input.onNote);
+        return { promoted: 0, skippedReason: reason };
+      }
+    }
+
+    const unpassedPrereqs = parseUnpassedOperatorOrExamPrerequisites(issue.body);
+    if (unpassedPrereqs.length) {
+      let comments: Array<{ body: string }> = [];
+      try {
+        comments = await forge.listComments(issue.number);
+      } catch {
+        comments = [];
+      }
+      if (!commentsRecordOperatorExamPass(comments)) {
+        const reason = `promote #${issue.number} skipped: unpassed operator-run/exam prerequisite (${oneLine(unpassedPrereqs[0], 120)})`;
+        await recordPromoteSkip(home, reason, input.onNote);
+        return { promoted: 0, skippedReason: reason };
+      }
+    }
+
+    await forge.addLabels(issue.number, ['rt:go']);
+    return { promoted: 1 };
+  }
+  return { promoted: 0 };
 }
 
 async function applySessionDecision(
@@ -448,9 +1125,11 @@ export async function runSupervisorChat(input: {
   await appendTranscript(input.home, 'owner', message);
   const role = await loadSupervisorRolePrompt();
   const prior = await readTranscript(input.home);
+  const memory = await readSupervisorMemory(input.home);
   const prompt = buildSupervisorPrompt({
     role,
     status: input.status ?? '',
+    memory,
     events: [],
     pending: inbox.pending(),
     transcript: formatTranscript(prior),
@@ -465,6 +1144,7 @@ export async function deliverSupervisorWake(input: {
   home: string;
   events: ControlEvent[];
   status: string;
+  queueStatus?: string;
   deps?: ControlDeps;
 }): Promise<ControlWakeResult> {
   const deps = input.deps ?? {};
@@ -483,9 +1163,13 @@ export async function deliverSupervisorWake(input: {
   await runner.startOrResume();
   const inbox = openSupervisorInbox(input.home, { now });
   const role = await loadSupervisorRolePrompt();
+  const queueStatus = input.queueStatus ?? formatQueueStatus(await collectSupervisorSnapshot(input.home, deps));
+  const memory = await readSupervisorMemory(input.home);
   const prompt = buildSupervisorPrompt({
     role,
     status: input.status,
+    queueStatus,
+    memory,
     events: input.events,
     pending: inbox.pending(),
     transcript: formatTranscript(await readTranscript(input.home)),
@@ -516,6 +1200,7 @@ async function finishTurn(
     advance: deps.advance,
     openForge: deps.openForge,
     env: deps.env,
+    onNote: deps.onNote,
   });
   return {
     sessionId: turn.session.sessionId,
@@ -547,7 +1232,11 @@ export function formatChatResult(result: ChatResult): string {
   for (const action of result.actions) {
     if (action.type === 'unblock' || action.type === 'block') {
       lines.push(`applied ${action.type} #${action.issue} by ${action.by}`);
-    } else if (action.type === 'advance') lines.push('applied advance');
+    } else if (action.type === 'create') lines.push(`applied create ${action.title}`);
+    else if (action.type === 'split') lines.push(`applied split #${action.issue} (${action.children.length} children)`);
+    else if (action.type === 'promote') lines.push(`applied promote #${action.issue}`);
+    else if (action.type === 'remember') lines.push('applied remember');
+    else if (action.type === 'advance') lines.push('applied advance');
     else if (action.type === 'hold') lines.push('applied hold');
     else if (action.type === 'upgrade') lines.push(`applied upgrade ${action.sha}`);
     else if (action.type === 'restart') lines.push('applied restart');
