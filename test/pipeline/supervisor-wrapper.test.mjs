@@ -7,6 +7,11 @@ import test from 'node:test';
 import { openInbox } from '../../runtime/inbox.ts';
 import { runProjectCycle } from '../../runtime/lanes.ts';
 import { addProject, emptyState, saveState, writePendingPin } from '../../runtime/registry.ts';
+import {
+  collectSupervisorSnapshot,
+  executeSupervisorActions,
+  formatQueueStatus,
+} from '../../runtime/supervisor-control.ts';
 import { supervise, UPGRADE_RESTART_EXIT } from '../../runtime/supervisor.ts';
 import { readActiveSha, recordSupervisedStart, writeActiveSha, writePreviousSha } from '../../runtime/upgrade.ts';
 
@@ -263,6 +268,165 @@ test('supervise skips no-op ticks when fingerprint is unchanged, delivers on que
       [`tick:${t0 + 600_000 + SIX_HOURS}`],
       ['ev-wake', `tick:${t0 + 1_200_000 + SIX_HOURS}`],
     ]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+function mockForge(issues, commentsByIssue = {}) {
+  return {
+    async listIssues() { return issues; },
+    async addLabels(number, labels) {
+      const row = issues.find((item) => item.number === number);
+      if (row) row.labels = [...new Set([...row.labels, ...labels])];
+    },
+    async removeLabels(number, labels) {
+      const row = issues.find((item) => item.number === number);
+      if (row) row.labels = row.labels.filter((label) => !labels.includes(label));
+    },
+    async comment() {},
+    async listComments(number) { return commentsByIssue[number] ?? []; },
+    async findPull() { return null; },
+    async defaultBranch() { return 'main'; },
+    async defaultHead() { return 'abc'; },
+    async checks() { return []; },
+    async failedLog() { return ''; },
+    async merge() {},
+    async openPull() { return { number: 1 }; },
+    async createIssue() { return { number: 99 }; },
+    async diff() { return ''; },
+  };
+}
+
+test('promote skips candidates with open dependencies and promotes once closed', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-deps-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const issues = [
+      { number: 10, title: 'Prereq', body: '', labels: [], state: 'open' },
+      { number: 11, title: 'Blocked by #10', body: '## Goal\nDo B\n\n## Dependencies\nDepends on #10', labels: [], state: 'open' },
+      { number: 12, title: 'List dep #10', body: '## Dependencies\n- #10\n- #99', labels: [], state: 'open' },
+    ];
+    const forge = mockForge(issues);
+
+    const first = await executeSupervisorActions(
+      [{ type: 'promote', issue: 11 }, { type: 'promote', issue: 12 }],
+      { home, openForge: async () => forge },
+    );
+    assert.equal(issues.find((i) => i.number === 11).labels.includes('rt:go'), false);
+    assert.equal(issues.find((i) => i.number === 12).labels.includes('rt:go'), false);
+    assert.equal(first.skippedPromotes?.length, 2);
+    assert.match(first.skippedPromotes[0].reason, /#11.*open dependency #10/i);
+    assert.match(first.skippedPromotes[1].reason, /#12.*open dependency #10/i);
+
+    const logText = readFileSync(join(home, '.roundtable', 'logs', 'supervisor.log'), 'utf8');
+    assert.match(logText, /promote #11 skipped: open dependency #10/);
+    assert.match(logText, /promote #12 skipped: open dependency #10/);
+
+    // Close #10 (#99 is not open either): now #11 and #12 can be promoted.
+    issues[0].state = 'closed';
+    const second = await executeSupervisorActions(
+      [{ type: 'promote', issue: 11 }, { type: 'promote', issue: 12 }],
+      { home, openForge: async () => forge },
+    );
+    assert.equal(issues.find((i) => i.number === 11).labels.includes('rt:go'), true);
+    assert.equal(issues.find((i) => i.number === 12).labels.includes('rt:go'), true);
+    assert.equal(second.skippedPromotes, undefined);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('promote skips candidates with unpassed operator-run or exam prerequisites and promotes once passed', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-exam-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const issues = [
+      { number: 20, title: 'Needs exam', body: '## Dependencies\n- 72-hour exam', labels: [], state: 'open' },
+      { number: 21, title: 'Needs operator-run', body: 'Depends on: operator-run smoke test', labels: [], state: 'open' },
+      { number: 22, title: 'Inline checked', body: '## Dependencies\n- [x] operator-run smoke test', labels: [], state: 'open' },
+    ];
+    const commentsByIssue = {
+      20: [{ body: '72-hour exam not passed yet', createdAt: '2026-12-01T00:00:00Z' }],
+    };
+    const forge = mockForge(issues, commentsByIssue);
+
+    const first = await executeSupervisorActions(
+      [{ type: 'promote', issue: 20 }, { type: 'promote', issue: 21 }, { type: 'promote', issue: 22 }],
+      { home, openForge: async () => forge },
+    );
+    assert.equal(issues.find((i) => i.number === 20).labels.includes('rt:go'), false);
+    assert.equal(issues.find((i) => i.number === 21).labels.includes('rt:go'), false);
+    assert.equal(issues.find((i) => i.number === 22).labels.includes('rt:go'), true);
+    assert.equal(first.skippedPromotes?.length, 2);
+    assert.match(first.skippedPromotes[0].reason, /unpassed operator-run\/exam prerequisite/i);
+    assert.match(first.skippedPromotes[1].reason, /unpassed operator-run\/exam prerequisite/i);
+
+    const logText = readFileSync(join(home, '.roundtable', 'logs', 'supervisor.log'), 'utf8');
+    assert.match(logText, /promote #20 skipped: unpassed operator-run\/exam prerequisite/);
+    assert.match(logText, /promote #21 skipped: unpassed operator-run\/exam prerequisite/);
+
+    // Record passes in comments for #20 and #21; both now promote.
+    commentsByIssue[20].push({ body: '72-hour exam passed', createdAt: '2026-12-02T00:00:00Z' });
+    commentsByIssue[21] = [{ body: 'operator-run: pass', createdAt: '2026-12-02T00:00:00Z' }];
+    await executeSupervisorActions(
+      [{ type: 'promote', issue: 20 }, { type: 'promote', issue: 21 }],
+      { home, openForge: async () => forge },
+    );
+    assert.equal(issues.find((i) => i.number === 20).labels.includes('rt:go'), true);
+    assert.equal(issues.find((i) => i.number === 21).labels.includes('rt:go'), true);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('supervisor candidate list includes Dependencies section and supervise logs promote skip reason', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-wrap-deps-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const issues = [
+      { number: 30, title: 'Open prereq', body: '', labels: [], state: 'open' },
+      {
+        number: 31,
+        title: 'Gated feature',
+        body: '## Goal\nShip it\n\n## Dependencies\nDepends on #30\n72h exam\n\n## Size estimate\nChanged lines: 10',
+        labels: ['enhancement'],
+        state: 'open',
+      },
+    ];
+    const forge = mockForge(issues);
+
+    const snapshot = await collectSupervisorSnapshot(home, { openForge: async () => forge });
+    const queueStatus = formatQueueStatus(snapshot);
+    assert.ok(queueStatus);
+    assert.match(queueStatus, /#31 \[enhancement\] Gated feature/);
+    assert.match(queueStatus, /Dependencies: Depends on #30 72h exam/);
+
+    const prompts = [];
+    const adapter = {
+      name: 'fake',
+      async runSession(opts) {
+        prompts.push(opts.prompt);
+        return {
+          ok: true,
+          text: '```roundtable-directives\n{"actions":[{"type":"promote","issue":31}]}\n```',
+          sessionId: 'sess-1',
+        };
+      },
+    };
+
+    const code = await supervise({
+      home,
+      once: true,
+      openForge: async () => forge,
+      supervisorBinding: { adapter, model: 'fake', worktree: home },
+    });
+    assert.equal(code, 0);
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /Dependencies: Depends on #30 72h exam/);
+    assert.equal(issues.find((i) => i.number === 31).labels.includes('rt:go'), false);
+    const logText = readFileSync(join(home, '.roundtable', 'logs', 'supervisor.log'), 'utf8');
+    assert.match(logText, /promote #31 skipped: open dependency #30/);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
