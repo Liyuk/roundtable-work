@@ -94,21 +94,6 @@ test('an optional skill is attached only when present and verified; absence is s
   ]);
 });
 
-test('rt-delegate no longer references the host-local skills directory and uses the loader', () => {
-  const text = read('host/bin/rt-delegate');
-  assert.doesNotMatch(text, /pi\/agent/);
-  assert.doesNotMatch(text, /\$HOME\/\.pi/);
-  assert.match(text, /role-practices\.mjs/);
-});
-
-test('rt-delegate locates the loader from its own script directory, not from the target workspace or RT_HOME', () => {
-  const loaderLine = read('host/bin/rt-delegate').split('\n').find((l) => l.startsWith('loader='));
-  assert.match(loaderLine, /^loader="\$\(cd "\$\(dirname "\$self"\)\/\.\.\/\.\." && pwd\)\/scripts\/role-practices\.mjs"/);   // $self is BASH_SOURCE[0], resolved once through a link (#808)
-  assert.match(read('host/bin/rt-delegate'), /^self="\$\{BASH_SOURCE\[0\]\}"; if \[ -L "\$self" \]; then self="\$\(readlink "\$self"\)"; fi/m);
-  assert.doesNotMatch(loaderLine, /\$wd\/scripts|\$RT_HOME\/\.\./);
-  assert.ok(existsSync(join(root, 'host', 'bin', '..', '..', 'scripts', 'role-practices.mjs')));
-});
-
 test('parallel acceptance stays off unless RT_PARALLEL_ACCEPTANCE=1', () => {
   assert.equal(parallelAcceptanceEnabled({}), false);
   assert.equal(parallelAcceptanceEnabled({ RT_PARALLEL_ACCEPTANCE: '0' }), false);

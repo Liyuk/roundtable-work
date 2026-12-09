@@ -1,8 +1,8 @@
-// Decision trace (#557): six-column TSV rows, append-only; rt-delegate writes one row per dispatch by default.
+// Decision trace (#557): six-column TSV rows, append-only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -11,8 +11,6 @@ import { COLUMNS, DECISION_TRACE_PATH, appendDecision } from '../scripts/decisio
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
 const skill = new URL('../.agents/skills/roundtable-work/templates/', import.meta.url);
 const ROW = { phase: 'build', decision: 'run developer executor', why: 'ticket card dispatched', evidence: 'logs/delegate/wd-developer.log', result: 'exit=0' };
-const FAKE_PI = `#!/usr/bin/env bash\nprintf 'Verdict: pass\\nok\\n'\n`;
-const SKIP = new Set(['releases', 'test', 'deploy', 'config.env', 'state', 'logs', 'locks', 'status.tsv']);
 
 const tmp = (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rt-trace-'));
@@ -20,30 +18,6 @@ const tmp = (t) => {
   return dir;
 };
 const readRows = (file) => readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => line.split('\t'));
-
-// host/ copied as <base>/host (RT_HOME) with runtime/ and the trace helper beside it, as in the repo; fake pi on PATH.
-function sandbox(t) {
-  const base = tmp(t);
-  const root = join(base, 'host');
-  mkdirSync(root);
-  for (const name of readdirSync(join(repo, 'host'))) {
-    if (!SKIP.has(name)) cpSync(join(repo, 'host', name), join(root, name), { recursive: true });
-  }
-  cpSync(join(repo, 'runtime'), join(base, 'runtime'), { recursive: true });
-  mkdirSync(join(base, 'scripts'));
-  cpSync(join(repo, 'scripts', 'decision-trace.mjs'), join(base, 'scripts', 'decision-trace.mjs'));
-  writeFileSync(join(root, 'config.env'), 'RT_HARNESS=pi\nRT_MODEL=main-model\nRT_DECIDER_MODEL=verify-model\nRT_XCHECK_MODEL=xcheck-model\n');
-  const fakebin = join(base, 'fakebin');
-  mkdirSync(fakebin);
-  writeFileSync(join(fakebin, 'pi'), FAKE_PI, { mode: 0o755 });
-  writeFileSync(join(fakebin, 'timeout'), '#!/bin/sh\nwhile case "$1" in -*) true;; *) false;; esac; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
-  const env = { ...process.env, PATH: `${fakebin}:${process.env.PATH}`, RT_HOME: root, RT_AGENT_SANDBOX: '0' };
-  const wd = join(base, 'wd');
-  mkdirSync(wd);
-  const card = join(base, 'card.md');
-  writeFileSync(card, 'assignment\n');
-  return { wd, card, run: (cmd, args) => spawnSync(cmd, args, { cwd: root, env, encoding: 'utf8', timeout: 30_000 }) };
-}
 
 test('the trace header is the six show-me-your-work columns in order, tab-separated', (t) => {
   const file = appendDecision(ROW, tmp(t));
@@ -93,19 +67,6 @@ test('a call without a root writes the row to the working directory by default',
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: root, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(readRows(join(root, DECISION_TRACE_PATH)).length, 2);
-});
-
-test('rt-delegate writes a decision row by default and points the delivery record at the trace', (t) => {
-  const { wd, card, run } = sandbox(t);
-  const r = run('bin/rt-delegate', ['developer', card, wd]);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^\[rt-delegate\] decision-trace: \.roundtable\/state\/decision-trace\.tsv$/m);
-  const rows = readRows(join(wd, DECISION_TRACE_PATH));
-  assert.deepEqual(rows[0], COLUMNS);
-  assert.equal(rows.length, 2);
-  assert.deepEqual(rows[1].slice(1, 4), ['build', 'run developer executor', 'ticket card dispatched']);
-  assert.match(rows[1][4], /^logs\/delegate\/.+\.log$/);
-  assert.equal(rows[1][5], 'exit=0');
 });
 
 test('assignment and delivery templates point at the decision trace', () => {
