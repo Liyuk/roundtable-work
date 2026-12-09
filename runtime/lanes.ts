@@ -79,6 +79,7 @@ export type LaneForge = {
   removeLabels(issue: number, labels: string[]): Promise<void>;
   comment(issue: number, body: string): Promise<void>;
   listComments(issue: number): Promise<Array<{ body: string; createdAt: string }>>;
+  closeIssue(issue: number): Promise<void>;
   findPull(branch: string): Promise<PullCard | null>;
   openPull(input: { branch: string; title: string; body: string }): Promise<{ number: number }>;
   checks(sha: string): Promise<CheckCard[]>;

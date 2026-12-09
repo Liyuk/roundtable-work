@@ -41,6 +41,7 @@ export type SupervisorAction =
   | { type: 'create'; title: string; body: string; files: string[]; acceptance?: string; slug?: string }
   | { type: 'split'; issue: number; slug?: string; children: ChildSpec[] }
   | { type: 'promote'; issue: number; slug?: string }
+  | { type: 'close'; issue: number; slug?: string; reason: string }
   | { type: 'remember'; note: string }
   | { type: 'upgrade'; sha: string; checkout?: string }
   | { type: 'restart' };
@@ -56,6 +57,7 @@ export type ControlWakeResult = {
   upgradeSha?: string;
   upgradeCheckout?: string;
   skippedPromotes?: Array<{ issue: number; reason: string }>;
+  skippedCloses?: Array<{ issue: number; reason: string }>;
 };
 
 export type SupervisorBinding = {
@@ -125,6 +127,17 @@ function normalizeAction(item: unknown): SupervisorAction | null {
     return {
       type: 'promote',
       issue,
+      ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
+    };
+  }
+  if (row.type === 'close') {
+    const issue = positiveInt(row.issue);
+    const reason = typeof row.reason === 'string' && row.reason.trim() ? oneLine(row.reason, 500) : '';
+    if (issue == null || !reason) return null;
+    return {
+      type: 'close',
+      issue,
+      reason,
       ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
     };
   }
@@ -736,6 +749,7 @@ export async function executeSupervisorActions(
   const maxNewGo = input.maxNewGo ?? MAX_NEW_GO_PER_WAKE;
   let newGoCount = 0;
   const skippedPromotes: Array<{ issue: number; reason: string }> = [];
+  const skippedCloses: Array<{ issue: number; reason: string }> = [];
 
   for (const action of actions) {
     if (action.type === 'hold') continue;
@@ -767,11 +781,18 @@ export async function executeSupervisorActions(
         skippedPromotes.push({ issue: action.issue, reason: outcome.skippedReason });
       }
     }
+    if (action.type === 'close') {
+      const outcome = await applyClose(input.home, action, input);
+      if (outcome.skippedReason) {
+        skippedCloses.push({ issue: action.issue, reason: outcome.skippedReason });
+      }
+    }
   }
   return {
     ...(restart ? { restart } : {}),
     ...(upgradeSha ? { upgradeSha, upgradeCheckout: upgradeCheckout ?? '' } : {}),
     ...(skippedPromotes.length ? { skippedPromotes } : {}),
+    ...(skippedCloses.length ? { skippedCloses } : {}),
   };
 }
 
@@ -1003,6 +1024,50 @@ async function applyPromote(
     return { promoted: 1 };
   }
   return { promoted: 0 };
+}
+
+async function applyClose(
+  home: string,
+  action: Extract<SupervisorAction, { type: 'close' }>,
+  input: {
+    openForge?: (project: ProjectRecord) => Promise<LaneForge>;
+    env?: NodeJS.ProcessEnv;
+    onNote?: (line: string) => void | Promise<void>;
+  },
+): Promise<{ skippedReason?: string }> {
+  const registry = await loadRegistry(home);
+  const projects = registry.projects.filter((project) => !action.slug || project.slug === action.slug);
+  const openForge = input.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, input.env));
+  for (const project of projects) {
+    let forge: LaneForge;
+    try {
+      forge = await openForge(project);
+    } catch {
+      continue;
+    }
+    const issues = await forge.listIssues();
+    const issue = issues.find((row) => row.number === action.issue);
+    if (!issue) continue;
+    if (issue.state !== 'open') return {};
+
+    let config;
+    try {
+      config = await loadProjectConfig(project.checkout);
+    } catch {
+      config = undefined;
+    }
+    const state = await loadState(home, project.slug, config);
+    if (state.lanes.some((lane) => lane.issue === action.issue)) {
+      const reason = `close #${issue.number} refused: active lane holds issue`;
+      await recordPromoteSkip(home, reason, input.onNote);
+      return { skippedReason: reason };
+    }
+
+    await forge.comment(issue.number, action.reason);
+    await forge.closeIssue(issue.number);
+    return {};
+  }
+  return {};
 }
 
 async function applySessionDecision(
