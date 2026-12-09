@@ -10,7 +10,12 @@ import { defaultProjectConfig } from '../../runtime/project-config.ts';
 import { addProject, emptyState, saveState } from '../../runtime/registry.ts';
 import { supervise } from '../../runtime/supervisor.ts';
 import { openSupervisorInbox } from '../../runtime/supervisor-inbox.ts';
-import { parseSupervisorDirectives, runSupervisorChat } from '../../runtime/supervisor-control.ts';
+import {
+  deliverSupervisorWake,
+  executeSupervisorActions,
+  parseSupervisorDirectives,
+  runSupervisorChat,
+} from '../../runtime/supervisor-control.ts';
 
 function tokens() {
   return { input: 1, output: 1, thinking: 0, cacheRead: 0, total: 2 };
@@ -282,5 +287,150 @@ test('lane block is surfaced to the session and an owner-proxy reply resumes it'
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(checkout, { recursive: true, force: true });
+  }
+});
+
+function fakeForge(initialIssues = [], pullsByBranch = {}) {
+  let nextNumber = 500;
+  const issues = initialIssues.map((row) => ({ ...row, labels: [...row.labels] }));
+  const comments = [];
+  const created = [];
+  return {
+    issues,
+    comments,
+    created,
+    forge: {
+      async listIssues() { return issues; },
+      async addLabels(number, labels) {
+        const issue = issues.find((row) => row.number === number);
+        if (!issue) return;
+        for (const label of labels) if (!issue.labels.includes(label)) issue.labels.push(label);
+      },
+      async removeLabels(number, labels) {
+        const issue = issues.find((row) => row.number === number);
+        if (!issue) return;
+        issue.labels = issue.labels.filter((label) => !labels.includes(label));
+      },
+      async comment(number, body) { comments.push({ number, body }); },
+      async listComments() { return []; },
+      async findPull(branch) { return pullsByBranch[branch] ?? null; },
+      async defaultBranch() { return 'main'; },
+      async defaultHead() { return 'abc'; },
+      async checks() { return []; },
+      async failedLog() { return ''; },
+      async merge() {},
+      async openPull() { return { number: 1 }; },
+      async createIssue(input) {
+        const number = nextNumber++;
+        const row = { number, title: input.title, body: input.body, labels: [...input.labels], state: 'open' };
+        issues.push(row);
+        created.push(row);
+        return { number };
+      },
+      async diff() { return ''; },
+    },
+  };
+}
+
+test('split and promote directives parse and execute with guards and wake cap', async () => {
+  const parsed = parseSupervisorDirectives([
+    '```roundtable-directives',
+    JSON.stringify({
+      actions: [
+        {
+          type: 'split',
+          issue: 864,
+          children: [
+            { title: 'Child 1', body: 'Do A', files: ['runtime/a.ts'], acceptance: 'test A passes' },
+            { title: 'Child 2', body: 'Do B', files: ['runtime/b.ts'], acceptance: 'test B passes' },
+          ],
+        },
+        { type: 'promote', issue: 842 },
+        { type: 'promote', issue: 843 },
+        { type: 'split', issue: 0, children: [{ title: 'bad', body: 'x' }] },
+        { type: 'promote', issue: -1 },
+      ],
+    }),
+    '```',
+  ].join('\n'));
+  assert.equal(parsed.length, 3);
+  assert.equal(parsed[0].type, 'split');
+  assert.equal(parsed[1].type, 'promote');
+  assert.equal(parsed[2].type, 'promote');
+
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-source-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const mock = fakeForge([
+      { number: 864, title: 'Parent req', body: 'Big req', labels: ['rt:requirement'], state: 'open' },
+      { number: 842, title: 'Feature A', body: 'Concrete', labels: ['enhancement'], state: 'open' },
+      { number: 843, title: 'Feature B', body: 'Concrete', labels: ['enhancement'], state: 'open' },
+      { number: 850, title: 'Held', body: 'Hold', labels: ['rt:hold'], state: 'open' },
+      { number: 851, title: 'Deferred', body: 'Later', labels: ['rt:deferred'], state: 'open' },
+      { number: 852, title: 'Blocked', body: 'Wait', labels: ['rt:blocked'], state: 'open' },
+      { number: 853, title: 'Has PR', body: 'In flight', labels: [], state: 'open' },
+    ], {
+      'rt/853': { number: 99, branch: 'rt/853', headSha: 'deadbeef', merged: false, body: '' },
+    });
+
+    // Split #864 (2 children) + promote #842 (3rd new rt:go) hits cap=3; #843 is capped out.
+    await executeSupervisorActions(parsed, { home, openForge: async () => mock.forge });
+    assert.equal(mock.created.length, 2);
+    assert.match(mock.created[0].body, /Parent: #864/);
+    assert.match(mock.created[0].body, /Files: runtime\/a\.ts/);
+    assert.match(mock.created[0].body, /Acceptance: test A passes/);
+    assert.deepEqual(mock.created[0].labels, ['rt:go']);
+    const parent = mock.issues.find((row) => row.number === 864);
+    assert.equal(parent.labels.includes('rt:hold'), true);
+    assert.equal(mock.issues.find((row) => row.number === 842).labels.includes('rt:go'), true);
+    assert.equal(mock.issues.find((row) => row.number === 843).labels.includes('rt:go'), false);
+
+    // Guards: skip held/deferred/blocked/open-PR for promote; hold does not block split of parent.
+    await executeSupervisorActions([
+      { type: 'promote', issue: 850 },
+      { type: 'promote', issue: 851 },
+      { type: 'promote', issue: 852 },
+      { type: 'promote', issue: 853 },
+    ], { home, openForge: async () => mock.forge });
+    for (const num of [850, 851, 852, 853]) {
+      assert.equal(mock.issues.find((row) => row.number === num).labels.includes('rt:go'), false);
+    }
+
+    await executeSupervisorActions([
+      { type: 'split', issue: 850, children: [{ title: 'From held parent', body: 'Details', files: ['runtime/c.ts'] }] },
+    ], { home, openForge: async () => mock.forge });
+    assert.equal(mock.created.length, 3);
+    assert.match(mock.created[2].body, /Parent: #850/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('wake prompt reports empty queue and lists candidate open issues', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-emptyq-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const mock = fakeForge([
+      { number: 864, title: 'Supervisor self-sourcing', body: 'Req', labels: ['rt:requirement'], state: 'open' },
+      { number: 842, title: 'Add D17 metric', body: 'Feature', labels: ['enhancement'], state: 'open' },
+      { number: 850, title: 'Deferred item', body: 'Later', labels: ['rt:deferred'], state: 'open' },
+      { number: 851, title: 'Held item', body: 'Hold', labels: ['rt:hold'], state: 'open' },
+    ]);
+    const harness = binding(() => fence([{ type: 'promote', issue: 842 }]));
+    await deliverSupervisorWake({
+      home,
+      events: [{ id: 'tick:1', kind: 'tick', body: {} }],
+      status: 'acme/widget\nlane 1  idle',
+      deps: { binding: harness.binding, openForge: async () => mock.forge },
+    });
+    const prompt = harness.calls[0].prompt;
+    assert.match(prompt, /queue is empty/i);
+    assert.match(prompt, /#864 \[rt:requirement\] Supervisor self-sourcing/);
+    assert.match(prompt, /#842 \[enhancement\] Add D17 metric/);
+    assert.doesNotMatch(prompt, /#850/);
+    assert.doesNotMatch(prompt, /#851/);
+    assert.equal(mock.issues.find((row) => row.number === 842).labels.includes('rt:go'), true);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });

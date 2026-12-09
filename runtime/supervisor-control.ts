@@ -3,15 +3,17 @@ import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { createHarness, type HarnessAdapter } from './harness.ts';
-import type { LaneForge } from './lanes.ts';
+import { laneBranch, type IssueCard, type LaneForge } from './lanes.ts';
 import { loadGlobalConfig, loadProjectConfig, resolveSupervisorRole, type RoleConfig } from './project-config.ts';
 import {
   dataRoot,
   loadRegistry,
+  loadState,
   projectDir,
   type ProjectRecord,
 } from './registry.ts';
 import { oneLine } from './redact.ts';
+import { childBody, type ChildSpec } from './split.ts';
 import {
   applyInboxResolutions,
   openSupervisorInbox,
@@ -26,11 +28,17 @@ import type { ProcessSpawn } from './types.ts';
 const ROLE_URL = new URL('./prompts/supervisor-session.md', import.meta.url);
 const TRANSCRIPT_LIMIT = 12;
 
+export const MAX_NEW_GO_PER_WAKE = 3;
+const SPLIT_BLOCKED_LABELS = new Set(['rt:deferred', 'rt:ask', 'rt:blocked']);
+const PROMOTE_BLOCKED_LABELS = new Set(['rt:deferred', 'rt:ask', 'rt:blocked', 'rt:hold', 'rt:wip', 'rt:go']);
+
 export type SupervisorAction =
   | { type: 'advance' }
   | { type: 'hold'; reason?: string }
   | { type: 'unblock'; issue: number; slug?: string; reply: string; by: string }
   | { type: 'block'; issue: number; slug?: string; reply: string; by: string }
+  | { type: 'split'; issue: number; slug?: string; children: ChildSpec[] }
+  | { type: 'promote'; issue: number; slug?: string }
   | { type: 'upgrade'; sha: string; checkout?: string }
   | { type: 'restart' };
 
@@ -106,6 +114,43 @@ function normalizeAction(item: unknown): SupervisorAction | null {
       ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
     };
   }
+  if (row.type === 'promote') {
+    const issue = positiveInt(row.issue);
+    if (issue == null) return null;
+    return {
+      type: 'promote',
+      issue,
+      ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
+    };
+  }
+  if (row.type === 'split') {
+    const issue = positiveInt(row.issue);
+    if (issue == null || !Array.isArray(row.children)) return null;
+    const children: ChildSpec[] = [];
+    for (const entry of row.children) {
+      if (!entry || typeof entry !== 'object') continue;
+      const child = entry as Record<string, unknown>;
+      const title = typeof child.title === 'string' ? oneLine(child.title, 200) : '';
+      const body = typeof child.body === 'string' ? child.body.trim() : '';
+      const acceptance = typeof child.acceptance === 'string' && child.acceptance.trim()
+        ? child.acceptance.trim()
+        : undefined;
+      if (!title || (!body && !acceptance)) continue;
+      const files = Array.isArray(child.files)
+        ? child.files.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).map((f) => f.trim()).slice(0, 8)
+        : typeof child.files === 'string'
+          ? child.files.split(',').map((f) => f.trim()).filter(Boolean).slice(0, 8)
+          : [];
+      children.push({ title, body, files, ...(acceptance ? { acceptance } : {}) });
+    }
+    if (!children.length) return null;
+    return {
+      type: 'split',
+      issue,
+      children,
+      ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
+    };
+  }
   if (row.type === 'upgrade') {
     if (typeof row.sha !== 'string' || !/^[0-9a-f]{7,64}$/i.test(row.sha)) return null;
     return {
@@ -130,6 +175,7 @@ export async function loadSupervisorRolePrompt(): Promise<string> {
 export function buildSupervisorPrompt(input: {
   role: string;
   status: string;
+  queueStatus?: string;
   events: ControlEvent[];
   pending: SupervisorNotice[];
   transcript: string[];
@@ -147,13 +193,18 @@ export function buildSupervisorPrompt(input: {
     : '(none)';
   const transcript = input.transcript.length ? input.transcript.join('\n') : '(none)';
   const owner = input.ownerMessage?.trim() ? input.ownerMessage.trim() : '(none)';
-  return [
+  const sections = [
     input.role.trim(),
     '',
     `Mode: ${input.mode}`,
     '',
     'Lane status:',
     input.status.trim() || '(no projects)',
+  ];
+  if (input.queueStatus?.trim()) {
+    sections.push('', 'Queue status:', input.queueStatus.trim());
+  }
+  sections.push(
     '',
     'Events this wake:',
     events,
@@ -166,7 +217,120 @@ export function buildSupervisorPrompt(input: {
     '',
     'Owner message:',
     owner,
-  ].join('\n');
+  );
+  return sections.join('\n');
+}
+
+export type CandidateIssue = {
+  slug: string;
+  repo: string;
+  number: number;
+  title: string;
+  labels: string[];
+};
+
+export type SupervisorSnapshot = {
+  fingerprint: string;
+  allLanesIdle: boolean;
+  goCount: number;
+  queueEmpty: boolean;
+  candidates: CandidateIssue[];
+};
+
+export async function collectSupervisorSnapshot(
+  home: string,
+  deps: Pick<ControlDeps, 'openForge' | 'env' | 'now'> = {},
+): Promise<SupervisorSnapshot> {
+  const registry = await loadRegistry(home);
+  const pendingInbox = openSupervisorInbox(home, { now: deps.now }).pending();
+  const openForge = deps.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, deps.env));
+  let allLanesIdle = true;
+  let goCount = 0;
+  const candidates: CandidateIssue[] = [];
+  const projectFingerprints: unknown[] = [];
+
+  for (const project of registry.projects) {
+    let config;
+    try {
+      config = await loadProjectConfig(project.checkout);
+    } catch {
+      config = undefined;
+    }
+    const state = await loadState(home, project.slug, config);
+    const laneStates = state.lanes.map((lane) => {
+      if (lane.issue != null) allLanesIdle = false;
+      return {
+        id: lane.id,
+        issue: lane.issue ?? null,
+        stage: lane.stage ?? null,
+        pr: lane.pr ?? null,
+      };
+    });
+
+    let issues: IssueCard[] = [];
+    try {
+      const forge = await openForge(project);
+      issues = await forge.listIssues();
+    } catch {
+      issues = [];
+    }
+
+    const openIssues = issues
+      .filter((row) => row.state === 'open')
+      .sort((a, b) => a.number - b.number);
+    for (const issue of openIssues) {
+      if (issue.labels.includes('rt:go')) {
+        goCount += 1;
+      } else if (!issue.labels.some((label) => PROMOTE_BLOCKED_LABELS.has(label))) {
+        candidates.push({
+          slug: project.slug,
+          repo: `${project.owner}/${project.repo}`,
+          number: issue.number,
+          title: issue.title,
+          labels: [...issue.labels].sort(),
+        });
+      }
+    }
+
+    projectFingerprints.push({
+      slug: project.slug,
+      pauseReason: state.pauseReason ?? null,
+      lanes: laneStates,
+      openIssues: openIssues.map((row) => ({
+        number: row.number,
+        labels: [...row.labels].sort(),
+      })),
+    });
+  }
+
+  const fingerprint = JSON.stringify({
+    projects: projectFingerprints,
+    pending: pendingInbox.map((row) => `${row.id}:${row.kind}:${row.issue}`).sort(),
+  });
+  return {
+    fingerprint,
+    allLanesIdle,
+    goCount,
+    queueEmpty: allLanesIdle && goCount === 0,
+    candidates,
+  };
+}
+
+export function formatQueueStatus(snapshot: SupervisorSnapshot): string | undefined {
+  if (!snapshot.queueEmpty) return undefined;
+  const lines = [
+    'The rt:go queue is empty and all lanes are idle. Source work with `split` or `promote` instead of `hold` if candidate open issues exist.',
+    'Candidate open issues:',
+  ];
+  if (!snapshot.candidates.length) {
+    lines.push('(none)');
+  } else {
+    for (const item of snapshot.candidates.slice(0, 20)) {
+      const labels = item.labels.length ? `[${item.labels.join(', ')}]` : '[unlabeled]';
+      lines.push(`${item.repo} #${item.number} ${labels} ${oneLine(item.title, 140)}`);
+    }
+  }
+  return lines.join('\n');
 }
 
 export async function loadSupervisorBinding(home: string, deps: ControlDeps = {}): Promise<SupervisorBinding> {
@@ -302,11 +466,15 @@ export async function executeSupervisorActions(
     advance?: () => Promise<{ restart: boolean }>;
     openForge?: (project: ProjectRecord) => Promise<LaneForge>;
     env?: NodeJS.ProcessEnv;
+    maxNewGo?: number;
   },
 ): Promise<ControlWakeResult> {
   let restart = false;
   let upgradeSha: string | undefined;
   let upgradeCheckout: string | undefined;
+  const maxNewGo = input.maxNewGo ?? MAX_NEW_GO_PER_WAKE;
+  let newGoCount = 0;
+
   for (const action of actions) {
     if (action.type === 'hold') continue;
     if (action.type === 'restart') restart = true;
@@ -321,11 +489,88 @@ export async function executeSupervisorActions(
     if (action.type === 'unblock' || action.type === 'block') {
       await applySessionDecision(input.home, action, input);
     }
+    if (action.type === 'split') {
+      newGoCount += await applySplit(input.home, action, input, maxNewGo - newGoCount);
+    }
+    if (action.type === 'promote') {
+      newGoCount += await applyPromote(input.home, action, input, maxNewGo - newGoCount);
+    }
   }
   return {
     ...(restart ? { restart } : {}),
     ...(upgradeSha ? { upgradeSha, upgradeCheckout: upgradeCheckout ?? '' } : {}),
   };
+}
+
+async function applySplit(
+  home: string,
+  action: Extract<SupervisorAction, { type: 'split' }>,
+  input: { openForge?: (project: ProjectRecord) => Promise<LaneForge>; env?: NodeJS.ProcessEnv },
+  remainingCap: number,
+): Promise<number> {
+  if (remainingCap <= 0) return 0;
+  const registry = await loadRegistry(home);
+  const projects = registry.projects.filter((project) => !action.slug || project.slug === action.slug);
+  const openForge = input.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, input.env));
+  for (const project of projects) {
+    let forge: LaneForge;
+    try {
+      forge = await openForge(project);
+    } catch {
+      continue;
+    }
+    const parent = (await forge.listIssues()).find((row) => row.number === action.issue && row.state === 'open');
+    if (!parent) continue;
+    if (parent.labels.some((label) => SPLIT_BLOCKED_LABELS.has(label))) return 0;
+    const created: number[] = [];
+    for (const child of action.children.slice(0, remainingCap)) {
+      const res = await forge.createIssue({
+        title: child.title,
+        body: childBody(parent.number, child),
+        labels: ['rt:go'],
+      });
+      created.push(res.number);
+    }
+    if (created.length) {
+      if (!parent.labels.includes('rt:hold')) {
+        await forge.addLabels(parent.number, ['rt:hold']);
+      }
+      if (parent.labels.includes('rt:go')) {
+        await forge.removeLabels(parent.number, ['rt:go']);
+      }
+      await forge.comment(parent.number, `Split into child issues: ${created.map((n) => `#${n}`).join(', ')}.`);
+    }
+    return created.length;
+  }
+  return 0;
+}
+
+async function applyPromote(
+  home: string,
+  action: Extract<SupervisorAction, { type: 'promote' }>,
+  input: { openForge?: (project: ProjectRecord) => Promise<LaneForge>; env?: NodeJS.ProcessEnv },
+  remainingCap: number,
+): Promise<number> {
+  if (remainingCap <= 0) return 0;
+  const registry = await loadRegistry(home);
+  const projects = registry.projects.filter((project) => !action.slug || project.slug === action.slug);
+  const openForge = input.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, input.env));
+  for (const project of projects) {
+    let forge: LaneForge;
+    try {
+      forge = await openForge(project);
+    } catch {
+      continue;
+    }
+    const issue = (await forge.listIssues()).find((row) => row.number === action.issue && row.state === 'open');
+    if (!issue) continue;
+    if (issue.labels.some((label) => PROMOTE_BLOCKED_LABELS.has(label))) return 0;
+    const pr = await forge.findPull(laneBranch(issue.number));
+    if (pr && !pr.merged) return 0;
+    await forge.addLabels(issue.number, ['rt:go']);
+    return 1;
+  }
+  return 0;
 }
 
 async function applySessionDecision(
@@ -465,6 +710,7 @@ export async function deliverSupervisorWake(input: {
   home: string;
   events: ControlEvent[];
   status: string;
+  queueStatus?: string;
   deps?: ControlDeps;
 }): Promise<ControlWakeResult> {
   const deps = input.deps ?? {};
@@ -483,9 +729,11 @@ export async function deliverSupervisorWake(input: {
   await runner.startOrResume();
   const inbox = openSupervisorInbox(input.home, { now });
   const role = await loadSupervisorRolePrompt();
+  const queueStatus = input.queueStatus ?? formatQueueStatus(await collectSupervisorSnapshot(input.home, deps));
   const prompt = buildSupervisorPrompt({
     role,
     status: input.status,
+    queueStatus,
     events: input.events,
     pending: inbox.pending(),
     transcript: formatTranscript(await readTranscript(input.home)),
@@ -547,7 +795,9 @@ export function formatChatResult(result: ChatResult): string {
   for (const action of result.actions) {
     if (action.type === 'unblock' || action.type === 'block') {
       lines.push(`applied ${action.type} #${action.issue} by ${action.by}`);
-    } else if (action.type === 'advance') lines.push('applied advance');
+    } else if (action.type === 'split') lines.push(`applied split #${action.issue} (${action.children.length} children)`);
+    else if (action.type === 'promote') lines.push(`applied promote #${action.issue}`);
+    else if (action.type === 'advance') lines.push('applied advance');
     else if (action.type === 'hold') lines.push('applied hold');
     else if (action.type === 'upgrade') lines.push(`applied upgrade ${action.sha}`);
     else if (action.type === 'restart') lines.push('applied restart');
