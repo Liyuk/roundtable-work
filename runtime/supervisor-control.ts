@@ -3,7 +3,7 @@ import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { createHarness, type HarnessAdapter } from './harness.ts';
-import { laneBranch, type IssueCard, type LaneForge } from './lanes.ts';
+import { checksPhase, laneBranch, type IssueCard, type LaneForge } from './lanes.ts';
 import { loadGlobalConfig, loadProjectConfig, resolveSupervisorRole, type RoleConfig } from './project-config.ts';
 import {
   dataRoot,
@@ -257,22 +257,46 @@ export async function collectSupervisorSnapshot(
       config = undefined;
     }
     const state = await loadState(home, project.slug, config);
-    const laneStates = state.lanes.map((lane) => {
-      if (lane.issue != null) allLanesIdle = false;
-      return {
-        id: lane.id,
-        issue: lane.issue ?? null,
-        stage: lane.stage ?? null,
-        pr: lane.pr ?? null,
-      };
-    });
+
+    let forge: LaneForge | null = null;
+    try {
+      forge = await openForge(project);
+    } catch {
+      forge = null;
+    }
+
+    const requiredChecks = config?.requiredChecks ?? [];
+    const laneStates = await Promise.all(
+      state.lanes.map(async (lane) => {
+        if (lane.issue != null) allLanesIdle = false;
+        let ciPhase: 'pending' | 'red' | 'green' | null = null;
+        if (lane.issue != null && lane.pr != null && forge) {
+          try {
+            const headSha = lane.head ?? (await forge.findPull(laneBranch(lane.issue)))?.headSha ?? null;
+            if (headSha) {
+              ciPhase = checksPhase(await forge.checks(headSha), requiredChecks);
+            }
+          } catch {
+            ciPhase = null;
+          }
+        }
+        return {
+          id: lane.id,
+          issue: lane.issue ?? null,
+          stage: lane.stage ?? null,
+          pr: lane.pr ?? null,
+          ciPhase,
+        };
+      }),
+    );
 
     let issues: IssueCard[] = [];
-    try {
-      const forge = await openForge(project);
-      issues = await forge.listIssues();
-    } catch {
-      issues = [];
+    if (forge) {
+      try {
+        issues = await forge.listIssues();
+      } catch {
+        issues = [];
+      }
     }
 
     const openIssues = issues
