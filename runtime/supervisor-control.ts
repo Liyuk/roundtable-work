@@ -1,5 +1,5 @@
 /** The supervisor agent session is the control plane. The wrapper only executes its directives. */
-import { appendFile, mkdir, readFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { createHarness, type HarnessAdapter } from './harness.ts';
@@ -10,6 +10,7 @@ import {
   loadRegistry,
   loadState,
   projectDir,
+  type LaneState,
   type ProjectRecord,
 } from './registry.ts';
 import { oneLine } from './redact.ts';
@@ -40,6 +41,7 @@ export type SupervisorAction =
   | { type: 'create'; title: string; body: string; files: string[]; acceptance?: string; slug?: string }
   | { type: 'split'; issue: number; slug?: string; children: ChildSpec[] }
   | { type: 'promote'; issue: number; slug?: string }
+  | { type: 'remember'; note: string }
   | { type: 'upgrade'; sha: string; checkout?: string }
   | { type: 'restart' };
 
@@ -68,6 +70,7 @@ export type ControlDeps = {
   spawn?: ProcessSpawn;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
+  stallMs?: number;
   binding?: SupervisorBinding;
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
   advance?: () => Promise<{ restart: boolean }>;
@@ -134,6 +137,11 @@ function normalizeAction(item: unknown): SupervisorAction | null {
       ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
     };
   }
+  if (row.type === 'remember') {
+    const note = typeof row.note === 'string' && row.note.trim() ? oneLine(row.note, 500) : '';
+    if (!note) return null;
+    return { type: 'remember', note };
+  }
   if (row.type === 'split') {
     const issue = positiveInt(row.issue);
     if (issue == null || !Array.isArray(row.children)) return null;
@@ -191,6 +199,7 @@ export function buildSupervisorPrompt(input: {
   role: string;
   status: string;
   queueStatus?: string;
+  memory?: string;
   events: ControlEvent[];
   pending: SupervisorNotice[];
   transcript: string[];
@@ -226,6 +235,11 @@ export function buildSupervisorPrompt(input: {
     '',
     'Pending blocks and asks:',
     pending,
+  );
+  if (input.memory?.trim()) {
+    sections.push('', 'Persistent memory:', input.memory.trim());
+  }
+  sections.push(
     '',
     'Recent session transcript:',
     transcript,
@@ -245,24 +259,117 @@ export type CandidateIssue = {
   dependencies?: string;
 };
 
+export const DEFAULT_STALL_MS = 30 * 60 * 1000;
+
+export type StalledLane = {
+  slug: string;
+  repo: string;
+  laneId: string;
+  issue: number;
+  stage: string;
+  stalledMs: number;
+};
+
+export type LaneStageRecord = {
+  signature: string;
+  since: number;
+};
+
+export type LaneStageMap = Record<string, LaneStageRecord>;
+
+export function resolveStallMs(deps: { stallMs?: number; env?: NodeJS.ProcessEnv } = {}): number {
+  if (typeof deps.stallMs === 'number' && Number.isFinite(deps.stallMs) && deps.stallMs > 0) {
+    return deps.stallMs;
+  }
+  const raw = deps.env?.ROUNDTABLE_STALL_MS;
+  if (raw != null && raw.trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_STALL_MS;
+}
+
+function laneStageSignature(lane: LaneState): string {
+  return `${lane.issue}:${lane.stage}:${lane.fixRound ?? 0}:${lane.pr ?? ''}:${lane.head ?? ''}`;
+}
+
+export async function readLaneStages(home: string): Promise<LaneStageMap> {
+  try {
+    const raw = JSON.parse(await readFile(join(dataRoot(home), 'supervisor-lane-stages.json'), 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const result: LaneStageMap = {};
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') continue;
+      const entry = value as Record<string, unknown>;
+      if (typeof entry.signature === 'string' && typeof entry.since === 'number' && Number.isFinite(entry.since)) {
+        result[key] = { signature: entry.signature, since: entry.since };
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+async function writeLaneStages(home: string, map: LaneStageMap): Promise<void> {
+  const dir = dataRoot(home);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'supervisor-lane-stages.json'), `${JSON.stringify(map, null, 2)}\n`, 'utf8');
+}
+
+export function evaluateLaneStall(
+  lane: LaneState,
+  prev: LaneStageRecord | undefined,
+  nowMs: number,
+  stallMs: number,
+): { stalled: boolean; stalledMs: number; next: LaneStageRecord | null } {
+  if (lane.issue == null || lane.stage === 'idle') {
+    return { stalled: false, stalledMs: 0, next: null };
+  }
+  const signature = laneStageSignature(lane);
+  let since: number;
+  if (prev && prev.signature === signature && Number.isFinite(prev.since)) {
+    since = prev.since;
+  } else if (!prev && lane.startedAt) {
+    const parsed = Date.parse(lane.startedAt);
+    since = Number.isFinite(parsed) && parsed <= nowMs ? parsed : nowMs;
+  } else {
+    since = nowMs;
+  }
+  const elapsedMs = Math.max(0, nowMs - since);
+  const stalled = elapsedMs >= stallMs;
+  return {
+    stalled,
+    stalledMs: stalled ? elapsedMs : 0,
+    next: { signature, since },
+  };
+}
+
 export type SupervisorSnapshot = {
   fingerprint: string;
   allLanesIdle: boolean;
   goCount: number;
   queueEmpty: boolean;
   candidates: CandidateIssue[];
+  stalledLanes: StalledLane[];
 };
 
 export async function collectSupervisorSnapshot(
   home: string,
-  deps: Pick<ControlDeps, 'openForge' | 'env' | 'now'> = {},
+  deps: Pick<ControlDeps, 'openForge' | 'env' | 'now' | 'stallMs'> = {},
 ): Promise<SupervisorSnapshot> {
   const registry = await loadRegistry(home);
   const pendingInbox = openSupervisorInbox(home, { now: deps.now }).pending();
   const openForge = deps.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, deps.env));
+  const nowMs = deps.now?.() ?? Date.now();
+  const stallMs = resolveStallMs(deps);
+  const stageMap = await readLaneStages(home);
+  let stageMapDirty = false;
+  const activeStageKeys = new Set<string>();
   let allLanesIdle = true;
   let goCount = 0;
   const candidates: CandidateIssue[] = [];
+  const stalledLanes: StalledLane[] = [];
   const projectFingerprints: unknown[] = [];
 
   for (const project of registry.projects) {
@@ -285,6 +392,29 @@ export async function collectSupervisorSnapshot(
     const laneStates = await Promise.all(
       state.lanes.map(async (lane) => {
         if (lane.issue != null) allLanesIdle = false;
+        const stageKey = `${project.slug}:${lane.id}`;
+        activeStageKeys.add(stageKey);
+        const stall = evaluateLaneStall(lane, stageMap[stageKey], nowMs, stallMs);
+        if (stall.next) {
+          const prev = stageMap[stageKey];
+          if (!prev || prev.signature !== stall.next.signature || prev.since !== stall.next.since) {
+            stageMap[stageKey] = stall.next;
+            stageMapDirty = true;
+          }
+        } else if (stageMap[stageKey]) {
+          delete stageMap[stageKey];
+          stageMapDirty = true;
+        }
+        if (stall.stalled && lane.issue != null) {
+          stalledLanes.push({
+            slug: project.slug,
+            repo: `${project.owner}/${project.repo}`,
+            laneId: lane.id,
+            issue: lane.issue,
+            stage: lane.stage,
+            stalledMs: stall.stalledMs,
+          });
+        }
         let ciPhase: 'pending' | 'red' | 'green' | null = null;
         if (lane.issue != null && lane.pr != null && forge) {
           try {
@@ -302,6 +432,7 @@ export async function collectSupervisorSnapshot(
           stage: lane.stage ?? null,
           pr: lane.pr ?? null,
           ciPhase,
+          stalled: stall.stalled,
         };
       }),
     );
@@ -345,6 +476,16 @@ export async function collectSupervisorSnapshot(
     });
   }
 
+  for (const key of Object.keys(stageMap)) {
+    if (!activeStageKeys.has(key)) {
+      delete stageMap[key];
+      stageMapDirty = true;
+    }
+  }
+  if (stageMapDirty) {
+    await writeLaneStages(home, stageMap);
+  }
+
   const fingerprint = JSON.stringify({
     projects: projectFingerprints,
     pending: pendingInbox.map((row) => `${row.id}:${row.kind}:${row.issue}`).sort(),
@@ -355,6 +496,7 @@ export async function collectSupervisorSnapshot(
     goCount,
     queueEmpty: allLanesIdle && goCount === 0,
     candidates,
+    stalledLanes,
   };
 }
 
@@ -472,6 +614,52 @@ function transcriptPath(home: string): string {
   return join(dataRoot(home), 'supervisor-session', 'transcript.jsonl');
 }
 
+export function supervisorMemoryPath(home: string): string {
+  return join(dataRoot(home), 'supervisor-session', 'memory.md');
+}
+
+export async function readSupervisorMemory(home: string): Promise<string> {
+  try {
+    return (await readFile(supervisorMemoryPath(home), 'utf8')).trim();
+  } catch {
+    return '';
+  }
+}
+
+export async function appendSupervisorMemory(
+  home: string,
+  note: string,
+  now?: (() => number) | number,
+): Promise<void> {
+  const cleaned = oneLine(note, 500);
+  if (!cleaned) return;
+  const path = supervisorMemoryPath(home);
+  await mkdir(join(dataRoot(home), 'supervisor-session'), { recursive: true });
+  let existing = '';
+  try {
+    existing = await readFile(path, 'utf8');
+  } catch {
+    existing = '';
+  }
+  const existingNotes = new Set(
+    existing
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith('- '))
+      .map((line) => line.replace(/^- (?:\[\d{4}-\d{2}-\d{2}\]\s+)?/, '')),
+  );
+  if (existingNotes.has(cleaned)) return;
+  const ms = typeof now === 'function' ? now() : typeof now === 'number' ? now : Date.now();
+  const date = new Date(ms).toISOString().slice(0, 10);
+  const entry = `- [${date}] ${cleaned}\n`;
+  if (!existing.trim()) {
+    await appendFile(path, `# Supervisor Memory\n\n${entry}`);
+    return;
+  }
+  const prefix = existing.endsWith('\n') ? '' : '\n';
+  await appendFile(path, `${prefix}${entry}`);
+}
+
 export async function readTranscript(home: string): Promise<TranscriptLine[]> {
   try {
     const text = await readFile(transcriptPath(home), 'utf8');
@@ -551,6 +739,9 @@ export async function executeSupervisorActions(
 
   for (const action of actions) {
     if (action.type === 'hold') continue;
+    if (action.type === 'remember') {
+      await appendSupervisorMemory(input.home, action.note, input.now);
+    }
     if (action.type === 'restart') restart = true;
     if (action.type === 'upgrade') {
       upgradeSha = action.sha;
@@ -934,9 +1125,11 @@ export async function runSupervisorChat(input: {
   await appendTranscript(input.home, 'owner', message);
   const role = await loadSupervisorRolePrompt();
   const prior = await readTranscript(input.home);
+  const memory = await readSupervisorMemory(input.home);
   const prompt = buildSupervisorPrompt({
     role,
     status: input.status ?? '',
+    memory,
     events: [],
     pending: inbox.pending(),
     transcript: formatTranscript(prior),
@@ -971,10 +1164,12 @@ export async function deliverSupervisorWake(input: {
   const inbox = openSupervisorInbox(input.home, { now });
   const role = await loadSupervisorRolePrompt();
   const queueStatus = input.queueStatus ?? formatQueueStatus(await collectSupervisorSnapshot(input.home, deps));
+  const memory = await readSupervisorMemory(input.home);
   const prompt = buildSupervisorPrompt({
     role,
     status: input.status,
     queueStatus,
+    memory,
     events: input.events,
     pending: inbox.pending(),
     transcript: formatTranscript(await readTranscript(input.home)),
@@ -1040,6 +1235,7 @@ export function formatChatResult(result: ChatResult): string {
     } else if (action.type === 'create') lines.push(`applied create ${action.title}`);
     else if (action.type === 'split') lines.push(`applied split #${action.issue} (${action.children.length} children)`);
     else if (action.type === 'promote') lines.push(`applied promote #${action.issue}`);
+    else if (action.type === 'remember') lines.push('applied remember');
     else if (action.type === 'advance') lines.push('applied advance');
     else if (action.type === 'hold') lines.push('applied hold');
     else if (action.type === 'upgrade') lines.push(`applied upgrade ${action.sha}`);

@@ -28,6 +28,7 @@ Actions:
 - `{"type":"split","issue":123,"children":[{"title":"...","body":"...","files":["path"],"acceptance":"..."}]}` — split a parent requirement issue into child issues labeled `rt:go` (linked with `Parent: #123` and `Files:`), and add `rt:hold` on the parent if not present.
 - `{"type":"create","title":"...","body":"...","files":["path"],"acceptance":"..."}` — create a standalone feature or bug issue labeled `rt:go` with `Files:` and `Acceptance:` sections, without attaching to a parent requirement.
 - `{"type":"promote","issue":123}` — add `rt:go` to an existing concrete open feature issue (skips `rt:deferred`, `rt:ask`, `rt:blocked`, `rt:hold`, or issues with an open PR).
+- `{"type":"remember","note":"..."}` — persist a durable supervisor decision, owner preference, or long-term context note to `~/.roundtable/supervisor-session/memory.md` so it survives beyond the recent transcript window.
 - `{"type":"upgrade","sha":"<commit>","checkout":"<repo>"}` — install that pin. Only after a lane merged a `pinAfterMerge` project and no lane is mid-step.
 - `{"type":"restart"}` — ask the wrapper to exit so launchd starts the new pin.
 

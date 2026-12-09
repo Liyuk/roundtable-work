@@ -22,7 +22,10 @@ import { oneLine } from './redact.ts';
 import {
   collectSupervisorSnapshot,
   deliverSupervisorWake,
+  evaluateLaneStall,
   loadSupervisorBinding,
+  readLaneStages,
+  resolveStallMs,
   runSupervisorChat,
   type SupervisorBinding,
 } from './supervisor-control.ts';
@@ -57,28 +60,43 @@ export type SupervisorSession = {
   deliver(events: SupervisorEvent[]): Promise<SupervisorWakeResult | void>;
 };
 
-export function formatProjectStatus(record: Pick<ProjectRecord, 'owner' | 'repo'>, state: ProjectState): string {
+export function formatProjectStatus(
+  record: Pick<ProjectRecord, 'owner' | 'repo'>,
+  state: ProjectState,
+  options: { stalledByLaneId?: Map<string, number> } = {},
+): string {
   const lines = [`${record.owner}/${record.repo}`];
   for (const lane of state.lanes) {
     if (lane.issue == null) {
       lines.push(`lane ${lane.id}  idle`);
       continue;
     }
-    lines.push([
+    const parts = [
       `lane ${lane.id}`,
       `#${lane.issue}`,
       lane.title || '(untitled)',
       displayStage(lane),
       lane.startedAt ?? '',
       lane.lastLog,
-    ].join('  '));
+    ];
+    const stalledMs = options.stalledByLaneId?.get(lane.id);
+    if (stalledMs != null) {
+      parts.push(`stalled (${Math.floor(stalledMs / 60_000)}m)`);
+    }
+    lines.push(parts.join('  '));
   }
   if (state.pauseReason) lines.push(`pause  ${state.pauseReason}`);
   return `${lines.join('\n')}\n`;
 }
 
-export async function formatRegistryStatus(home: string): Promise<string> {
+export async function formatRegistryStatus(
+  home: string,
+  options: { now?: () => number; stallMs?: number; env?: NodeJS.ProcessEnv } = {},
+): Promise<string> {
   const registry = await loadRegistry(home);
+  const nowMs = options.now?.() ?? Date.now();
+  const stallMs = resolveStallMs(options);
+  const stageMap = await readLaneStages(home);
   const blocks: string[] = [];
   if (!registry.projects.length) {
     blocks.push('projects: none');
@@ -91,7 +109,12 @@ export async function formatRegistryStatus(home: string): Promise<string> {
         config = undefined;
       }
       const state = await loadState(home, project.slug, config);
-      blocks.push(formatProjectStatus(project, state).trimEnd());
+      const stalledByLaneId = new Map<string, number>();
+      for (const lane of state.lanes) {
+        const stall = evaluateLaneStall(lane, stageMap[`${project.slug}:${lane.id}`], nowMs, stallMs);
+        if (stall.stalled) stalledByLaneId.set(lane.id, stall.stalledMs);
+      }
+      blocks.push(formatProjectStatus(project, state, { stalledByLaneId }).trimEnd());
     }
   }
   const session = await loadSupervisorSession(home);
@@ -110,6 +133,7 @@ export type SuperviseDeps = {
   once?: boolean;
   cycleMs?: number;
   heartbeatMs?: number;
+  stallMs?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   installPin?: (checkout: string, sha: string) => Promise<void>;
@@ -161,6 +185,7 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
         openForge: deps.openForge,
         env: deps.env,
         now: deps.now,
+        stallMs: deps.stallMs,
       });
       const queueBecameEmpty = snapshot.queueEmpty && lastDeliveredFingerprint !== null && !wasQueueEmpty;
       const heartbeatDue = lastDeliveredAt !== null && (nowMs - lastDeliveredAt) >= heartbeatMs;
@@ -226,6 +251,7 @@ export function createDefaultSupervisorSession(deps: SuperviseDeps, home: string
     spawn: deps.spawn,
     env: deps.env,
     now: deps.now,
+    stallMs: deps.stallMs,
     binding: deps.supervisorBinding,
     openForge: deps.openForge,
     advance: () => runRegisteredCycles(home, deps),
@@ -234,16 +260,17 @@ export function createDefaultSupervisorSession(deps: SuperviseDeps, home: string
       await deps.onNote?.(line);
     },
   };
+  const statusOptions = { now: deps.now, stallMs: deps.stallMs, env: deps.env };
   return {
     async ensureAlive() {
       await loadSupervisorBinding(home, control);
-      await runSupervisorChat({ home, deps: control, status: await formatRegistryStatus(home) });
+      await runSupervisorChat({ home, deps: control, status: await formatRegistryStatus(home, statusOptions) });
     },
     async deliver(events) {
       return deliverSupervisorWake({
         home,
         events,
-        status: await formatRegistryStatus(home),
+        status: await formatRegistryStatus(home, statusOptions),
         deps: control,
       });
     },
