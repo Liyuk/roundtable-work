@@ -118,6 +118,7 @@ export type SuperviseDeps = {
   session?: SupervisorSession;
   inbox?: ReturnType<typeof openInbox>;
   onError?: (err: unknown) => void | Promise<void>;
+  onNote?: (line: string) => void | Promise<void>;
   /** Test hook: the session's advance directive runs this instead of a lane cycle. */
   advanceProject?: (project: ProjectRecord) => Promise<{ restart: boolean }>;
   /** Explicit supervisor harness. Production reads ~/.roundtable/supervisor.json. */
@@ -228,7 +229,10 @@ export function createDefaultSupervisorSession(deps: SuperviseDeps, home: string
     binding: deps.supervisorBinding,
     openForge: deps.openForge,
     advance: () => runRegisteredCycles(home, deps),
-    onNote: (line: string) => appendSupervisorLog(home, line),
+    onNote: async (line: string) => {
+      await appendSupervisorLog(home, line);
+      await deps.onNote?.(line);
+    },
   };
   return {
     async ensureAlive() {
