@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -11,10 +11,13 @@ import { addProject, emptyState, saveState } from '../../runtime/registry.ts';
 import { supervise } from '../../runtime/supervisor.ts';
 import { openSupervisorInbox } from '../../runtime/supervisor-inbox.ts';
 import {
+  buildSupervisorPrompt,
   deliverSupervisorWake,
   executeSupervisorActions,
   parseSupervisorDirectives,
+  readSupervisorMemory,
   runSupervisorChat,
+  supervisorMemoryPath,
 } from '../../runtime/supervisor-control.ts';
 
 function tokens() {
@@ -430,6 +433,99 @@ test('wake prompt reports empty queue and lists candidate open issues', async ()
     assert.doesNotMatch(prompt, /#850/);
     assert.doesNotMatch(prompt, /#851/);
     assert.equal(mock.issues.find((row) => row.number === 842).labels.includes('rt:go'), true);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('remember directive persists memory.md and injects it into buildSupervisorPrompt', async () => {
+  const parsed = parseSupervisorDirectives([
+    '```roundtable-directives',
+    JSON.stringify({
+      actions: [
+        { type: 'remember', note: 'Owner prefers concise status updates.' },
+        { type: 'remember', note: '   ' },
+        { type: 'remember' },
+      ],
+    }),
+    '```',
+  ].join('\n'));
+  assert.deepEqual(parsed, [{ type: 'remember', note: 'Owner prefers concise status updates.' }]);
+
+  const withoutMemory = buildSupervisorPrompt({
+    role: 'Role text',
+    status: 'idle',
+    memory: '   ',
+    events: [],
+    pending: [],
+    transcript: [],
+    mode: 'wake',
+  });
+  assert.doesNotMatch(withoutMemory, /Persistent memory:/);
+
+  const withMemory = buildSupervisorPrompt({
+    role: 'Role text',
+    status: 'idle',
+    memory: '- [2026-12-09] Owner prefers concise status updates.',
+    events: [],
+    pending: [],
+    transcript: [],
+    mode: 'wake',
+  });
+  assert.match(withMemory, /Persistent memory:\n- \[2026-12-09\] Owner prefers concise status updates\./);
+
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-mem-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const mock = fakeForge([]);
+    const harness = binding((_req, callIndex) => {
+      if (callIndex === 1) {
+        return fence([
+          { type: 'remember', note: 'Always hold releases on Fridays.' },
+          { type: 'remember', note: 'Always hold releases on Fridays.' },
+        ]);
+      }
+      if (callIndex === 2) {
+        return fence([{ type: 'remember', note: 'Use squash merges for acme/widget.' }]);
+      }
+      return fence([{ type: 'hold' }]);
+    });
+
+    const chat = await runSupervisorChat({
+      home,
+      message: 'Remember not to release on Fridays.',
+      deps: { binding: harness.binding, openForge: async () => mock.forge, now: () => Date.UTC(2026, 11, 9) },
+    });
+    assert.deepEqual(chat.actions, [
+      { type: 'remember', note: 'Always hold releases on Fridays.' },
+      { type: 'remember', note: 'Always hold releases on Fridays.' },
+    ]);
+
+    const memPath = supervisorMemoryPath(home);
+    const firstContent = readFileSync(memPath, 'utf8');
+    assert.match(firstContent, /- \[2026-12-09\] Always hold releases on Fridays\./);
+    assert.equal(firstContent.match(/Always hold releases on Fridays\./g)?.length, 1);
+
+    await deliverSupervisorWake({
+      home,
+      events: [{ id: 'tick:1', kind: 'tick', body: {} }],
+      status: 'acme/widget\nlane 1  idle',
+      deps: { binding: harness.binding, openForge: async () => mock.forge, now: () => Date.UTC(2026, 11, 10) },
+    });
+    assert.match(harness.calls[1].prompt, /Persistent memory:/);
+    assert.match(harness.calls[1].prompt, /Always hold releases on Fridays\./);
+
+    const updatedMemory = await readSupervisorMemory(home);
+    assert.match(updatedMemory, /- \[2026-12-09\] Always hold releases on Fridays\./);
+    assert.match(updatedMemory, /- \[2026-12-10\] Use squash merges for acme\/widget\./);
+
+    await deliverSupervisorWake({
+      home,
+      events: [{ id: 'tick:2', kind: 'tick', body: {} }],
+      status: 'acme/widget\nlane 1  idle',
+      deps: { binding: harness.binding, openForge: async () => mock.forge },
+    });
+    assert.match(harness.calls[2].prompt, /Use squash merges for acme\/widget\./);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
