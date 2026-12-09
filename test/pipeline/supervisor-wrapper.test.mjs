@@ -9,10 +9,12 @@ import { runProjectCycle } from '../../runtime/lanes.ts';
 import { defaultProjectConfig, writeProjectConfig } from '../../runtime/project-config.ts';
 import { addProject, emptyState, saveState, writePendingPin } from '../../runtime/registry.ts';
 import {
+  MAX_NEW_GO_PER_WAKE,
   collectSupervisorSnapshot,
   DEFAULT_STALL_MS,
   executeSupervisorActions,
   formatQueueStatus,
+  parseSupervisorDirectives,
 } from '../../runtime/supervisor-control.ts';
 import { formatRegistryStatus, supervise, UPGRADE_RESTART_EXIT } from '../../runtime/supervisor.ts';
 import { readActiveSha, recordSupervisedStart, writeActiveSha, writePreviousSha } from '../../runtime/upgrade.ts';
@@ -218,7 +220,17 @@ test('supervise skips no-op ticks when fingerprint is unchanged, delivers on que
       async failedLog() { return ''; },
       async merge() {},
       async openPull() { return { number: 1 }; },
-      async createIssue() { return { number: 99 }; },
+      async createIssue(input) {
+      const next = issues.reduce((max, item) => Math.max(max, item.number), 98) + 1;
+      issues.push({
+        number: next,
+        title: input.title,
+        body: input.body,
+        labels: [...input.labels],
+        state: 'open',
+      });
+      return { number: next };
+    },
       async diff() { return ''; },
     };
 
@@ -308,7 +320,17 @@ test('collectSupervisorSnapshot fingerprint changes when a lane PR CI phase chan
       async failedLog() { return ''; },
       async merge() {},
       async openPull() { return { number: 42 }; },
-      async createIssue() { return { number: 99 }; },
+      async createIssue(input) {
+      const next = issues.reduce((max, item) => Math.max(max, item.number), 98) + 1;
+      issues.push({
+        number: next,
+        title: input.title,
+        body: input.body,
+        labels: [...input.labels],
+        state: 'open',
+      });
+      return { number: next };
+    },
       async diff() { return ''; },
     };
 
@@ -364,7 +386,17 @@ test('supervise wakes when a lane PR CI phase transitions to green or red', asyn
       async failedLog() { return ''; },
       async merge() {},
       async openPull() { return { number: 42 }; },
-      async createIssue() { return { number: 99 }; },
+      async createIssue(input) {
+      const next = issues.reduce((max, item) => Math.max(max, item.number), 98) + 1;
+      issues.push({
+        number: next,
+        title: input.title,
+        body: input.body,
+        labels: [...input.labels],
+        state: 'open',
+      });
+      return { number: next };
+    },
       async diff() { return ''; },
     };
 
@@ -432,7 +464,17 @@ function mockForge(issues, commentsByIssue = {}) {
     async failedLog() { return ''; },
     async merge() {},
     async openPull() { return { number: 1 }; },
-    async createIssue() { return { number: 99 }; },
+    async createIssue(input) {
+      const next = issues.reduce((max, item) => Math.max(max, item.number), 98) + 1;
+      issues.push({
+        number: next,
+        title: input.title,
+        body: input.body,
+        labels: [...input.labels],
+        state: 'open',
+      });
+      return { number: next };
+    },
     async diff() { return ''; },
   };
 }
@@ -566,6 +608,127 @@ test('supervisor candidate list includes Dependencies section and supervise logs
     assert.equal(issues.find((i) => i.number === 31).labels.includes('rt:go'), false);
     const logText = readFileSync(join(home, '.roundtable', 'logs', 'supervisor.log'), 'utf8');
     assert.match(logText, /promote #31 skipped: open dependency #30/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('parseSupervisorDirectives parses create directives and rejects invalid ones', () => {
+  const actions = parseSupervisorDirectives([
+    'Filing a standalone issue.',
+    '```roundtable-directives',
+    JSON.stringify({
+      actions: [
+        {
+          type: 'create',
+          title: 'Add healthcheck endpoint',
+          body: 'Return 200 OK on /healthz.',
+          files: ['runtime/server.ts', 'test/server.test.mjs'],
+          acceptance: 'GET /healthz returns 200.',
+        },
+        {
+          type: 'create',
+          title: 'Fix typo',
+          files: 'README.md, docs/guide.md',
+          acceptance: 'Typo fixed.',
+          slug: 'acme__widget',
+        },
+        { type: 'create', title: 'Missing body and acceptance' },
+        { type: 'create', body: 'Missing title' },
+      ],
+    }),
+    '```',
+  ].join('\n'));
+
+  assert.deepEqual(actions, [
+    {
+      type: 'create',
+      title: 'Add healthcheck endpoint',
+      body: 'Return 200 OK on /healthz.',
+      files: ['runtime/server.ts', 'test/server.test.mjs'],
+      acceptance: 'GET /healthz returns 200.',
+    },
+    {
+      type: 'create',
+      title: 'Fix typo',
+      body: '',
+      files: ['README.md', 'docs/guide.md'],
+      acceptance: 'Typo fixed.',
+      slug: 'acme__widget',
+    },
+  ]);
+});
+
+test('executeSupervisorActions creates standalone rt:go issues and enforces MAX_NEW_GO_PER_WAKE across create/split/promote', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-create-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const issues = [
+      { number: 10, title: 'Parent requirement', body: 'Big feature', labels: ['rt:requirement'], state: 'open' },
+      { number: 11, title: 'Ready backlog item', body: 'Concrete fix', labels: [], state: 'open' },
+    ];
+    const forge = mockForge(issues);
+    const notes = [];
+
+    const actions = parseSupervisorDirectives([
+      '```roundtable-directives',
+      JSON.stringify({
+        actions: [
+          {
+            type: 'create',
+            title: 'Standalone bugfix',
+            body: 'Handle null input safely.',
+            files: ['runtime/a.ts'],
+            acceptance: 'Null input does not throw.',
+          },
+          {
+            type: 'split',
+            issue: 10,
+            children: [
+              { title: 'Child 1', body: 'Part 1', files: ['runtime/b.ts'], acceptance: 'Part 1 works.' },
+              { title: 'Child 2', body: 'Part 2', files: ['runtime/c.ts'], acceptance: 'Part 2 works.' },
+              { title: 'Child 3', body: 'Part 3', files: ['runtime/d.ts'], acceptance: 'Part 3 works.' },
+            ],
+          },
+          {
+            type: 'create',
+            title: 'Should be capped out',
+            body: 'Fourth new rt:go in same wake.',
+            files: ['runtime/e.ts'],
+            acceptance: 'Should not be created.',
+          },
+          {
+            type: 'promote',
+            issue: 11,
+          },
+        ],
+      }),
+      '```',
+    ].join('\n'));
+
+    await executeSupervisorActions(actions, {
+      home,
+      openForge: async () => forge,
+      onNote: (line) => { notes.push(line); },
+    });
+
+    assert.equal(MAX_NEW_GO_PER_WAKE, 3);
+    const created = issues.filter((i) => i.number >= 99);
+    assert.equal(created.length, 3);
+
+    const standalone = created[0];
+    assert.equal(standalone.title, 'Standalone bugfix');
+    assert.deepEqual(standalone.labels, ['rt:go']);
+    assert.doesNotMatch(standalone.body, /^Parent:/m);
+    assert.match(standalone.body, /^Files: runtime\/a\.ts$/m);
+    assert.match(standalone.body, /^Acceptance: Null input does not throw\.$/m);
+    assert.match(standalone.body, /Handle null input safely\./);
+
+    assert.equal(created[1].title, 'Child 1');
+    assert.equal(created[2].title, 'Child 2');
+    assert.equal(issues.find((i) => i.number === 11).labels.includes('rt:go'), false);
+    assert.equal(notes.length, 1);
+    assert.match(notes[0], /created #99: Standalone bugfix/);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

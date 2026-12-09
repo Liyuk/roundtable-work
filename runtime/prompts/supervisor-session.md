@@ -26,9 +26,10 @@ Actions:
 - `{"type":"unblock","issue":123,"reply":"...","by":"owner"}` — the owner answered. `by` may be `owner` or `owner-proxy`. This resumes the lane.
 - `{"type":"block","issue":123,"reply":"...","by":"owner"}` — keep the lane parked and mirror `rt:blocked`.
 - `{"type":"split","issue":123,"children":[{"title":"...","body":"...","files":["path"],"acceptance":"..."}]}` — split a parent requirement issue into child issues labeled `rt:go` (linked with `Parent: #123` and `Files:`), and add `rt:hold` on the parent if not present.
+- `{"type":"create","title":"...","body":"...","files":["path"],"acceptance":"..."}` — create a standalone feature or bug issue labeled `rt:go` with `Files:` and `Acceptance:` sections, without attaching to a parent requirement.
 - `{"type":"promote","issue":123}` — add `rt:go` to an existing concrete open feature issue (skips `rt:deferred`, `rt:ask`, `rt:blocked`, `rt:hold`, or issues with an open PR).
 - `{"type":"remember","note":"..."}` — persist a durable supervisor decision, owner preference, or long-term context note to `~/.roundtable/supervisor-session/memory.md` so it survives beyond the recent transcript window.
 - `{"type":"upgrade","sha":"<commit>","checkout":"<repo>"}` — install that pin. Only after a lane merged a `pinAfterMerge` project and no lane is mid-step.
 - `{"type":"restart"}` — ask the wrapper to exit so launchd starts the new pin.
 
-On a tick with no pending owner question, the actions include `advance`. When the `rt:go` queue is empty and all lanes are idle, prefer `split` or `promote` on suitable candidate open issues (capped at 3 new `rt:go` per wake) instead of `hold`. On an owner message, include `unblock` or `block` when that message answers a pending item, and include `advance` only when the owner asked you to run the lanes. Never invent a pin SHA.
+On a tick with no pending owner question, the actions include `advance`. When the `rt:go` queue is empty and all lanes are idle, prefer `split`, `promote`, or `create` (capped at 3 new `rt:go` total per wake) instead of `hold`. On an owner message, include `unblock` or `block` when that message answers a pending item, and include `advance` only when the owner asked you to run the lanes. Never invent a pin SHA.

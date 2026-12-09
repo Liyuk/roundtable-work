@@ -3,7 +3,7 @@ import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { createHarness, type HarnessAdapter } from './harness.ts';
-import { checksPhase, laneBranch, type IssueCard, type LaneForge } from './lanes.ts';
+import { checksPhase, laneBranch, listedPaths, type IssueCard, type LaneForge } from './lanes.ts';
 import { loadGlobalConfig, loadProjectConfig, resolveSupervisorRole, type RoleConfig } from './project-config.ts';
 import {
   dataRoot,
@@ -38,6 +38,7 @@ export type SupervisorAction =
   | { type: 'hold'; reason?: string }
   | { type: 'unblock'; issue: number; slug?: string; reply: string; by: string }
   | { type: 'block'; issue: number; slug?: string; reply: string; by: string }
+  | { type: 'create'; title: string; body: string; files: string[]; acceptance?: string; slug?: string }
   | { type: 'split'; issue: number; slug?: string; children: ChildSpec[] }
   | { type: 'promote'; issue: number; slug?: string }
   | { type: 'remember'; note: string }
@@ -127,6 +128,15 @@ function normalizeAction(item: unknown): SupervisorAction | null {
       ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
     };
   }
+  if (row.type === 'create') {
+    const spec = normalizeIssueSpec(row);
+    if (!spec) return null;
+    return {
+      type: 'create',
+      ...spec,
+      ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
+    };
+  }
   if (row.type === 'remember') {
     const note = typeof row.note === 'string' && row.note.trim() ? oneLine(row.note, 500) : '';
     if (!note) return null;
@@ -138,19 +148,8 @@ function normalizeAction(item: unknown): SupervisorAction | null {
     const children: ChildSpec[] = [];
     for (const entry of row.children) {
       if (!entry || typeof entry !== 'object') continue;
-      const child = entry as Record<string, unknown>;
-      const title = typeof child.title === 'string' ? oneLine(child.title, 200) : '';
-      const body = typeof child.body === 'string' ? child.body.trim() : '';
-      const acceptance = typeof child.acceptance === 'string' && child.acceptance.trim()
-        ? child.acceptance.trim()
-        : undefined;
-      if (!title || (!body && !acceptance)) continue;
-      const files = Array.isArray(child.files)
-        ? child.files.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).map((f) => f.trim()).slice(0, 8)
-        : typeof child.files === 'string'
-          ? child.files.split(',').map((f) => f.trim()).filter(Boolean).slice(0, 8)
-          : [];
-      children.push({ title, body, files, ...(acceptance ? { acceptance } : {}) });
+      const spec = normalizeIssueSpec(entry as Record<string, unknown>);
+      if (spec) children.push(spec);
     }
     if (!children.length) return null;
     return {
@@ -169,6 +168,21 @@ function normalizeAction(item: unknown): SupervisorAction | null {
     };
   }
   return null;
+}
+
+function normalizeIssueSpec(row: Record<string, unknown>): ChildSpec | null {
+  const title = typeof row.title === 'string' ? oneLine(row.title, 200) : '';
+  const body = typeof row.body === 'string' ? row.body.trim() : '';
+  const acceptance = typeof row.acceptance === 'string' && row.acceptance.trim()
+    ? row.acceptance.trim()
+    : undefined;
+  if (!title || (!body && !acceptance)) return null;
+  const files = Array.isArray(row.files)
+    ? row.files.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).map((f) => f.trim()).slice(0, 8)
+    : typeof row.files === 'string'
+      ? row.files.split(',').map((f) => f.trim()).filter(Boolean).slice(0, 8)
+      : [];
+  return { title, body, files, ...(acceptance ? { acceptance } : {}) };
 }
 
 function positiveInt(value: unknown): number | null {
@@ -740,6 +754,9 @@ export async function executeSupervisorActions(
     if (action.type === 'unblock' || action.type === 'block') {
       await applySessionDecision(input.home, action, input);
     }
+    if (action.type === 'create') {
+      newGoCount += await applyCreate(input.home, action, input, maxNewGo - newGoCount);
+    }
     if (action.type === 'split') {
       newGoCount += await applySplit(input.home, action, input, maxNewGo - newGoCount);
     }
@@ -756,6 +773,48 @@ export async function executeSupervisorActions(
     ...(upgradeSha ? { upgradeSha, upgradeCheckout: upgradeCheckout ?? '' } : {}),
     ...(skippedPromotes.length ? { skippedPromotes } : {}),
   };
+}
+
+function standaloneIssueBody(spec: ChildSpec): string {
+  const files = spec.files.length ? spec.files.join(', ') : listedPaths(spec.body).join(', ');
+  const acceptance = spec.acceptance?.trim() ?? '';
+  return [
+    files ? `Files: ${files}` : '',
+    acceptance ? `Acceptance: ${acceptance}` : '',
+    spec.body,
+  ].filter((line) => line !== '').join('\n');
+}
+
+async function applyCreate(
+  home: string,
+  action: Extract<SupervisorAction, { type: 'create' }>,
+  input: {
+    openForge?: (project: ProjectRecord) => Promise<LaneForge>;
+    env?: NodeJS.ProcessEnv;
+    onNote?: (line: string) => void | Promise<void>;
+  },
+  remainingCap: number,
+): Promise<number> {
+  if (remainingCap <= 0) return 0;
+  const registry = await loadRegistry(home);
+  const projects = registry.projects.filter((project) => !action.slug || project.slug === action.slug);
+  const openForge = input.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, input.env));
+  for (const project of projects) {
+    let forge: LaneForge;
+    try {
+      forge = await openForge(project);
+    } catch {
+      continue;
+    }
+    const res = await forge.createIssue({
+      title: action.title,
+      body: standaloneIssueBody(action),
+      labels: ['rt:go'],
+    });
+    await input.onNote?.(`created #${res.number}: ${action.title}`);
+    return 1;
+  }
+  return 0;
 }
 
 async function applySplit(
@@ -1173,7 +1232,8 @@ export function formatChatResult(result: ChatResult): string {
   for (const action of result.actions) {
     if (action.type === 'unblock' || action.type === 'block') {
       lines.push(`applied ${action.type} #${action.issue} by ${action.by}`);
-    } else if (action.type === 'split') lines.push(`applied split #${action.issue} (${action.children.length} children)`);
+    } else if (action.type === 'create') lines.push(`applied create ${action.title}`);
+    else if (action.type === 'split') lines.push(`applied split #${action.issue} (${action.children.length} children)`);
     else if (action.type === 'promote') lines.push(`applied promote #${action.issue}`);
     else if (action.type === 'remember') lines.push('applied remember');
     else if (action.type === 'advance') lines.push('applied advance');
