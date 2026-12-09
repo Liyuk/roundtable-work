@@ -13,6 +13,7 @@ import {
   DEFAULT_STALL_MS,
   executeSupervisorActions,
   formatQueueStatus,
+  parseSupervisorDirectives,
 } from '../../runtime/supervisor-control.ts';
 import { formatRegistryStatus, supervise, UPGRADE_RESTART_EXIT } from '../../runtime/supervisor.ts';
 import { readActiveSha, recordSupervisedStart, writeActiveSha, writePreviousSha } from '../../runtime/upgrade.ts';
@@ -423,8 +424,15 @@ function mockForge(issues, commentsByIssue = {}) {
       const row = issues.find((item) => item.number === number);
       if (row) row.labels = row.labels.filter((label) => !labels.includes(label));
     },
-    async comment() {},
+    async comment(number, body) {
+      commentsByIssue[number] ??= [];
+      commentsByIssue[number].push({ body, createdAt: new Date().toISOString() });
+    },
     async listComments(number) { return commentsByIssue[number] ?? []; },
+    async closeIssue(number) {
+      const row = issues.find((item) => item.number === number);
+      if (row) row.state = 'closed';
+    },
     async findPull() { return null; },
     async defaultBranch() { return 'main'; },
     async defaultHead() { return 'abc'; },
@@ -701,6 +709,69 @@ test('supervise wakes on lane stall detection before 6h heartbeat and includes s
     assert.doesNotMatch(prompts[0].prompt, /stalled \(/);
     assert.match(prompts[1].prompt, /lane 1\s+#15\s+Stuck PR\s+review.*stalled \(10m\)/);
     assert.doesNotMatch(prompts[2].prompt, /stalled \(/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('close directive parses and closes open non-active issues with a reason comment', async () => {
+  const parsed = parseSupervisorDirectives([
+    'Closing superseded and invalid entries:',
+    '```roundtable-directives',
+    JSON.stringify({
+      actions: [
+        { type: 'close', issue: 40, reason: 'Superseded by #41' },
+        { type: 'close', issue: 42, reason: 'Already landed', slug: 'acme__widget' },
+        { type: 'close', issue: 0, reason: 'bad issue' },
+        { type: 'close', issue: 43, reason: '   ' },
+      ],
+    }),
+    '```',
+  ].join('\n'));
+  assert.deepEqual(parsed, [
+    { type: 'close', issue: 40, reason: 'Superseded by #41' },
+    { type: 'close', issue: 42, reason: 'Already landed', slug: 'acme__widget' },
+  ]);
+
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-close-'));
+  try {
+    const project = await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const config = defaultProjectConfig();
+    const state = emptyState(config.lanes);
+    state.lanes[0].issue = 44;
+    state.lanes[0].stage = 'implement';
+    await saveState(home, project.slug, state);
+
+    const issues = [
+      { number: 40, title: 'Superseded', body: '', labels: [], state: 'open' },
+      { number: 41, title: 'Already closed', body: '', labels: [], state: 'closed' },
+      { number: 44, title: 'Active in lane', body: '', labels: ['rt:wip'], state: 'open' },
+    ];
+    const commentsByIssue = {};
+    const forge = mockForge(issues, commentsByIssue);
+    const notes = [];
+
+    const result = await executeSupervisorActions(
+      [
+        { type: 'close', issue: 40, reason: 'Superseded by #45' },
+        { type: 'close', issue: 41, reason: 'Should be a no-op' },
+        { type: 'close', issue: 44, reason: 'Should be refused' },
+      ],
+      { home, openForge: async () => forge, onNote: (line) => { notes.push(line); } },
+    );
+
+    assert.equal(issues.find((i) => i.number === 40).state, 'closed');
+    assert.deepEqual(commentsByIssue[40]?.map((c) => c.body), ['Superseded by #45']);
+
+    assert.equal(issues.find((i) => i.number === 41).state, 'closed');
+    assert.equal(commentsByIssue[41], undefined);
+
+    assert.equal(issues.find((i) => i.number === 44).state, 'open');
+    assert.equal(commentsByIssue[44], undefined);
+    assert.equal(result.skippedCloses?.length, 1);
+    assert.match(result.skippedCloses[0].reason, /close #44 refused: active lane holds issue/i);
+    assert.equal(notes.length, 1);
+    assert.match(notes[0], /close #44 refused: active lane holds issue/i);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
