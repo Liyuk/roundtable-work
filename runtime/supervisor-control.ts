@@ -52,6 +52,7 @@ export type ControlWakeResult = {
   restart?: boolean;
   upgradeSha?: string;
   upgradeCheckout?: string;
+  skippedPromotes?: Array<{ issue: number; reason: string }>;
 };
 
 export type SupervisorBinding = {
@@ -227,6 +228,7 @@ export type CandidateIssue = {
   number: number;
   title: string;
   labels: string[];
+  dependencies?: string;
 };
 
 export type SupervisorSnapshot = {
@@ -282,12 +284,14 @@ export async function collectSupervisorSnapshot(
       if (issue.labels.includes('rt:go')) {
         goCount += 1;
       } else if (!issue.labels.some((label) => PROMOTE_BLOCKED_LABELS.has(label))) {
+        const dependencies = extractDependenciesSection(issue.body);
         candidates.push({
           slug: project.slug,
           repo: `${project.owner}/${project.repo}`,
           number: issue.number,
           title: issue.title,
           labels: [...issue.labels].sort(),
+          ...(dependencies ? { dependencies } : {}),
         });
       }
     }
@@ -328,6 +332,9 @@ export function formatQueueStatus(snapshot: SupervisorSnapshot): string | undefi
     for (const item of snapshot.candidates.slice(0, 20)) {
       const labels = item.labels.length ? `[${item.labels.join(', ')}]` : '[unlabeled]';
       lines.push(`${item.repo} #${item.number} ${labels} ${oneLine(item.title, 140)}`);
+      if (item.dependencies) {
+        lines.push(`  Dependencies: ${oneLine(item.dependencies, 200)}`);
+      }
     }
   }
   return lines.join('\n');
@@ -467,6 +474,7 @@ export async function executeSupervisorActions(
     openForge?: (project: ProjectRecord) => Promise<LaneForge>;
     env?: NodeJS.ProcessEnv;
     maxNewGo?: number;
+    onNote?: (line: string) => void | Promise<void>;
   },
 ): Promise<ControlWakeResult> {
   let restart = false;
@@ -474,6 +482,7 @@ export async function executeSupervisorActions(
   let upgradeCheckout: string | undefined;
   const maxNewGo = input.maxNewGo ?? MAX_NEW_GO_PER_WAKE;
   let newGoCount = 0;
+  const skippedPromotes: Array<{ issue: number; reason: string }> = [];
 
   for (const action of actions) {
     if (action.type === 'hold') continue;
@@ -493,12 +502,17 @@ export async function executeSupervisorActions(
       newGoCount += await applySplit(input.home, action, input, maxNewGo - newGoCount);
     }
     if (action.type === 'promote') {
-      newGoCount += await applyPromote(input.home, action, input, maxNewGo - newGoCount);
+      const outcome = await applyPromote(input.home, action, input, maxNewGo - newGoCount);
+      newGoCount += outcome.promoted;
+      if (outcome.skippedReason) {
+        skippedPromotes.push({ issue: action.issue, reason: outcome.skippedReason });
+      }
     }
   }
   return {
     ...(restart ? { restart } : {}),
     ...(upgradeSha ? { upgradeSha, upgradeCheckout: upgradeCheckout ?? '' } : {}),
+    ...(skippedPromotes.length ? { skippedPromotes } : {}),
   };
 }
 
@@ -545,13 +559,102 @@ async function applySplit(
   return 0;
 }
 
+const DEPENDENCY_LINE_RE = /^\s*(?:(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)?(?:\*\*|__|\*|_)?(?:depends on:?|blocked by:?)(?:\*\*|__|\*|_)?\s+(.+)$/i;
+const PREREQUISITE_LINE_RE = /^\s*(?:(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)(?:\*\*|__|\*|_)?(?:depends on|blocked by|prerequisite(?:s)?|requires?)\b|\b(?:depends on|blocked by|prerequisite(?:s)?|requires?)\b|^\s*(?:[-+*]|\d+[.)])\s+\[[ xX]\]\s+/i;
+const OPERATOR_EXAM_RE = /\b(?:operator[- ]run|exam)\b/i;
+const PASS_NEGATION_RE = /\b(?:not|no|never|un)\s*pass(?:ed)?\b|\bunpassed\b|\bfail(?:ed)?\b/i;
+const CHECKED_TASK_RE = /^\s*(?:[-+*]|\d+[.)])\s+\[[xX]\]\s+/;
+
+/** Extract the Dependencies section (or inline Dependencies line) from an issue body. */
+export function extractDependenciesSection(body = ''): string {
+  const headingMatch = /^#{1,6}\s+Dependencies\b[^\r\n]*\r?\n([\s\S]*?)(?=^#{1,6}\s+|(?![\s\S]))/im.exec(body);
+  if (headingMatch?.[1]?.trim()) return headingMatch[1].trim();
+  const inlineMatch = /^[ \t]*(?:\*\*|__)?Dependencies(?:\*\*|__)?\s*:\s*(.+)$/im.exec(body);
+  if (inlineMatch?.[1]?.trim()) return inlineMatch[1].trim();
+  return '';
+}
+
+/** Parse local `#N` dependency issue numbers from `Depends on` / `Blocked by` lines and the Dependencies section. */
+export function parseDependencyIssues(body = '', selfIssue?: number): number[] {
+  const found = new Set<number>();
+  const collectRefs = (text: string) => {
+    for (const match of text.matchAll(/(?<![\w./-])#(\d+)/g)) {
+      const num = Number(match[1]);
+      if (num > 0 && num !== selfIssue) found.add(num);
+    }
+  };
+  for (const line of body.split(/\r?\n/)) {
+    const match = DEPENDENCY_LINE_RE.exec(line);
+    if (match) collectRefs(match[1]);
+  }
+  const section = extractDependenciesSection(body);
+  if (section) collectRefs(section);
+  return [...found];
+}
+
+function lineRecordsPass(line: string, requireOperatorExamWord: boolean): boolean {
+  if (PASS_NEGATION_RE.test(line)) return false;
+  if (CHECKED_TASK_RE.test(line)) {
+    return !requireOperatorExamWord || OPERATOR_EXAM_RE.test(line);
+  }
+  const hasPassMarker = /\bpassed\b/i.test(line)
+    || /(?:status|verdict|result|operator[- ]run|exam)\s*:\s*pass(?:ed)?\b/i.test(line)
+    || /\(\s*pass(?:ed)?\s*\)/i.test(line);
+  if (!hasPassMarker) return false;
+  return !requireOperatorExamWord || OPERATOR_EXAM_RE.test(line);
+}
+
+/** Return operator-run or exam prerequisite lines from the body that have no pass recorded on the line itself. */
+export function parseUnpassedOperatorOrExamPrerequisites(body = ''): string[] {
+  const candidates = new Set<string>();
+  const section = extractDependenciesSection(body);
+  for (const line of section.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed && OPERATOR_EXAM_RE.test(trimmed)) candidates.add(trimmed);
+  }
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed && PREREQUISITE_LINE_RE.test(trimmed) && OPERATOR_EXAM_RE.test(trimmed)) {
+      candidates.add(trimmed);
+    }
+  }
+  return [...candidates].filter((line) => !lineRecordsPass(line, false));
+}
+
+function commentsRecordOperatorExamPass(comments: Array<{ body: string }>): boolean {
+  for (const comment of comments) {
+    for (const line of (comment.body ?? '').split(/\r?\n/)) {
+      if (lineRecordsPass(line, true)) return true;
+    }
+  }
+  return false;
+}
+
+async function recordPromoteSkip(
+  home: string,
+  reason: string,
+  onNote?: (line: string) => void | Promise<void>,
+): Promise<void> {
+  if (onNote) {
+    await onNote(reason);
+    return;
+  }
+  const dir = join(dataRoot(home), 'logs');
+  await mkdir(dir, { recursive: true });
+  await appendFile(join(dir, 'supervisor.log'), `${oneLine(reason, 500)}\n`);
+}
+
 async function applyPromote(
   home: string,
   action: Extract<SupervisorAction, { type: 'promote' }>,
-  input: { openForge?: (project: ProjectRecord) => Promise<LaneForge>; env?: NodeJS.ProcessEnv },
+  input: {
+    openForge?: (project: ProjectRecord) => Promise<LaneForge>;
+    env?: NodeJS.ProcessEnv;
+    onNote?: (line: string) => void | Promise<void>;
+  },
   remainingCap: number,
-): Promise<number> {
-  if (remainingCap <= 0) return 0;
+): Promise<{ promoted: number; skippedReason?: string }> {
+  if (remainingCap <= 0) return { promoted: 0 };
   const registry = await loadRegistry(home);
   const projects = registry.projects.filter((project) => !action.slug || project.slug === action.slug);
   const openForge = input.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, input.env));
@@ -562,15 +665,43 @@ async function applyPromote(
     } catch {
       continue;
     }
-    const issue = (await forge.listIssues()).find((row) => row.number === action.issue && row.state === 'open');
+    const issues = await forge.listIssues();
+    const issue = issues.find((row) => row.number === action.issue && row.state === 'open');
     if (!issue) continue;
-    if (issue.labels.some((label) => PROMOTE_BLOCKED_LABELS.has(label))) return 0;
+    if (issue.labels.some((label) => PROMOTE_BLOCKED_LABELS.has(label))) return { promoted: 0 };
     const pr = await forge.findPull(laneBranch(issue.number));
-    if (pr && !pr.merged) return 0;
+    if (pr && !pr.merged) return { promoted: 0 };
+
+    const deps = parseDependencyIssues(issue.body, issue.number);
+    if (deps.length) {
+      const openNumbers = new Set(issues.filter((row) => row.state === 'open').map((row) => row.number));
+      const openDeps = deps.filter((dep) => openNumbers.has(dep));
+      if (openDeps.length) {
+        const reason = `promote #${issue.number} skipped: open dependency ${openDeps.map((n) => `#${n}`).join(', ')}`;
+        await recordPromoteSkip(home, reason, input.onNote);
+        return { promoted: 0, skippedReason: reason };
+      }
+    }
+
+    const unpassedPrereqs = parseUnpassedOperatorOrExamPrerequisites(issue.body);
+    if (unpassedPrereqs.length) {
+      let comments: Array<{ body: string }> = [];
+      try {
+        comments = await forge.listComments(issue.number);
+      } catch {
+        comments = [];
+      }
+      if (!commentsRecordOperatorExamPass(comments)) {
+        const reason = `promote #${issue.number} skipped: unpassed operator-run/exam prerequisite (${oneLine(unpassedPrereqs[0], 120)})`;
+        await recordPromoteSkip(home, reason, input.onNote);
+        return { promoted: 0, skippedReason: reason };
+      }
+    }
+
     await forge.addLabels(issue.number, ['rt:go']);
-    return 1;
+    return { promoted: 1 };
   }
-  return 0;
+  return { promoted: 0 };
 }
 
 async function applySessionDecision(
@@ -764,6 +895,7 @@ async function finishTurn(
     advance: deps.advance,
     openForge: deps.openForge,
     env: deps.env,
+    onNote: deps.onNote,
   });
   return {
     sessionId: turn.session.sessionId,
