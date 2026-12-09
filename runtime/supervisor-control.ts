@@ -1,5 +1,5 @@
 /** The supervisor agent session is the control plane. The wrapper only executes its directives. */
-import { appendFile, mkdir, readFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { createHarness, type HarnessAdapter } from './harness.ts';
@@ -10,6 +10,7 @@ import {
   loadRegistry,
   loadState,
   projectDir,
+  type LaneState,
   type ProjectRecord,
 } from './registry.ts';
 import { oneLine } from './redact.ts';
@@ -67,6 +68,7 @@ export type ControlDeps = {
   spawn?: ProcessSpawn;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
+  stallMs?: number;
   binding?: SupervisorBinding;
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
   advance?: () => Promise<{ restart: boolean }>;
@@ -231,24 +233,117 @@ export type CandidateIssue = {
   dependencies?: string;
 };
 
+export const DEFAULT_STALL_MS = 30 * 60 * 1000;
+
+export type StalledLane = {
+  slug: string;
+  repo: string;
+  laneId: string;
+  issue: number;
+  stage: string;
+  stalledMs: number;
+};
+
+export type LaneStageRecord = {
+  signature: string;
+  since: number;
+};
+
+export type LaneStageMap = Record<string, LaneStageRecord>;
+
+export function resolveStallMs(deps: { stallMs?: number; env?: NodeJS.ProcessEnv } = {}): number {
+  if (typeof deps.stallMs === 'number' && Number.isFinite(deps.stallMs) && deps.stallMs > 0) {
+    return deps.stallMs;
+  }
+  const raw = deps.env?.ROUNDTABLE_STALL_MS;
+  if (raw != null && raw.trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_STALL_MS;
+}
+
+function laneStageSignature(lane: LaneState): string {
+  return `${lane.issue}:${lane.stage}:${lane.fixRound ?? 0}:${lane.pr ?? ''}:${lane.head ?? ''}`;
+}
+
+export async function readLaneStages(home: string): Promise<LaneStageMap> {
+  try {
+    const raw = JSON.parse(await readFile(join(dataRoot(home), 'supervisor-lane-stages.json'), 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const result: LaneStageMap = {};
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') continue;
+      const entry = value as Record<string, unknown>;
+      if (typeof entry.signature === 'string' && typeof entry.since === 'number' && Number.isFinite(entry.since)) {
+        result[key] = { signature: entry.signature, since: entry.since };
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+async function writeLaneStages(home: string, map: LaneStageMap): Promise<void> {
+  const dir = dataRoot(home);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'supervisor-lane-stages.json'), `${JSON.stringify(map, null, 2)}\n`, 'utf8');
+}
+
+export function evaluateLaneStall(
+  lane: LaneState,
+  prev: LaneStageRecord | undefined,
+  nowMs: number,
+  stallMs: number,
+): { stalled: boolean; stalledMs: number; next: LaneStageRecord | null } {
+  if (lane.issue == null || lane.stage === 'idle') {
+    return { stalled: false, stalledMs: 0, next: null };
+  }
+  const signature = laneStageSignature(lane);
+  let since: number;
+  if (prev && prev.signature === signature && Number.isFinite(prev.since)) {
+    since = prev.since;
+  } else if (!prev && lane.startedAt) {
+    const parsed = Date.parse(lane.startedAt);
+    since = Number.isFinite(parsed) && parsed <= nowMs ? parsed : nowMs;
+  } else {
+    since = nowMs;
+  }
+  const elapsedMs = Math.max(0, nowMs - since);
+  const stalled = elapsedMs >= stallMs;
+  return {
+    stalled,
+    stalledMs: stalled ? elapsedMs : 0,
+    next: { signature, since },
+  };
+}
+
 export type SupervisorSnapshot = {
   fingerprint: string;
   allLanesIdle: boolean;
   goCount: number;
   queueEmpty: boolean;
   candidates: CandidateIssue[];
+  stalledLanes: StalledLane[];
 };
 
 export async function collectSupervisorSnapshot(
   home: string,
-  deps: Pick<ControlDeps, 'openForge' | 'env' | 'now'> = {},
+  deps: Pick<ControlDeps, 'openForge' | 'env' | 'now' | 'stallMs'> = {},
 ): Promise<SupervisorSnapshot> {
   const registry = await loadRegistry(home);
   const pendingInbox = openSupervisorInbox(home, { now: deps.now }).pending();
   const openForge = deps.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, deps.env));
+  const nowMs = deps.now?.() ?? Date.now();
+  const stallMs = resolveStallMs(deps);
+  const stageMap = await readLaneStages(home);
+  let stageMapDirty = false;
+  const activeStageKeys = new Set<string>();
   let allLanesIdle = true;
   let goCount = 0;
   const candidates: CandidateIssue[] = [];
+  const stalledLanes: StalledLane[] = [];
   const projectFingerprints: unknown[] = [];
 
   for (const project of registry.projects) {
@@ -271,6 +366,29 @@ export async function collectSupervisorSnapshot(
     const laneStates = await Promise.all(
       state.lanes.map(async (lane) => {
         if (lane.issue != null) allLanesIdle = false;
+        const stageKey = `${project.slug}:${lane.id}`;
+        activeStageKeys.add(stageKey);
+        const stall = evaluateLaneStall(lane, stageMap[stageKey], nowMs, stallMs);
+        if (stall.next) {
+          const prev = stageMap[stageKey];
+          if (!prev || prev.signature !== stall.next.signature || prev.since !== stall.next.since) {
+            stageMap[stageKey] = stall.next;
+            stageMapDirty = true;
+          }
+        } else if (stageMap[stageKey]) {
+          delete stageMap[stageKey];
+          stageMapDirty = true;
+        }
+        if (stall.stalled && lane.issue != null) {
+          stalledLanes.push({
+            slug: project.slug,
+            repo: `${project.owner}/${project.repo}`,
+            laneId: lane.id,
+            issue: lane.issue,
+            stage: lane.stage,
+            stalledMs: stall.stalledMs,
+          });
+        }
         let ciPhase: 'pending' | 'red' | 'green' | null = null;
         if (lane.issue != null && lane.pr != null && forge) {
           try {
@@ -288,6 +406,7 @@ export async function collectSupervisorSnapshot(
           stage: lane.stage ?? null,
           pr: lane.pr ?? null,
           ciPhase,
+          stalled: stall.stalled,
         };
       }),
     );
@@ -331,6 +450,16 @@ export async function collectSupervisorSnapshot(
     });
   }
 
+  for (const key of Object.keys(stageMap)) {
+    if (!activeStageKeys.has(key)) {
+      delete stageMap[key];
+      stageMapDirty = true;
+    }
+  }
+  if (stageMapDirty) {
+    await writeLaneStages(home, stageMap);
+  }
+
   const fingerprint = JSON.stringify({
     projects: projectFingerprints,
     pending: pendingInbox.map((row) => `${row.id}:${row.kind}:${row.issue}`).sort(),
@@ -341,6 +470,7 @@ export async function collectSupervisorSnapshot(
     goCount,
     queueEmpty: allLanesIdle && goCount === 0,
     candidates,
+    stalledLanes,
   };
 }
 
