@@ -1,0 +1,28 @@
+{
+  "id": "7",
+  "version": 1,
+  "status": "working",
+  "phase": "developing",
+  "checkpoint": null,
+  "heartbeatAt": 1796848718022,
+  "lease": {
+    "owner": "rtd-44265-78dddd98-5219-40ef-a43b-d5182fd15b4d",
+    "expiresAt": 1796848777933
+  },
+  "attempts": {
+    "developer": 0,
+    "reviewerUnavailable": 0,
+    "wakes": 1
+  },
+  "lastEvent": {
+    "type": "phase_started",
+    "at": 1796848718022,
+    "detail": "developing"
+  },
+  "changedFiles": 0,
+  "artifacts": {},
+  "artifactHistory": [],
+  "lockEpoch": 1,
+  "recovery": null,
+  "ledger": []
+}
