@@ -543,3 +543,71 @@ test('status without --workspace still reports registered projects and lanes', a
   assert.match(out, /^lane 2\s+idle$/m);
   assert.match(out, /^supervisor\s+idle\s+sess-keep-status\s+turns=3$/m);
 });
+
+test('chat --history prints transcript entries in chronological order with local timestamp, role, and text', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-cli-chat-history-'));
+  t.after(() => {
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const spawnCalls = [];
+  const spawnFn = (...args) => {
+    spawnCalls.push(args);
+    throw new Error('chat --history must not spawn a harness');
+  };
+
+  // Empty/missing transcript reports empty without error.
+  const emptyOut = [];
+  assert.equal(await main(['chat', '--history'], {
+    home,
+    spawnFn,
+    stdout: { write: (text) => emptyOut.push(text) },
+    stderr: { write: () => {} },
+  }), 0);
+  assert.equal(emptyOut.join('').trim(), 'supervisor session history: (empty)');
+
+  // Write out-of-order entries + a torn line + an unknown role line.
+  const sessionDir = join(home, '.roundtable', 'supervisor-session');
+  mkdirSync(sessionDir, { recursive: true });
+  const t1 = '2026-12-09T08:05:00.000Z';
+  const t2 = '2026-12-09T08:06:30.000Z';
+  const t3 = '2026-12-09T08:07:45.000Z';
+  writeFileSync(join(sessionDir, 'transcript.jsonl'), [
+    JSON.stringify({ at: t2, role: 'supervisor', text: 'Working on lane 1' }),
+    '{broken json line',
+    JSON.stringify({ at: t1, role: 'owner', text: 'Check lane 1' }),
+    JSON.stringify({ at: t1, role: 'system', text: 'Ignored foreign role' }),
+    JSON.stringify({ at: t3, role: 'owner', text: 'Thanks' }),
+  ].join('\n') + '\n');
+
+  const localTs = (iso) => {
+    const d = new Date(iso);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  };
+
+  const out = [];
+  assert.equal(await main(['chat', '--history'], {
+    home,
+    spawnFn,
+    stdout: { write: (text) => out.push(text) },
+    stderr: { write: () => {} },
+  }), 0);
+
+  assert.deepEqual(out.join('').trimEnd().split('\n'), [
+    `[${localTs(t1)}] owner: Check lane 1`,
+    `[${localTs(t2)}] supervisor: Working on lane 1`,
+    `[${localTs(t3)}] owner: Thanks`,
+  ]);
+
+  // Alias `supervisor --history` behaves the same.
+  const aliasOut = [];
+  assert.equal(await main(['supervisor', '--history'], {
+    home,
+    spawnFn,
+    stdout: { write: (text) => aliasOut.push(text) },
+    stderr: { write: () => {} },
+  }), 0);
+  assert.equal(aliasOut.join(''), out.join(''));
+  assert.equal(spawnCalls.length, 0);
+});

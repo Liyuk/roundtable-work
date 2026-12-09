@@ -3,7 +3,7 @@ import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { createHarness, type HarnessAdapter } from './harness.ts';
-import { laneBranch, type IssueCard, type LaneForge } from './lanes.ts';
+import { checksPhase, laneBranch, type IssueCard, type LaneForge } from './lanes.ts';
 import { loadGlobalConfig, loadProjectConfig, resolveSupervisorRole, type RoleConfig } from './project-config.ts';
 import {
   dataRoot,
@@ -259,22 +259,46 @@ export async function collectSupervisorSnapshot(
       config = undefined;
     }
     const state = await loadState(home, project.slug, config);
-    const laneStates = state.lanes.map((lane) => {
-      if (lane.issue != null) allLanesIdle = false;
-      return {
-        id: lane.id,
-        issue: lane.issue ?? null,
-        stage: lane.stage ?? null,
-        pr: lane.pr ?? null,
-      };
-    });
+
+    let forge: LaneForge | null = null;
+    try {
+      forge = await openForge(project);
+    } catch {
+      forge = null;
+    }
+
+    const requiredChecks = config?.requiredChecks ?? [];
+    const laneStates = await Promise.all(
+      state.lanes.map(async (lane) => {
+        if (lane.issue != null) allLanesIdle = false;
+        let ciPhase: 'pending' | 'red' | 'green' | null = null;
+        if (lane.issue != null && lane.pr != null && forge) {
+          try {
+            const headSha = lane.head ?? (await forge.findPull(laneBranch(lane.issue)))?.headSha ?? null;
+            if (headSha) {
+              ciPhase = checksPhase(await forge.checks(headSha), requiredChecks);
+            }
+          } catch {
+            ciPhase = null;
+          }
+        }
+        return {
+          id: lane.id,
+          issue: lane.issue ?? null,
+          stage: lane.stage ?? null,
+          pr: lane.pr ?? null,
+          ciPhase,
+        };
+      }),
+    );
 
     let issues: IssueCard[] = [];
-    try {
-      const forge = await openForge(project);
-      issues = await forge.listIssues();
-    } catch {
-      issues = [];
+    if (forge) {
+      try {
+        issues = await forge.listIssues();
+      } catch {
+        issues = [];
+      }
     }
 
     const openIssues = issues
@@ -428,13 +452,13 @@ function bindingFromRole(role: RoleConfig, worktree: string, deps: ControlDeps, 
   };
 }
 
-type TranscriptLine = { role: 'owner' | 'supervisor'; text: string };
+export type TranscriptLine = { at?: string; role: 'owner' | 'supervisor'; text: string };
 
 function transcriptPath(home: string): string {
   return join(dataRoot(home), 'supervisor-session', 'transcript.jsonl');
 }
 
-async function readTranscript(home: string): Promise<TranscriptLine[]> {
+export async function readTranscript(home: string): Promise<TranscriptLine[]> {
   try {
     const text = await readFile(transcriptPath(home), 'utf8');
     const lines: TranscriptLine[] = [];
@@ -443,7 +467,11 @@ async function readTranscript(home: string): Promise<TranscriptLine[]> {
       try {
         const parsed = JSON.parse(line) as TranscriptLine;
         if ((parsed.role === 'owner' || parsed.role === 'supervisor') && typeof parsed.text === 'string') {
-          lines.push({ role: parsed.role, text: parsed.text });
+          lines.push({
+            ...(typeof parsed.at === 'string' && parsed.at.trim() ? { at: parsed.at } : {}),
+            role: parsed.role,
+            text: parsed.text,
+          });
         }
       } catch {
         // torn or foreign line: skip, the journal is append-only
@@ -463,6 +491,29 @@ async function appendTranscript(home: string, role: TranscriptLine['role'], text
 
 function formatTranscript(lines: TranscriptLine[]): string[] {
   return lines.slice(-TRANSCRIPT_LIMIT).map((line) => `${line.role}: ${oneLine(line.text, 500)}`);
+}
+
+function formatLocalTimestamp(at?: string): string {
+  if (!at) return '-';
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return at;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+export function formatChatHistory(lines: TranscriptLine[]): string {
+  if (!lines.length) return '';
+  let lastValidMs = 0;
+  const indexed = lines.map((line, index) => {
+    const parsed = line.at ? Date.parse(line.at) : Number.NaN;
+    const sortMs = Number.isFinite(parsed) ? parsed : lastValidMs;
+    if (Number.isFinite(parsed)) lastValidMs = parsed;
+    return { line, index, sortMs };
+  });
+  indexed.sort((a, b) => a.sortMs - b.sortMs || a.index - b.index);
+  return indexed
+    .map(({ line }) => `[${formatLocalTimestamp(line.at)}] ${line.role}: ${line.text}`)
+    .join('\n');
 }
 
 export async function executeSupervisorActions(
