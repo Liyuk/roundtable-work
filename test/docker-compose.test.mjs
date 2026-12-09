@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
 const compose = join(root, 'deploy/docker/compose.yaml');
 const healthcheck = join(root, 'deploy/docker/healthcheck.mjs');
-const hasDocker = spawnSync('docker', ['--version']).status === 0;
+const hasDockerCompose = spawnSync('docker', ['compose', 'version']).status === 0;
 const SECRET_LIKE = /(token|secret|password|passwd|api[_-]?key)\w*\s*[:=]\s*\S/i;
 
 test('compose file defines the rtd service with restart policy, healthcheck and no secrets', async () => {
@@ -37,7 +37,7 @@ test('healthcheck fails for missing, malformed or stale heartbeat and passes whe
   }
 });
 
-test('docker compose config succeeds without an env file', { skip: !hasDocker }, () => {
+test('docker compose config succeeds without an env file', { skip: !hasDockerCompose }, () => {
   const result = spawnSync('docker', ['compose', '-f', compose, 'config'], { cwd: root, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
 });
