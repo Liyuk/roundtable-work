@@ -6,7 +6,7 @@ import { postAsk, type Ask } from './ask.ts';
 import type { SupervisorInbox } from './supervisor-inbox.ts';
 import type { RoleResult } from './types.ts';
 
-export type ChildSpec = { title: string; body: string; files: string[] };
+export type ChildSpec = { title: string; body: string; files: string[]; acceptance?: string };
 
 export function parseSplitPayload(result: RoleResult): { children: ChildSpec[]; ask: Ask | null } {
   const raw = result.evidence.find((line) => line.trim().startsWith('{')) ?? result.evidence[0] ?? '';
@@ -44,7 +44,13 @@ export function parseSplitPayload(result: RoleResult): { children: ChildSpec[]; 
 
 export function childBody(parent: number, child: ChildSpec): string {
   const files = child.files.length ? child.files.join(', ') : listedPaths(child.body).join(', ');
-  return [`Parent: #${parent}`, files ? `Files: ${files}` : '', child.body].filter((line) => line !== '').join('\n');
+  const acceptance = child.acceptance?.trim() ?? '';
+  return [
+    `Parent: #${parent}`,
+    files ? `Files: ${files}` : '',
+    acceptance ? `Acceptance: ${acceptance}` : '',
+    child.body,
+  ].filter((line) => line !== '').join('\n');
 }
 
 export async function splitOpenRequirements(input: {

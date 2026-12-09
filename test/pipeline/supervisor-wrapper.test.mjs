@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import { openInbox } from '../../runtime/inbox.ts';
 import { runProjectCycle } from '../../runtime/lanes.ts';
-import { writePendingPin } from '../../runtime/registry.ts';
+import { addProject, emptyState, saveState, writePendingPin } from '../../runtime/registry.ts';
 import { supervise, UPGRADE_RESTART_EXIT } from '../../runtime/supervisor.ts';
 import { readActiveSha, recordSupervisedStart, writeActiveSha, writePreviousSha } from '../../runtime/upgrade.ts';
 
@@ -186,4 +186,84 @@ test('launchd crash-restart budget triggers rollbackPending before waking superv
 
 test('runProjectCycle lives in runtime/lanes.ts as a function for supervisor-directed lane workers', () => {
   assert.equal(typeof runProjectCycle, 'function');
+});
+
+test('supervise skips no-op ticks when fingerprint is unchanged, delivers on queue-empty transition and 6h heartbeat', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-tickskip-'));
+  try {
+    const project = await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const state = emptyState(1);
+    state.lanes[0].issue = 10;
+    state.lanes[0].stage = 'implement';
+    await saveState(home, project.slug, state);
+
+    const issues = [{ number: 10, title: 'Busy', body: '', labels: ['rt:wip'], state: 'open' }];
+    const forge = {
+      async listIssues() { return issues; },
+      async addLabels() {},
+      async removeLabels() {},
+      async comment() {},
+      async listComments() { return []; },
+      async findPull() { return null; },
+      async defaultBranch() { return 'main'; },
+      async defaultHead() { return 'abc'; },
+      async checks() { return []; },
+      async failedLog() { return ''; },
+      async merge() {},
+      async openPull() { return { number: 1 }; },
+      async createIssue() { return { number: 99 }; },
+      async diff() { return ''; },
+    };
+
+    const t0 = 1_700_000_000_000;
+    const SIX_HOURS = 6 * 60 * 60 * 1000;
+    const times = [
+      t0,                       // 1. initial tick (lane busy) -> DELIVER
+      t0 + 300_000,             // 2. unchanged, lane still busy -> SKIP
+      t0 + 600_000,             // 3. lane became idle & queue empty -> DELIVER (transition)
+      t0 + 900_000,             // 4. unchanged, queue still empty -> SKIP
+      t0 + 600_000 + SIX_HOURS, // 5. 6h heartbeat due -> DELIVER
+      t0 + 900_000 + SIX_HOURS, // 6. unchanged, < 6h since heartbeat -> SKIP
+      t0 + 1_200_000 + SIX_HOURS, // 7. pending inbox event -> DELIVER and exit
+    ];
+    let idx = 0;
+    const deliveredAt = [];
+    const inbox = openInbox(home);
+
+    const code = await supervise({
+      home,
+      inbox,
+      openForge: async () => forge,
+      now: () => times[Math.min(idx, times.length - 1)],
+      sleep: async () => {
+        idx += 1;
+        if (idx === 2) {
+          // Transition to idle + empty queue
+          state.lanes[0].issue = null;
+          state.lanes[0].stage = null;
+          await saveState(home, project.slug, state);
+          issues.length = 0;
+        } else if (idx === 6) {
+          inbox.append({ id: 'ev-wake', kind: 'webhook', body: { ok: true } });
+        }
+      },
+      session: {
+        async ensureAlive() {},
+        async deliver(events) {
+          deliveredAt.push(events.map((e) => e.id));
+          if (events.some((e) => e.id === 'ev-wake')) return { restart: true };
+        },
+      },
+    });
+
+    assert.equal(code, UPGRADE_RESTART_EXIT);
+    assert.deepEqual(deliveredAt, [
+      [`tick:${t0}`],
+      [`tick:${t0 + 600_000}`],
+      [`tick:${t0 + 600_000 + SIX_HOURS}`],
+      ['ev-wake', `tick:${t0 + 1_200_000 + SIX_HOURS}`],
+    ]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
