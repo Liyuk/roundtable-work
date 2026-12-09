@@ -1,7 +1,0 @@
-#!/usr/bin/env node
-const a = process.argv.slice(2);
-if (a[0] === 'repo' && a[1] === 'view') console.log(JSON.stringify({owner:{login:'owner'},name:'repo'}));
-else if (a[0] === 'issue' && a[1] === 'list') console.log(JSON.stringify([{number:1,title:'Task',state:'OPEN',author:{login:'owner'},labels:[],body:'',createdAt:'2026-01-01'}]));
-else if (a[0] === 'pr' && a[1] === 'list' && a.includes('merged')) { if (process.env.MODE === 'fail') process.exit(1); console.log(JSON.stringify(process.env.MODE === 'empty' ? [] : [{number:7,title:'Merged',mergedAt:'2026-01-01T00:00:00Z',headRefName:'feature',baseRefName:'main'}])); }
-else if (a[0] === 'pr' && a[1] === 'list' && a.includes('--repo') && a[a.indexOf('--repo') + 1] === 'owner/repo') { if (process.env.MODE === 'fail') process.exit(1); console.log(JSON.stringify(process.env.MODE === 'empty' ? [] : [{number:8,title:'Linked',body:'Closes #1\n\nSECRET_PR_BODY',state:'OPEN'}])); }
-else process.exit(86);
