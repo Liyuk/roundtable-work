@@ -20,6 +20,7 @@ import {
 } from './registry.ts';
 import { oneLine } from './redact.ts';
 import {
+  collectSupervisorSnapshot,
   deliverSupervisorWake,
   loadSupervisorBinding,
   runSupervisorChat,
@@ -108,6 +109,7 @@ export type SuperviseDeps = {
   releasesRoot?: string;
   once?: boolean;
   cycleMs?: number;
+  heartbeatMs?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   installPin?: (checkout: string, sha: string) => Promise<void>;
@@ -124,6 +126,7 @@ export type SuperviseDeps = {
 };
 
 const DEFAULT_CYCLE_MS = 300_000;
+const DEFAULT_HEARTBEAT_MS = 6 * 60 * 60 * 1000;
 
 /**
  * Liveness and pin-upgrade wrapper around the persistent supervisor session.
@@ -143,28 +146,50 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
   const sleep = deps.sleep ?? ((ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); }));
   const session = deps.session ?? createDefaultSupervisorSession(deps, home);
   const cycleMs = deps.cycleMs ?? DEFAULT_CYCLE_MS;
+  const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+  let lastDeliveredFingerprint: string | null = null;
+  let lastDeliveredAt: number | null = null;
+  let wasQueueEmpty = false;
 
   for (;;) {
     try {
-      await session.ensureAlive();
       const inbox = deps.inbox ?? openInbox(home);
       const pending = inbox.rows().filter((row) => !inbox.applied(row.id));
       const nowMs = deps.now?.() ?? Date.now();
-      const tick: SupervisorEvent = {
-        id: `tick:${nowMs}`,
-        kind: 'tick',
-        body: { at: new Date(nowMs).toISOString() },
-      };
-      const outcome = await session.deliver([...pending, tick]);
-      for (const row of pending) {
-        inbox.markApplied(row.id);
-      }
-      if (outcome?.upgradeSha) {
-        await applyPinUpgrade(deps, home, startsAt, outcome.upgradeCheckout ?? '', outcome.upgradeSha);
-        return UPGRADE_RESTART_EXIT;
-      }
-      if (outcome?.restart) {
-        return UPGRADE_RESTART_EXIT;
+      const snapshot = await collectSupervisorSnapshot(home, {
+        openForge: deps.openForge,
+        env: deps.env,
+        now: deps.now,
+      });
+      const queueBecameEmpty = snapshot.queueEmpty && lastDeliveredFingerprint !== null && !wasQueueEmpty;
+      const heartbeatDue = lastDeliveredAt !== null && (nowMs - lastDeliveredAt) >= heartbeatMs;
+      const skipTick = pending.length === 0
+        && lastDeliveredFingerprint !== null
+        && snapshot.fingerprint === lastDeliveredFingerprint
+        && !queueBecameEmpty
+        && !heartbeatDue;
+
+      if (!skipTick) {
+        await session.ensureAlive();
+        const tick: SupervisorEvent = {
+          id: `tick:${nowMs}`,
+          kind: 'tick',
+          body: { at: new Date(nowMs).toISOString() },
+        };
+        const outcome = await session.deliver([...pending, tick]);
+        for (const row of pending) {
+          inbox.markApplied(row.id);
+        }
+        lastDeliveredFingerprint = snapshot.fingerprint;
+        lastDeliveredAt = nowMs;
+        wasQueueEmpty = snapshot.queueEmpty;
+        if (outcome?.upgradeSha) {
+          await applyPinUpgrade(deps, home, startsAt, outcome.upgradeCheckout ?? '', outcome.upgradeSha);
+          return UPGRADE_RESTART_EXIT;
+        }
+        if (outcome?.restart) {
+          return UPGRADE_RESTART_EXIT;
+        }
       }
     } catch (err) {
       const line = oneLine(err instanceof Error ? err.message : String(err));
