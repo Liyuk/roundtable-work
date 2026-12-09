@@ -250,14 +250,14 @@ test('weekly-limit non-zero exit yields budget', async () => {
 test('dispatch onto an unshipped harness throws', async () => {
   const worktree = await makeWorktree();
   const settings = structuredClone(BASE_SETTINGS);
-  settings.roles.implementer = { mode: 'dispatch', harness: 'codex', model: 'composer-2.5' };
+  settings.roles.implementer = { mode: 'dispatch', harness: 'unshipped-harness', model: 'composer-2.5' };
   const adapter = createAdapter({
     settings,
     native: { run: async () => validResult() },
     spawn: mockSpawn(async () => ({ code: 0 })),
     grokCommand: 'grok',
   });
-  await assert.rejects(() => adapter.run(defaultRequest(worktree)), /unsupported harness: codex/);
+  await assert.rejects(() => adapter.run(defaultRequest(worktree)), /unsupported harness: unshipped-harness/);
 });
 
 test('dispatch onto a model the row does not name throws', () => {
