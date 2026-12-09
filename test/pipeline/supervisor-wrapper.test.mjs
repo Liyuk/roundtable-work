@@ -10,10 +10,11 @@ import { defaultProjectConfig, writeProjectConfig } from '../../runtime/project-
 import { addProject, emptyState, saveState, writePendingPin } from '../../runtime/registry.ts';
 import {
   collectSupervisorSnapshot,
+  DEFAULT_STALL_MS,
   executeSupervisorActions,
   formatQueueStatus,
 } from '../../runtime/supervisor-control.ts';
-import { supervise, UPGRADE_RESTART_EXIT } from '../../runtime/supervisor.ts';
+import { formatRegistryStatus, supervise, UPGRADE_RESTART_EXIT } from '../../runtime/supervisor.ts';
 import { readActiveSha, recordSupervisedStart, writeActiveSha, writePreviousSha } from '../../runtime/upgrade.ts';
 
 test('supervise wakes session with pending inbox and tick events and marks inbox applied', async () => {
@@ -565,6 +566,141 @@ test('supervisor candidate list includes Dependencies section and supervise logs
     assert.equal(issues.find((i) => i.number === 31).labels.includes('rt:go'), false);
     const logText = readFileSync(join(home, '.roundtable', 'logs', 'supervisor.log'), 'utf8');
     assert.match(logText, /promote #31 skipped: open dependency #30/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('collectSupervisorSnapshot flags stalled non-idle lanes past threshold, changes fingerprint, and resets on stage progress', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-stall-snap-'));
+  try {
+    const project = await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const state = emptyState(2);
+    state.lanes[0].issue = 10;
+    state.lanes[0].title = 'Long implement';
+    state.lanes[0].stage = 'implement';
+    // Lane 2 remains idle and must never be flagged as stalled.
+    await saveState(home, project.slug, state);
+
+    const issues = [{ number: 10, title: 'Long implement', body: '', labels: ['rt:wip'], state: 'open' }];
+    const forge = mockForge(issues);
+    const t0 = 1_700_000_000_000;
+
+    // Initial snapshot: not stalled.
+    const snap0 = await collectSupervisorSnapshot(home, { openForge: async () => forge, now: () => t0 });
+    assert.equal(snap0.stalledLanes.length, 0);
+
+    // 29m later (< default 30m): still not stalled, fingerprint unchanged.
+    const snap29m = await collectSupervisorSnapshot(home, {
+      openForge: async () => forge,
+      now: () => t0 + DEFAULT_STALL_MS - 60_000,
+    });
+    assert.equal(snap29m.stalledLanes.length, 0);
+    assert.equal(snap29m.fingerprint, snap0.fingerprint);
+
+    // 30m later (>= default 30m): flagged as stalled, fingerprint changes.
+    const snap30m = await collectSupervisorSnapshot(home, {
+      openForge: async () => forge,
+      now: () => t0 + DEFAULT_STALL_MS,
+    });
+    assert.equal(snap30m.stalledLanes.length, 1);
+    assert.deepEqual(snap30m.stalledLanes[0], {
+      slug: project.slug,
+      repo: 'acme/widget',
+      laneId: '1',
+      issue: 10,
+      stage: 'implement',
+      stalledMs: DEFAULT_STALL_MS,
+    });
+    assert.notEqual(snap30m.fingerprint, snap0.fingerprint);
+
+    const statusText = await formatRegistryStatus(home, { now: () => t0 + DEFAULT_STALL_MS });
+    assert.match(statusText, /lane 1\s+#10\s+Long implement\s+implement.*stalled \(30m\)/);
+    assert.doesNotMatch(statusText, /lane 2\s+idle.*stalled/);
+
+    // Configurable stallMs: 45m threshold clears the 30m stall.
+    const snapCustom = await collectSupervisorSnapshot(home, {
+      openForge: async () => forge,
+      now: () => t0 + DEFAULT_STALL_MS,
+      stallMs: 45 * 60_000,
+    });
+    assert.equal(snapCustom.stalledLanes.length, 0);
+    assert.equal(snapCustom.fingerprint, snap0.fingerprint);
+
+    // Stage progression resets the stall timer.
+    state.lanes[0].stage = 'pr';
+    await saveState(home, project.slug, state);
+    const snapProgressed = await collectSupervisorSnapshot(home, {
+      openForge: async () => forge,
+      now: () => t0 + DEFAULT_STALL_MS + 60_000,
+    });
+    assert.equal(snapProgressed.stalledLanes.length, 0);
+    assert.notEqual(snapProgressed.fingerprint, snap30m.fingerprint);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('supervise wakes on lane stall detection before 6h heartbeat and includes stalled status in prompt', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-stall-wake-'));
+  try {
+    const project = await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const state = emptyState(1);
+    state.lanes[0].issue = 15;
+    state.lanes[0].title = 'Stuck PR';
+    state.lanes[0].stage = 'review';
+    await saveState(home, project.slug, state);
+
+    const forge = mockForge([{ number: 15, title: 'Stuck PR', body: '', labels: ['rt:wip'], state: 'open' }]);
+    const t0 = 1_700_000_000_000;
+    const stallMs = 10 * 60_000;
+    const times = [
+      t0,              // 1. initial tick -> DELIVER
+      t0 + 5 * 60_000, // 2. < 10m stall threshold -> SKIP
+      t0 + 10 * 60_000,// 3. >= 10m stall threshold -> DELIVER (stall wake)
+      t0 + 15 * 60_000,// 4. still stalled, fingerprint unchanged -> SKIP
+      t0 + 20 * 60_000,// 5. stage progressed -> DELIVER and exit
+    ];
+    let idx = 0;
+    const prompts = [];
+    const adapter = {
+      name: 'fake',
+      async runSession(opts) {
+        prompts.push({ at: times[Math.min(idx, times.length - 1)], prompt: opts.prompt });
+        return {
+          ok: true,
+          text: idx >= 4
+            ? '```roundtable-directives\n{"actions":[{"type":"restart"}]}\n```'
+            : '```roundtable-directives\n{"actions":[{"type":"hold"}]}\n```',
+          sessionId: 'sess-stall',
+        };
+      },
+    };
+
+    const code = await supervise({
+      home,
+      inbox: openInbox(home),
+      openForge: async () => forge,
+      stallMs,
+      now: () => times[Math.min(idx, times.length - 1)],
+      sleep: async () => {
+        idx += 1;
+        if (idx === 4) {
+          state.lanes[0].stage = 'merge';
+          await saveState(home, project.slug, state);
+        }
+      },
+      supervisorBinding: { adapter, model: 'fake', worktree: home },
+    });
+
+    assert.equal(code, UPGRADE_RESTART_EXIT);
+    assert.deepEqual(
+      prompts.map((p) => p.at),
+      [t0, t0 + 10 * 60_000, t0 + 20 * 60_000],
+    );
+    assert.doesNotMatch(prompts[0].prompt, /stalled \(/);
+    assert.match(prompts[1].prompt, /lane 1\s+#15\s+Stuck PR\s+review.*stalled \(10m\)/);
+    assert.doesNotMatch(prompts[2].prompt, /stalled \(/);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
