@@ -59,7 +59,7 @@ const USAGE = `usage: roundtable <command> [--workspace <path>]
   doctor [--workspace <path>]     validate settings, harness, and production dependencies (exit 78 on failure)
   run [--workspace <path>]        doctor, then the queue-draining daemon
   supervise                       keep the supervisor session alive (liveness, crash-restart, pin upgrade)
-  chat [<message>] [--workspace <path>] [--harness <name>] [--model <name>] [--effort <level>] [--reset] [--stop]
+  chat [<message>] [--workspace <path>] [--harness <name>] [--model <name>] [--effort <level>] [--reset] [--stop] [--history]
                                   open, resume, or message the persistent supervisor session
   supervisor                      alias of chat
   rollback [--workspace <path>]   restore the previous pin after a failed upgrade (oneshot)
@@ -450,12 +450,19 @@ type SupervisorChatOptions = {
   effort?: string;
   reset?: boolean;
   stop?: boolean;
+  history?: boolean;
   supervisorAdapter?: HarnessAdapter;
   supervisorBinding?: SupervisorBinding;
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
 };
 
 async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Promise<number> {
+  if (opts.history) {
+    const { formatChatHistory, readTranscript } = await import('./supervisor-control.ts');
+    const history = formatChatHistory(await readTranscript(opts.home));
+    opts.stdout.write(history ? `${history}\n` : 'supervisor session history: (empty)\n');
+    return 0;
+  }
   const { createSupervisorSessionRunner, resetSupervisorSession } = await import('./supervisor-session.ts');
   if (opts.reset) {
     await resetSupervisorSession(opts.home);
@@ -596,6 +603,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         message: { type: 'string', short: 'm' },
         reset: { type: 'boolean', default: false },
         stop: { type: 'boolean', default: false },
+        history: { type: 'boolean', default: false },
       },
       allowPositionals: true,
       strict: true,
@@ -718,6 +726,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         effort: parsed.values.effort,
         reset: parsed.values.reset,
         stop: parsed.values.stop,
+        history: parsed.values.history,
         supervisorAdapter: deps.supervisorAdapter,
         supervisorBinding: deps.supervisorBinding,
         openForge: deps.openForge,
