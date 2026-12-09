@@ -26,7 +26,12 @@ export function oneLine(text: string, max = 240): string {
 }
 
 export function diffHasSecret(diff: string): boolean {
-  return redactSecrets(diff) !== diff;
+  const added = diff
+    .split('\n')
+    .filter((line) => line.startsWith('+') && !/^\+\+\+(?:$|\s)/.test(line))
+    .map((line) => line.slice(1))
+    .join('\n');
+  return redactSecrets(added) !== added;
 }
 
 /** Drop hunks whose path matches a configured sensitive path. Always redact secrets. */
