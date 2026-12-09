@@ -26,6 +26,7 @@ export async function createLaneServices(
     removeLabels: (issue, labels) => gh.removeLabels(issue, labels),
     comment: (issue, body) => gh.addComment(issue, body),
     listComments: (issue) => gh.listComments(issue),
+    closeIssue: (issue) => gh.closeIssue(issue),
     async findPull(branch) {
       const hit = await gh.findPullRequestForBranch(branch);
       if (!hit) return null;
