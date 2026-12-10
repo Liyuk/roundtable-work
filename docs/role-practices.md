@@ -1,6 +1,6 @@
 # Role practices
 
-Each role loads its mapped practices through [`scripts/role-practices.mjs`](../scripts/role-practices.mjs). `rt-delegate` calls the loader for every delegation and lists the resolved files in the executor's prompt. It does not read any host-local skills directory.
+Each role loads its mapped practices through `role-practices`. `rt-delegate` calls the loader for every delegation and lists the resolved files in the executor's prompt. It does not read any host-local skills directory.
 
 ## Role-to-practice map
 
