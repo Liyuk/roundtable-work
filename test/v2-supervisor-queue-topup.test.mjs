@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { defaultProjectConfig, writeProjectConfig } from '../runtime/project-config.ts';
+import { addProject, emptyState, saveState } from '../runtime/registry.ts';
+import {
+  collectSupervisorSnapshot,
+  deliverSupervisorWake,
+  formatQueueStatus,
+  loadSupervisorRolePrompt,
+} from '../runtime/supervisor-control.ts';
+
+function mockForge(issues) {
+  return {
+    async listIssues() { return issues; },
+    async addLabels() {},
+    async removeLabels() {},
+    async comment() {},
+    async listComments() { return []; },
+    async findPull() { return null; },
+    async defaultBranch() { return 'main'; },
+    async defaultHead() { return 'abc'; },
+    async checks() { return []; },
+    async failedLog() { return ''; },
+    async merge() {},
+    async openPull() { return { number: 1 }; },
+    async createIssue() { return { number: 999 }; },
+    async diff() { return ''; },
+  };
+}
+
+test('formatQueueStatus surfaces top-up guidance and active lane Files: when idleLanes > queuedRtGoCount', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-topup-partial-'));
+  try {
+    const cfg = defaultProjectConfig({ owner: 'acme', repo: 'widget', checkout: home });
+    cfg.lanes = 2;
+    await writeProjectConfig(home, cfg);
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+
+    const state = emptyState(2);
+    state.lanes[0].issue = 10;
+    state.lanes[0].stage = 'implement';
+    await saveState(home, 'acme__widget', state);
+
+    const issues = [
+      {
+        number: 10,
+        title: 'Active lane work',
+        body: '## Scope\nFiles: runtime/supervisor-control.ts, runtime/lanes.ts\n',
+        labels: ['rt:go', 'rt:wip'],
+        state: 'open',
+      },
+      {
+        number: 11,
+        title: 'Non-overlapping candidate',
+        body: 'Files: docs/guide.md\n',
+        labels: ['enhancement'],
+        state: 'open',
+      },
+      {
+        number: 12,
+        title: 'Overlapping candidate',
+        body: 'Files: runtime/supervisor-control.ts\n',
+        labels: ['bug'],
+        state: 'open',
+      },
+    ];
+
+    const snapshot = await collectSupervisorSnapshot(home, { openForge: async () => mockForge(issues) });
+    assert.equal(snapshot.allLanesIdle, false);
+    assert.equal(snapshot.idleLanes, 1);
+    assert.equal(snapshot.queuedRtGoCount, 0);
+    assert.equal(snapshot.queueEmpty, false);
+
+    const queueStatus = formatQueueStatus(snapshot);
+    assert.ok(queueStatus, 'expected queueStatus when 1 lane is idle and 0 rt:go issues are queued');
+    assert.match(queueStatus, /1 idle lane\(s\) outnumber 0 queued rt:go issue\(s\)/);
+    assert.match(queueStatus, /up to 1 new rt:go issue\(s\) \(cap 3 per wake\)/);
+    assert.match(queueStatus, /Active lanes \(avoid overlapping Files:\):/);
+    assert.match(queueStatus, /acme\/widget 1: #10 Active lane work \| Files: runtime\/supervisor-control\.ts, runtime\/lanes\.ts/);
+    assert.match(queueStatus, /Candidate open issues:/);
+    assert.match(queueStatus, /acme\/widget #11 \[enhancement\] Non-overlapping candidate/);
+    assert.match(queueStatus, /Files: docs\/guide\.md/);
+    assert.match(queueStatus, /acme\/widget #12 \[bug\] Overlapping candidate/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('formatQueueStatus returns undefined when queuedRtGoCount >= idleLanes or no lanes are idle', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-topup-full-'));
+  try {
+    const cfg = defaultProjectConfig({ owner: 'acme', repo: 'widget', checkout: home });
+    cfg.lanes = 2;
+    await writeProjectConfig(home, cfg);
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+
+    const state = emptyState(2);
+    state.lanes[0].issue = 10;
+    state.lanes[0].stage = 'implement';
+    await saveState(home, 'acme__widget', state);
+
+    const issues = [
+      { number: 10, title: 'Active', body: '', labels: ['rt:go', 'rt:wip'], state: 'open' },
+      { number: 11, title: 'Queued for idle lane', body: '', labels: ['rt:go'], state: 'open' },
+      { number: 12, title: 'Candidate', body: '', labels: ['enhancement'], state: 'open' },
+    ];
+
+    const snapBalanced = await collectSupervisorSnapshot(home, { openForge: async () => mockForge(issues) });
+    assert.equal(snapBalanced.idleLanes, 1);
+    assert.equal(snapBalanced.queuedRtGoCount, 1);
+    assert.equal(formatQueueStatus(snapBalanced), undefined);
+
+    state.lanes[1].issue = 11;
+    state.lanes[1].stage = 'implement';
+    await saveState(home, 'acme__widget', state);
+
+    const snapNoIdle = await collectSupervisorSnapshot(home, { openForge: async () => mockForge(issues) });
+    assert.equal(snapNoIdle.idleLanes, 0);
+    assert.equal(formatQueueStatus(snapNoIdle), undefined);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('formatQueueStatus caps suggested top-up at 3 new rt:go per wake', () => {
+  const text = formatQueueStatus({
+    fingerprint: 'fp',
+    allLanesIdle: false,
+    idleLanes: 5,
+    goCount: 1,
+    queuedRtGoCount: 0,
+    queueEmpty: false,
+    activeLanes: [
+      { slug: 'acme__widget', repo: 'acme/widget', laneId: 'lane-1', issue: 10, title: 'Busy', files: ['a.ts'] },
+    ],
+    candidates: [],
+    stalledLanes: [],
+  });
+  assert.ok(text);
+  assert.match(text, /up to 3 new rt:go issue\(s\) \(cap 3 per wake\)/);
+});
+
+test('deliverSupervisorWake includes Queue status when idleLanes > queuedRtGoCount while a lane is busy', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-topup-wake-'));
+  try {
+    const cfg = defaultProjectConfig({ owner: 'acme', repo: 'widget', checkout: home });
+    cfg.lanes = 2;
+    await writeProjectConfig(home, cfg);
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+
+    const state = emptyState(2);
+    state.lanes[0].issue = 10;
+    state.lanes[0].stage = 'review';
+    await saveState(home, 'acme__widget', state);
+
+    const issues = [
+      { number: 10, title: 'In review', body: 'Files: runtime/lanes.ts\n', labels: ['rt:go', 'rt:wip'], state: 'open' },
+      { number: 15, title: 'Ready candidate', body: 'Files: scripts/check.mjs\n', labels: ['enhancement'], state: 'open' },
+    ];
+
+    const prompts = [];
+    await deliverSupervisorWake({
+      home,
+      events: [{ id: 'tick:1', kind: 'tick', body: { at: '2026-12-10T00:00:00Z' } }],
+      status: 'acme/widget: lane-1=#10 review, lane-2=idle',
+      deps: {
+        openForge: async () => mockForge(issues),
+        binding: {
+          model: 'fake',
+          worktree: home,
+          adapter: {
+            name: 'fake',
+            async runSession(opts) {
+              prompts.push(opts.prompt);
+              return { ok: true, text: '```roundtable-directives\n{"actions":[{"type":"advance"}]}\n```', sessionId: 's1' };
+            },
+          },
+        },
+      },
+    });
+
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /Queue status:/);
+    assert.match(prompts[0], /1 idle lane\(s\) outnumber 0 queued rt:go issue\(s\)/);
+    assert.match(prompts[0], /acme\/widget 1: #10 In review \| Files: runtime\/lanes\.ts/);
+    assert.match(prompts[0], /Candidate open issues:/);
+    assert.match(prompts[0], /#15 \[enhancement\] Ready candidate/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('supervisor-session.md instructs queue top-up when idleLanes > queuedRtGoCount', async () => {
+  const prompt = await loadSupervisorRolePrompt();
+  assert.match(prompt, /idleLanes > queuedRtGoCount/);
+  assert.match(prompt, /capped at 3 new `rt:go` total per wake/);
+  assert.match(prompt, /Files:/);
+});
