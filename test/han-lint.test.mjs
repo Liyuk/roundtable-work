@@ -8,7 +8,7 @@ const root = join(import.meta.dirname, '..');
 
 // Han text is allowed only in these files, and only on lines with a legacy alias token.
 const WHITELIST = new Map([
-  ['lib/verdict.mjs', 'Parser accepts the legacy Chinese verdict aliases.'],
+  ['runtime/lib/verdict.mjs', 'Parser accepts the legacy Chinese verdict aliases.'],
   ['runtime/lib/classify.mjs', 'Classifier accepts the legacy Chinese verdict line.'],
   ['runtime/lib/reviewer-session.mjs', 'Reviewer session accepts the legacy Chinese verdict line.'],
   ['scripts/build-site.mjs', 'Site builder matches the legacy Chinese verdict strings in demo content.'],
@@ -26,7 +26,6 @@ const WHITELIST = new Map([
   ['test/runtime/hardening.test.mjs', 'Test asserts legacy verdict lines are still classified.'],
   ['test/runtime/hygiene.test.mjs', 'Test asserts runtime code does not compare legacy verdict words.'],
   ['test/site.test.mjs', 'Test asserts the legacy verdict tokens in the built site.'],
-  ['test/verdict.test.mjs', 'Test asserts legacy verdict aliases still parse.'],
   ['docs/project-contracts.md', 'Legacy Chinese verdict fixture fed to the alias parser; frozen-token check requires the count to stay.'],
   ['test/fixtures/review-cards/README.md', 'Legacy Chinese verdict fixture fed to the alias parser; frozen-token check requires the count to stay.'],
   ['test/runtime/completion-gates.test.mjs', 'Legacy Chinese verdict fixture fed to the alias parser; frozen-token check requires the count to stay.'],
@@ -160,8 +159,8 @@ test('Han appears only in whitelisted files and only on legacy alias lines', () 
 test('Han check reports a non-whitelisted file and a non-alias line in a whitelisted file', () => {
   const han = '\u4e2d\u6587';
   assert.deepEqual(hanErrors('docs/new.md', `ok\n${han}`), ['docs/new.md:2']);
-  assert.deepEqual(hanErrors('lib/verdict.mjs', han), ['lib/verdict.mjs:1']);
-  assert.deepEqual(hanErrors('lib/verdict.mjs', `${ALIASES[1]}`), []);
+  assert.deepEqual(hanErrors('runtime/lib/verdict.mjs', han), ['runtime/lib/verdict.mjs:1']);
+  assert.deepEqual(hanErrors('runtime/lib/verdict.mjs', `${ALIASES[1]}`), []);
 });
 
 test('Han check reports a listed-file Han line that lacks every listed fragment', () => {
