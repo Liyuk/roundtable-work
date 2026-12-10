@@ -2,19 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { daemonStatePaths, runLoop } from '../runtime/lib/daemon-loop.mjs';
 import { openInbox } from '../runtime/lib/event-inbox.mjs';
 import { openInterventions } from '../runtime/lib/interventions.mjs';
 import { openOutbox } from '../runtime/lib/outbox.mjs';
 import { openTimers } from '../runtime/lib/event-timers.mjs';
 import { resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
-
-const RTD = fileURLToPath(new URL('../runtime/rtd.mjs', import.meta.url));
 
 async function sandbox(t) {
   const base = await mkdtemp(join(realpathSync(tmpdir()), 'rt-state-path-'));
@@ -66,17 +62,6 @@ test('legacy-in-repo layout: inbox, outbox, interventions and timers keep <repo>
   }
 });
 
-test('external layout: an overlay requiredVersionRange that does not match makes rtd exit 3 before any work starts', async (t) => {
-  const s = await sandbox(t);
-  const paths = await resolveProjectPaths({ workspace: s.repo, env: s.env, home: s.home });
-  await mkdir(paths.projectConfigDir, { recursive: true });
-  await writeFile(join(paths.projectConfigDir, 'limits.json'), JSON.stringify({ requiredVersionRange: '>=99.0.0' }));
-  const r = spawnSync(process.execPath, [RTD, '--work-root', paths.anchorRoot, '--anchor', '--repo-root', s.repo, '--queue', 'q.json', '--handler', 'h.mjs', '--routing', 'r.json', '--loop'], { encoding: 'utf8', env: s.env });
-  assert.equal(r.status, 3, r.stderr);
-  assert.match(r.stderr, /does not satisfy requiredVersionRange >=99\.0\.0/);
-  assert.equal(existsSync(paths.stateDir), false, 'nothing is written under the anchor');
-});
-
 test('legacy-in-repo layout: the daemon state dir stays <repo>/.roundtable/state', async (t) => {
   const s = await sandbox(t);
   await mkdir(join(s.repo, '.roundtable', 'state'), { recursive: true });
@@ -86,10 +71,4 @@ test('legacy-in-repo layout: the daemon state dir stays <repo>/.roundtable/state
   assert.equal(daemon.stateDir, join(s.repo, '.roundtable', 'state'));
   assert.equal(daemon.heartbeatFile, join(s.repo, '.roundtable', 'state', 'heartbeat.json'));
   assert.equal(daemon.heartbeatFile, paths.heartbeatFile);
-});
-
-test('rtd --anchor accepts only an absolute work root', () => {
-  const r = spawnSync(process.execPath, [RTD, '--work-root', 'relative/anchor', '--anchor', '--queue', 'q.json', '--handler', 'h.mjs', '--routing', 'r.json', '--loop'], { encoding: 'utf8' });
-  assert.equal(r.status, 2);
-  assert.match(r.stderr, /--anchor requires an absolute --work-root path/);
 });

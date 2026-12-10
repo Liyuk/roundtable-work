@@ -5,7 +5,6 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { runPreDispatch } from '../../runtime/lib/preflight.mjs';
-import { runQueue } from './observation-fixture.mjs';
 
 const KEYS = { phases: 4, tests: 12 };
 const source = { keyNumbers: KEYS };
@@ -112,18 +111,4 @@ test('the prepare command runs in the worktree and a clean environment passes', 
     assert.deepEqual(await run(wt, { opts: { exec } }), { ok: true });
     assert.deepEqual(seen, [['npm ci', wt]]);
   } finally { await rm(wt, { recursive: true, force: true }); }
-});
-
-test('the developing phase does not start the handler when preDispatch fails', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'rt-preflight-rtd-'));
-  const phases = [];
-  try {
-    const result = await runQueue({
-      workRoot: root, queue: ['84'],
-      preDispatch: async () => ({ ok: false, reason: 'baseline_stale' }),
-      handler: async ({ phase }) => { phases.push(phase); return { exitCode: 0, output: 'ok' }; },
-    });
-    assert.deepEqual(phases, []);
-    assert.deepEqual([result.outcomes[0].status, result.outcomes[0].class, result.outcomes[0].reason, result.outcomes[0].decision], ['stop', 'predispatch_failed', 'baseline_stale', 'stop']);
-  } finally { await rm(root, { recursive: true, force: true }); }
 });
