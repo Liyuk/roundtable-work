@@ -1,0 +1,365 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import {
+  OUTBOX_MODULE,
+  createWebhookAdapter,
+  openOutbox,
+  outboxPath,
+} from '../runtime/outbox.ts';
+
+const withTmpDir = async (fn) => {
+  const dir = mkdtempSync(join(tmpdir(), 'v2-outbox-test-'));
+  try {
+    await fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+const readJsonl = (file) =>
+  readFileSync(file, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+
+test('exports OUTBOX_MODULE and default outboxPath under <home>/.roundtable/supervisor-session/outbox.jsonl', () => {
+  assert.equal(OUTBOX_MODULE, 'outbox');
+  assert.equal(
+    outboxPath('/Users/example'),
+    join('/Users/example', '.roundtable', 'supervisor-session', 'outbox.jsonl'),
+  );
+});
+
+test('in-memory mode enqueue is idempotent by id and isolates caller payload mutations', () => {
+  let now = 1_700_000_000_000;
+  const outbox = openOutbox(null, { now: () => now });
+  assert.equal(outbox.path, null);
+
+  const payload = { text: 'hello', meta: { issue: 953 } };
+  const first = outbox.enqueue({
+    id: 'msg-1',
+    channel: 'feishu',
+    kind: 'notify',
+    payload,
+  });
+
+  payload.text = 'mutated';
+  payload.meta.issue = 999;
+
+  assert.equal(first.id, 'msg-1');
+  assert.equal(first.channel, 'feishu');
+  assert.equal(first.kind, 'notify');
+  assert.equal(first.status, 'pending');
+  assert.equal(first.attempts, 0);
+  assert.equal(first.createdAt, new Date(now).toISOString());
+  assert.deepEqual(first.payload, { text: 'hello', meta: { issue: 953 } });
+
+  now += 5000;
+  const duplicate = outbox.enqueue({
+    id: 'msg-1',
+    channel: 'slack',
+    kind: 'other',
+    payload: { text: 'different' },
+  });
+
+  assert.deepEqual(duplicate, first);
+  assert.equal(outbox.list().length, 1);
+  assert.equal(outbox.pending().length, 1);
+});
+
+test('enqueue validates required fields', () => {
+  const outbox = openOutbox(null);
+  assert.throws(
+    () => outbox.enqueue({ id: '', channel: 'slack', kind: 'notify', payload: {} }),
+    TypeError,
+  );
+  assert.throws(
+    () => outbox.enqueue({ id: '1', channel: '', kind: 'notify', payload: {} }),
+    TypeError,
+  );
+  assert.throws(
+    () => outbox.enqueue({ id: '1', channel: 'slack', kind: '', payload: {} }),
+    TypeError,
+  );
+  assert.throws(
+    () => outbox.enqueue({ id: '1', channel: 'slack', kind: 'notify', payload: null }),
+    TypeError,
+  );
+  assert.throws(
+    () => outbox.enqueue({ id: '1', channel: 'slack', kind: 'notify', payload: [] }),
+    TypeError,
+  );
+});
+
+test('JSONL persistence, reload, idempotency across restarts, and torn final line recovery', async () => {
+  await withTmpDir(async (dir) => {
+    const file = join(dir, 'supervisor-session', 'outbox.jsonl');
+    let now = 1_700_000_000_000;
+    const ob1 = openOutbox(file, { now: () => now });
+    assert.equal(ob1.path, file);
+
+    ob1.enqueue({
+      id: 'n-1',
+      channel: 'slack',
+      kind: 'alert',
+      payload: { msg: 'one' },
+    });
+    ob1.enqueue({
+      id: 'n-2',
+      channel: 'discord',
+      kind: 'digest',
+      payload: { msg: 'two' },
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    // Duplicate enqueue does not append a third line.
+    ob1.enqueue({ id: 'n-1', channel: 'slack', kind: 'alert', payload: { msg: 'dup' } });
+    assert.equal(readJsonl(file).length, 2);
+
+    const flushRes = await ob1.flush(
+      {
+        slack: { send: async () => ({ ok: true, externalId: 'slk-42' }) },
+        discord: { send: async () => ({ ok: false, error: 'rate limited' }) },
+      },
+      { now, baseBackoffMs: 1000 },
+    );
+    assert.deepEqual(flushRes.delivered, ['n-1']);
+    assert.deepEqual(flushRes.retried, ['n-2']);
+
+    // Simulate crash leaving a torn final JSONL line.
+    appendFileSync(file, '{"type":"enqueue","entry":{"id":"torn"');
+
+    const ob2 = openOutbox(file, { now: () => now });
+    const e1 = ob2.get('n-1');
+    const e2 = ob2.get('n-2');
+
+    assert.equal(e1?.status, 'delivered');
+    assert.equal(e1?.attempts, 1);
+    assert.equal(e1?.externalId, 'slk-42');
+    assert.equal(e1?.deliveredAt, new Date(now).toISOString());
+
+    assert.equal(e2?.status, 'pending');
+    assert.equal(e2?.attempts, 1);
+    assert.equal(e2?.lastError, 'rate limited');
+    assert.equal(e2?.nextAttemptAt, new Date(now + 1000).toISOString());
+
+    // Duplicate id after reload still returns existing delivered entry.
+    const dupAfterReload = ob2.enqueue({
+      id: 'n-1',
+      channel: 'slack',
+      kind: 'alert',
+      payload: { msg: 'new' },
+    });
+    assert.equal(dupAfterReload.status, 'delivered');
+    assert.equal(ob2.list().length, 2);
+  });
+});
+
+test('exponential backoff retries and eventual delivery', async () => {
+  let now = 1_700_000_000_000;
+  const outbox = openOutbox(null, { now: () => now });
+  outbox.enqueue({
+    id: 'retry-1',
+    channel: 'telegram',
+    kind: 'notify',
+    payload: { text: 'ping' },
+  });
+
+  let callCount = 0;
+  const adapter = {
+    async send() {
+      callCount += 1;
+      if (callCount < 4) {
+        return { ok: false, error: `fail-${callCount}` };
+      }
+      return { ok: true, externalId: 'tg-99' };
+    },
+  };
+
+  // Attempt 1 fails -> backoff = 1000ms * 2^0 = 1000ms
+  let res = await outbox.flush({ telegram: adapter }, { now, baseBackoffMs: 1000 });
+  assert.deepEqual(res.retried, ['retry-1']);
+  assert.equal(callCount, 1);
+  assert.equal(outbox.get('retry-1')?.nextAttemptAt, new Date(now + 1000).toISOString());
+
+  // Too early (at +999ms) -> skipped
+  now += 999;
+  res = await outbox.flush({ telegram: adapter }, { now, baseBackoffMs: 1000 });
+  assert.deepEqual(res.skipped, ['retry-1']);
+  assert.equal(callCount, 1);
+
+  // Attempt 2 at +1000ms fails -> backoff = 1000ms * 2^1 = 2000ms
+  now += 1;
+  res = await outbox.flush({ telegram: adapter }, { now, baseBackoffMs: 1000 });
+  assert.deepEqual(res.retried, ['retry-1']);
+  assert.equal(callCount, 2);
+  assert.equal(outbox.get('retry-1')?.nextAttemptAt, new Date(now + 2000).toISOString());
+
+  // Attempt 3 at +2000ms fails -> backoff = 1000ms * 2^2 = 4000ms
+  now += 2000;
+  res = await outbox.flush({ telegram: adapter }, { now, baseBackoffMs: 1000 });
+  assert.deepEqual(res.retried, ['retry-1']);
+  assert.equal(callCount, 3);
+  assert.equal(outbox.get('retry-1')?.nextAttemptAt, new Date(now + 4000).toISOString());
+
+  // Attempt 4 at +4000ms succeeds
+  now += 4000;
+  res = await outbox.flush({ telegram: adapter }, { now, baseBackoffMs: 1000 });
+  assert.deepEqual(res.delivered, ['retry-1']);
+  assert.equal(callCount, 4);
+
+  const entry = outbox.get('retry-1');
+  assert.equal(entry?.status, 'delivered');
+  assert.equal(entry?.attempts, 4);
+  assert.equal(entry?.externalId, 'tg-99');
+  assert.equal(entry?.nextAttemptAt, undefined);
+  assert.equal(entry?.lastError, undefined);
+});
+
+test('transitions to dead_letter after default maxAttempts (5) and stops retrying', async () => {
+  let now = 1_700_000_000_000;
+  const outbox = openOutbox(null, { now: () => now });
+  outbox.enqueue({
+    id: 'dlq-1',
+    channel: 'feishu',
+    kind: 'notify',
+    payload: { text: 'will fail' },
+  });
+
+  let attempts = 0;
+  const failingAdapter = {
+    async send() {
+      attempts += 1;
+      return { ok: false, error: `err-${attempts}` };
+    },
+  };
+
+  for (let i = 0; i < 4; i++) {
+    const res = await outbox.flush({ feishu: failingAdapter }, { now, baseBackoffMs: 100 });
+    assert.deepEqual(res.retried, ['dlq-1']);
+    assert.equal(outbox.get('dlq-1')?.status, 'pending');
+    now += 100 * 2 ** i;
+  }
+
+  // 5th attempt transitions to dead_letter
+  const finalRes = await outbox.flush({ feishu: failingAdapter }, { now, baseBackoffMs: 100 });
+  assert.deepEqual(finalRes.deadLettered, ['dlq-1']);
+  assert.equal(attempts, 5);
+
+  const dead = outbox.get('dlq-1');
+  assert.equal(dead?.status, 'dead_letter');
+  assert.equal(dead?.attempts, 5);
+  assert.equal(dead?.lastError, 'err-5');
+  assert.equal(dead?.deadLetteredAt, new Date(now).toISOString());
+  assert.equal(dead?.nextAttemptAt, undefined);
+  assert.equal(outbox.pending().length, 0);
+
+  // Subsequent flush does not call adapter again
+  now += 1_000_000;
+  const after = await outbox.flush({ feishu: failingAdapter }, { now, baseBackoffMs: 100 });
+  assert.deepEqual(after, { delivered: [], retried: [], deadLettered: [], skipped: [] });
+  assert.equal(attempts, 5);
+});
+
+test('channel isolation: failing or throwing channel never blocks other channels or throws out of flush', async () => {
+  const outbox = openOutbox(null);
+  outbox.enqueue({ id: 'bad-1', channel: 'bad', kind: 'notify', payload: { n: 1 } });
+  outbox.enqueue({ id: 'good-1', channel: 'good', kind: 'notify', payload: { n: 2 } });
+  outbox.enqueue({ id: 'good-2', channel: 'good', kind: 'notify', payload: { n: 3 } });
+  outbox.enqueue({ id: 'unwired-1', channel: 'unwired', kind: 'notify', payload: { n: 4 } });
+
+  const deliveredOrder = [];
+  const res = await outbox.flush({
+    bad: {
+      async send() {
+        throw new Error('boom');
+      },
+    },
+    good: {
+      async send(entry) {
+        deliveredOrder.push(entry.id);
+        return { ok: true };
+      },
+    },
+  });
+
+  assert.deepEqual(deliveredOrder, ['good-1', 'good-2']);
+  assert.deepEqual(res.delivered, ['good-1', 'good-2']);
+  assert.deepEqual(res.retried, ['bad-1']);
+  assert.deepEqual(res.skipped, ['unwired-1']);
+  assert.equal(outbox.get('bad-1')?.lastError, 'boom');
+  assert.equal(outbox.get('unwired-1')?.attempts, 0);
+});
+
+test('createWebhookAdapter sends JSON POST, supports custom headers/formatBody, and handles HTTP & network errors', async () => {
+  const calls = [];
+  const mockFetch = async (url, init) => {
+    calls.push({ url, init });
+    if (url.includes('/ok-id')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ id: 'ext-123' }),
+      };
+    }
+    if (url.includes('/ok-empty')) {
+      return {
+        ok: true,
+        status: 204,
+        json: async () => {
+          throw new SyntaxError('empty body');
+        },
+      };
+    }
+    if (url.includes('/fail-http')) {
+      return { ok: false, status: 502 };
+    }
+    throw new Error('ECONNREFUSED');
+  };
+
+  const outbox = openOutbox(null);
+  const e1 = outbox.enqueue({
+    id: 'wh-1',
+    channel: 'feishu',
+    kind: 'notify',
+    payload: { text: 'hello' },
+  });
+
+  const okWithId = createWebhookAdapter('https://example.test/ok-id', {
+    headers: { 'x-custom-header': 'custom-value' },
+    formatBody: (entry) => ({ msg_type: 'text', content: entry.payload }),
+    fetch: mockFetch,
+  });
+  const r1 = await okWithId.send(e1);
+  assert.deepEqual(r1, { ok: true, externalId: 'ext-123' });
+  assert.equal(calls[0].init.method, 'POST');
+  assert.equal(calls[0].init.headers['content-type'], 'application/json');
+  assert.equal(calls[0].init.headers['x-custom-header'], 'custom-value');
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    msg_type: 'text',
+    content: { text: 'hello' },
+  });
+
+  const okEmpty = createWebhookAdapter('https://example.test/ok-empty', { fetch: mockFetch });
+  const r2 = await okEmpty.send(e1);
+  assert.deepEqual(r2, { ok: true });
+  assert.deepEqual(JSON.parse(calls[1].init.body), {
+    id: e1.id,
+    channel: e1.channel,
+    kind: e1.kind,
+    payload: e1.payload,
+    createdAt: e1.createdAt,
+  });
+
+  const failHttp = createWebhookAdapter('https://example.test/fail-http', { fetch: mockFetch });
+  const r3 = await failHttp.send(e1);
+  assert.deepEqual(r3, { ok: false, error: 'HTTP 502' });
+
+  const failNet = createWebhookAdapter('https://example.test/net-err', { fetch: mockFetch });
+  const r4 = await failNet.send(e1);
+  assert.deepEqual(r4, { ok: false, error: 'ECONNREFUSED' });
+});

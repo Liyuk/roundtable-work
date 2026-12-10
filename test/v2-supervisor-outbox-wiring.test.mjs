@@ -77,30 +77,37 @@ test('openOutbox persists idempotently and flush leaves unconfigured channels qu
   try {
     let now = 1_700_000_000_000;
     const outbox = openOutbox(outboxPath(home), { now: () => now });
-    assert.equal(outbox.enqueue({ id: 'n1', channel: 'slack', kind: 'ask', payload: { issue: 1 } }), true);
-    assert.equal(outbox.enqueue({ id: 'n1', channel: 'slack', kind: 'ask', payload: { issue: 1 } }), false);
-    assert.equal(outbox.enqueue({ id: 'n2', channel: 'telegram', kind: 'block', payload: { issue: 2 } }), true);
+    const first = outbox.enqueue({ id: 'n1', channel: 'slack', kind: 'ask', payload: { issue: 1 } });
+    assert.equal(first.id, 'n1');
+    assert.equal(first.status, 'pending');
+    const dup = outbox.enqueue({ id: 'n1', channel: 'slack', kind: 'ask', payload: { issue: 1 } });
+    assert.equal(dup.id, 'n1');
+    assert.equal(outbox.list().length, 1);
+    const second = outbox.enqueue({ id: 'n2', channel: 'telegram', kind: 'block', payload: { issue: 2 } });
+    assert.equal(second.id, 'n2');
 
     const reopened = openOutbox(outboxPath(home), { now: () => now + 1000 });
-    assert.equal(reopened.entries().length, 2);
+    assert.equal(reopened.list().length, 2);
     assert.equal(reopened.pending().length, 2);
 
     const deliveredIds = [];
     const flushRes = await reopened.flush({
       slack: {
-        deliver(entry) {
+        async send(entry) {
           deliveredIds.push(entry.id);
+          return { ok: true };
         },
       },
     });
     assert.deepEqual(deliveredIds, ['n1']);
     assert.deepEqual(flushRes.delivered, ['n1']);
     assert.deepEqual(flushRes.skipped, ['n2']);
-    assert.deepEqual(flushRes.failed, []);
+    assert.deepEqual(flushRes.retried, []);
+    assert.deepEqual(flushRes.deadLettered, []);
 
     const afterReopen = openOutbox(outboxPath(home));
-    assert.equal(afterReopen.delivered('n1'), true);
-    assert.equal(afterReopen.delivered('n2'), false);
+    assert.equal(afterReopen.get('n1')?.status, 'delivered');
+    assert.equal(afterReopen.get('n2')?.status, 'pending');
     assert.deepEqual(afterReopen.pending().map((e) => e.id), ['n2']);
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -143,7 +150,7 @@ test('supervise wires default openOutbox and flushes via ROUNDTABLE_WEBHOOK_URL 
     );
 
     const stored = openOutbox(outboxPath(home));
-    assert.equal(stored.entries().length, 2);
+    assert.equal(stored.list().length, 2);
     assert.equal(stored.pending().length, 0);
 
     // Second wake with same pending notices must not re-send to webhook
@@ -208,8 +215,8 @@ test('supervise routes channel webhooks from supervisor.json and leaves unconfig
     assert.equal(slackHook.received[0].headers['x-rt-token'], 'secret-1');
 
     const stored = openOutbox(outboxPath(home));
-    assert.equal(stored.delivered(`notice:${slackNotice.id}`), true);
-    assert.equal(stored.delivered(`notice:${defaultNotice.id}`), false);
+    assert.equal(stored.get(`notice:${slackNotice.id}`)?.status, 'delivered');
+    assert.equal(stored.get(`notice:${defaultNotice.id}`)?.status, 'pending');
     assert.deepEqual(stored.pending().map((e) => e.id), [`notice:${defaultNotice.id}`]);
   } finally {
     await slackHook.close();
@@ -276,7 +283,7 @@ test('supervise flush is best-effort on webhook errors and retries on next wake'
       home,
       once: true,
       env: { ROUNDTABLE_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
-      now: () => 1_700_000_003_000,
+      now: () => 1_700_000_005_000,
       supervisorBinding: harness.binding,
     });
     assert.equal(code2, 0);
