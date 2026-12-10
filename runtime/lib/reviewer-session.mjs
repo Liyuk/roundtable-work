@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { parseVerdict } from '../../lib/verdict.mjs';
+import { parseVerdict } from './verdict.mjs';
 import { childEnv } from './agent-adapter.mjs';
 
 // First-line verdict contract: `Verdict: pass | reject | block` (the legacy Chinese label is an alias). Anything else is blocked.

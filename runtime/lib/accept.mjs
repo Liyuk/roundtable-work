@@ -109,7 +109,7 @@ function addedLines(baseText, headText) {
   return added;
 }
 
-/** Verdict-contract literals read statically from the base `lib/verdict.mjs` text. */
+/** Verdict-contract literals read statically from the base `runtime/lib/verdict.mjs` text. */
 function verdictTokens(source) {
   const tokens = new Set();
   for (const match of String(source ?? '').matchAll(/normalized\s*===\s*'([^'\\\n]{1,32})'/g)) tokens.add(match[1].trim());
@@ -170,7 +170,7 @@ export async function runGate0(options = {}) {
       show(root, base, 'package.json', timeoutMs),
       show(root, head, 'package.json', timeoutMs),
       show(root, base, 'package-lock.json', timeoutMs),
-      show(root, base, 'lib/verdict.mjs', timeoutMs),
+      show(root, base, 'runtime/lib/verdict.mjs', timeoutMs),
       gitText(root, ['ls-tree', '-r', '--name-only', base, '--', TEMPLATES], { allowFail: true, timeoutMs }),
       gitText(root, ['ls-tree', '-r', '--name-only', head], { timeoutMs }),
     ]);

@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { GAP_CLAIM_HOLD_MS, admissionHold, createGovernor, governorDefaults, readAdmissionConfig, readMemAvailableMiB, readMemAvailableRatio, readPsiSomeAvg60 } from './governor.mjs';
 import { openInterventions } from './interventions.mjs';
 import { GAP_FACTOR, boundedWait, createCapState, createFreezeLedger, effectiveCap, recordCycleGap } from './liveness.mjs';
-import { SCHEMA_VERSION, parseHeartbeat, writeHeartbeat } from '../supervisor/heartbeat.mjs';
+import { SCHEMA_VERSION, parseHeartbeat, writeHeartbeat } from './heartbeat.mjs';
 import { legacyStateDir } from './state-dir.mjs';
 import { IN_REPO_DIR } from './project-paths.mjs';
 import { processPending } from './event-claim.mjs';

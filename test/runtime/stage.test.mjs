@@ -6,8 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { stage, observerAllows, heartbeatVerdict } from '../../runtime/lib/stage.mjs';
 import { DEFAULT_POLL_MS } from '../../runtime/lib/daemon-loop.mjs';
-import { parseHeartbeat } from '../../runtime/supervisor/heartbeat.mjs';
-import { ALLOWED_ACTIONS } from '../../runtime/supervisor/actuator.mjs';
+import { parseHeartbeat } from '../../runtime/lib/heartbeat.mjs';
 import observer from '../../runtime/defaults/observer.json' with { type: 'json' };
 
 // Seams: stage(input) and observerAllows(action) (pure), and scripts/rt-stage.mjs on temp workspaces.
@@ -117,9 +116,10 @@ test('heartbeatVerdict: an old cycle covered by a host-freeze as the last ledger
 });
 
 test('observer mode denies every actuator action and allows only the read and record operations', () => {
+  const deniedActions = ['restart-daemon', 'pause-queue', 'void-stale-pause', 'reprompt', 'rollback', 'add-label', 'convert-to-draft'];
   assert.equal(observer.stage, 5);
-  assert.deepEqual(observer.denied, [...ALLOWED_ACTIONS]);
-  for (const action of ALLOWED_ACTIONS) assert.equal(observerAllows(action), false, action);
+  assert.deepEqual(observer.denied, deniedActions);
+  for (const action of deniedActions) assert.equal(observerAllows(action), false, action);
   for (const action of observer.allowed) assert.equal(observerAllows(action), true, action);
   assert.equal(observerAllows('merge'), false);
   assert.equal(observerAllows('unknown-action'), false);

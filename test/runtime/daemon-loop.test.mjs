@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLL_MS, EXIT_CYCLE_DEADLINE, LEDGER_PATH, fileLedgerStore, loopWorkspace, runLoop, watchdogVerdict } from '../../runtime/lib/daemon-loop.mjs';
-import { HEARTBEAT_PATH, parseHeartbeat } from '../../runtime/supervisor/heartbeat.mjs';
+import { HEARTBEAT_PATH, parseHeartbeat } from '../../runtime/lib/heartbeat.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const RTD = join(ROOT, 'runtime/rtd.mjs');

@@ -8,7 +8,7 @@ import { doctorReport } from './doctor.mjs';
 import { initLoopHome } from './init.mjs';
 import { migrateProject } from './migrate.mjs';
 import { resolveProjectPaths } from './project-paths.mjs';
-import { parseHeartbeat } from '../supervisor/heartbeat.mjs';
+import { parseHeartbeat } from './heartbeat.mjs';
 import { installSkill, uninstallSkill } from './skill-install.mjs';
 
 // The rtd entry the `rtd` service unit runs (bin/rtd: `node runtime/rtd.mjs --work-root <root> --github --loop ...`).
