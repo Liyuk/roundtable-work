@@ -53,7 +53,7 @@ export async function installSkill({ skillRoot, withAgents = false, shipped = SH
   for (const base of ['.claude/skills', '.agents/skills']) {
     for (const file of thin) await put(join(shipped.thinDir, file), join(skillRoot, base, SKILL, file));
   }
-  if (withAgents) {
+  if (withAgents && existsSync(shipped.agentsDir)) {
     for (const file of (await readdir(shipped.agentsDir)).filter((name) => /^rt-.*\.md$/.test(name))) {
       await put(join(shipped.agentsDir, file), join(skillRoot, '.claude/agents', file));
     }

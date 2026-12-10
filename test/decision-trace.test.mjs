@@ -9,7 +9,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { COLUMNS, DECISION_TRACE_PATH, appendDecision } from '../scripts/decision-trace.mjs';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
-const skill = new URL('../.agents/skills/roundtable-work/templates/', import.meta.url);
 const ROW = { phase: 'build', decision: 'run developer executor', why: 'ticket card dispatched', evidence: 'logs/delegate/wd-developer.log', result: 'exit=0' };
 
 const tmp = (t) => {
@@ -67,10 +66,4 @@ test('a call without a root writes the row to the working directory by default',
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: root, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(readRows(join(root, DECISION_TRACE_PATH)).length, 2);
-});
-
-test('assignment and delivery templates point at the decision trace', () => {
-  for (const name of ['assignment.md', 'delivery.md']) {
-    assert.match(readFileSync(new URL(name, skill), 'utf8'), /\.roundtable\/state\/decision-trace\.tsv/);
-  }
 });

@@ -97,9 +97,9 @@ Notes:
 
 ## 2. Configuration (hand it to the agent)
 
-Open the harness in the workspace and have the agent run "Use roundtable-work to configure the team". Following the skill's [setup flow](.agents/skills/roundtable-work/references/setup.md), it will:
+Open the harness in the workspace and have the agent run "Use roundtable-work to configure the team". It will:
 
-1. Check, read-only, the existing configuration and the delegation, messaging, waiting, and wake-up tools that are actually available in the current session (compare with the [harness mapping](.agents/skills/roundtable-work/references/harnesses.md)).
+1. Check, read-only, the existing configuration and the delegation, messaging, waiting, and wake-up tools that are actually available in the current session.
 2. Ask only the questions that are missing and affect authorization or acceptance: the workspace and long-term goal, which actions need no confirmation and which need confirmation, roles, budget, and whether to enable external events or timers.
 3. Edit `team.md` and `policy.md` in the per-project config directory (`<config root>/projects/<projectId>/`); for existing settings, show the diff before changing them. Do not ask for credentials in the conversation, and by default do not automatically merge, deploy, or send messages externally.
 
