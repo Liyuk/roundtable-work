@@ -70,7 +70,7 @@ test('runtime code never shells out or touches the network', async () => {
       assert.match(text, /spawn\(command, args, \{ cwd, env, stdio: 'inherit' \}\)/);
       assert.doesNotMatch(text, /\bexec(File)?\(|shell:/);
     } else if (file === 'runtime/cli.ts') {
-      // v2 CLI: grok usage, legacy forward, and guarded adapter spawn use argument arrays only.
+      // v2 CLI: grok usage and guarded adapter spawn use argument arrays only.
       assert.match(text, /node:child_process/);
       assert.match(text, /spawn\(/);
       assert.doesNotMatch(text, /\bexec(File)?\(|shell:/);
