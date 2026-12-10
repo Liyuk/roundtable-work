@@ -117,14 +117,15 @@ test('one h1, headings never skip a level, and concise v2 sections', () => {
   }
   const h2 = headings.filter(([l]) => l === 2).map(([, t]) => t);
   assert.deepEqual(h2, [
-    '§0 Abstract & System Thesis',
-    '§1 Key Architectural Highlights',
+    '§0 Abstract & Core Design Thesis',
+    '§1 Key Architectural Innovations',
     '§2 Interactive v2 Architecture Diagram',
-    '§3 Comparative Architecture Matrix',
-    '§4 Formal Safety Invariants & Failure-Mode Enforcement',
-    '§5 Lanes Pipeline & RoleResult',
-    '§6 Pin Self-Install, Rollback & Chat Unblocking',
-    '§7 U/L/I/D Autonomy Optimization',
+    '§3 Measurement Goals & Quantitative Exit Criteria (U/L/I/D)',
+    '§4 Competitive Landscape & Differentiation Matrix',
+    '§5 Formal Safety Invariants & Failure-Mode Enforcement',
+    '§6 Lanes Pipeline & RoleResult',
+    '§7 Pin Self-Install, Rollback & Chat Unblocking',
+    '§8 U/L/I/D Baseline & Sub-Metric Table',
   ]);
   const words = textOf(html).split(/\s+/).length;
   assert.ok(words < 3000, `expected concise v2 spec (<3000 words), got ${words}`);

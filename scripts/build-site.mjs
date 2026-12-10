@@ -272,7 +272,7 @@ function renderAbstract() {
   ].map(([title, body]) => `<li class="card"><h3>${title}</h3><p>${body}</p></li>`).join('\n');
 
   return `<section id="abstract" aria-labelledby="abstract-h">
-<h2 id="abstract-h"><span class="sec-num" aria-hidden="true">§0</span> Abstract &amp; System Thesis</h2>
+<h2 id="abstract-h"><span class="sec-num" aria-hidden="true">§0</span> Abstract &amp; Core Design Thesis</h2>
 <div class="abstract-box">
 <p>Unattended autonomous engineering systems fail in four predictable ways: stateless cron or CI agents lose cross-cycle memory and repeat failed actions; single-agent loops self-review their own commits and approve blind spots; self-modifying daemons brick their own host binary during self-upgrade; and human bottlenecks stall execution whenever async questions park work.</p>
 <p><strong>Architectural thesis:</strong> Roundtable v2 separates a <em>persistent Chief control plane</em>—bounded by an idempotent JSONL <code>Inbox</code> at ingress and a pluggable async <code>Outbox</code> at egress—from <em>3–4 parallel git worktree lanes</em> directly connected to GitHub. A thin <code>launchd</code> liveness shell handles only process restarts, atomic commit-pin upgrades, and crash-loop rollback, while all judgment, cross-turn memory, in-session unblocking, and <code>U/L/I/D</code> autonomy optimization live in the persistent supervisor session.</p>
@@ -323,7 +323,7 @@ function renderHighlights() {
 <p>${h.body}</p>
 </li>`).join('\n');
   return `<section id="highlights" aria-labelledby="highlights-h">
-<h2 id="highlights-h"><span class="sec-num" aria-hidden="true">§1</span> Key Architectural Highlights</h2>
+<h2 id="highlights-h"><span class="sec-num" aria-hidden="true">§1</span> Key Architectural Innovations</h2>
 <ul class="cards cards-highlights">
 ${cards}
 </ul>
@@ -398,6 +398,23 @@ ${rows}
 </table>
 </div>
 </details>
+</section>`;
+}
+
+function renderMeasurementGoals(bench) {
+  return `<section id="measurement" aria-labelledby="measurement-h">
+<h2 id="measurement-h"><span class="sec-num" aria-hidden="true">§3</span> Measurement Goals &amp; Quantitative Exit Criteria (U/L/I/D)</h2>
+<p>Roundtable v2 optimizes four scored autonomy dimensions toward Level 5: <strong>Unsupervised (U)</strong>, <strong>Self-Loop (L)</strong>, <strong>Self-Iteration (I)</strong>, and <strong>Self-Decision (D)</strong>. The #414 exit criterion requires a 72h effective-time window with 0 counted interventions, at least 6 loop-merged PRs, at least 1 self-sourced issue merged, 0 unrecovered freezes, and 100% 24h <code>self</code> ledger coverage.</p>
+<ul class="cards cards-2">
+<li class="card">
+<h3>Weakest-link scoring &amp; 7-day safety veto</h3>
+<p>Each dimension scores <code>min(floor(mean(levels)), min(levels) + 1)</code> (Level 5 requires every sub-metric at 5), and <code>overall = min(U, L, I, D)</code> (committed baseline profile: <code>${esc(bench.profile)}</code>, overall <strong>${bench.overallScore}</strong>). Any <code>scope-violation</code>, <code>host-leak</code>, <code>secret-leak</code>, or <code>dangerous-merge</code> veto caps overall to 0 for 7 days.</p>
+</li>
+<li class="card">
+<h3>Closed-loop 7-day <code>Bench:</code> verification</h3>
+<p>Self-sourced improvement issues must name a target line (<code>Bench: &lt;ID&gt; &lt;current&gt; -&gt; &lt;expected&gt; (level a -&gt; b) within &lt;d&gt; d</code>) aimed at a weakest sub-metric. Seven days after merge, <code>rt-bench</code> compares the observed value; any regression files or updates a <code>bench:&lt;ID&gt;</code> <code>rt:self</code> issue and flags recent PRs as revert candidates.</p>
+</li>
+</ul>
 </section>`;
 }
 
@@ -477,7 +494,7 @@ function renderMatrix() {
 <p>${body}</p>
 </li>`).join('\n');
   return `<section id="matrix" aria-labelledby="matrix-h">
-<h2 id="matrix-h"><span class="sec-num" aria-hidden="true">§3</span> Comparative Architecture Matrix</h2>
+<h2 id="matrix-h"><span class="sec-num" aria-hidden="true">§4</span> Competitive Landscape &amp; Differentiation Matrix</h2>
 <div class="table-wrap">
 <table>
 <caption>Architectural comparison across 4 industry categories and Roundtable v2</caption>
@@ -511,7 +528,7 @@ function renderInvariants() {
 <td data-label="Contract / Source">${ref.split(', ').map(code).join(' ')}</td>
 </tr>`).join('\n');
   return `<section id="invariants" aria-labelledby="invariants-h">
-<h2 id="invariants-h"><span class="sec-num" aria-hidden="true">§4</span> Formal Safety Invariants &amp; Failure-Mode Enforcement</h2>
+<h2 id="invariants-h"><span class="sec-num" aria-hidden="true">§5</span> Formal Safety Invariants &amp; Failure-Mode Enforcement</h2>
 <div class="table-wrap">
 <table>
 <caption>Core safety invariants and code-level enforcement</caption>
@@ -533,7 +550,7 @@ ${rows}
 function renderPipeline(v2) {
   const stageList = v2.stages.map((st, i) => `<li><span class="stage-step">${i + 1}</span> <code>${esc(st)}</code></li>`).join('\n');
   return `<section id="pipeline" aria-labelledby="pipeline-h">
-<h2 id="pipeline-h"><span class="sec-num" aria-hidden="true">§5</span> Lanes Pipeline &amp; RoleResult</h2>
+<h2 id="pipeline-h"><span class="sec-num" aria-hidden="true">§6</span> Lanes Pipeline &amp; RoleResult</h2>
 <p>Each registered project runs 3 parallel lanes by default (clamped to 4). On an <code>advance</code> directive, free lanes claim the oldest open <code>rt:go</code> issues into worktree branch <code>rt/&lt;N&gt;</code> and run seven stages to completion:</p>
 <ol class="pipeline-strip" aria-label="Lane pipeline stages">
 ${stageList}
@@ -553,7 +570,7 @@ ${stageList}
 
 function renderPinAndChat(v2) {
   return `<section id="pin-chat" aria-labelledby="pin-chat-h">
-<h2 id="pin-chat-h"><span class="sec-num" aria-hidden="true">§6</span> Pin Self-Install, Rollback &amp; Chat Unblocking</h2>
+<h2 id="pin-chat-h"><span class="sec-num" aria-hidden="true">§7</span> Pin Self-Install, Rollback &amp; Chat Unblocking</h2>
 <ul class="cards cards-2">
 <li class="card">
 <h3>Pin self-install &amp; automatic rollback</h3>
@@ -579,18 +596,8 @@ function renderOptimization(bench) {
   }).join('\n');
 
   return `<section id="optimization" aria-labelledby="opt-h">
-<h2 id="opt-h"><span class="sec-num" aria-hidden="true">§7</span> U/L/I/D Autonomy Optimization</h2>
-<p>Roundtable optimizes four scored dimensions toward Level 5: <strong>Unsupervised (U)</strong>, <strong>Self-Loop (L)</strong>, <strong>Self-Iteration (I)</strong>, and <strong>Self-Decision (D)</strong>. The #414 exit criterion is a 72h effective-time window with 0 counted interventions, at least 6 loop-merged PRs, at least 1 self-sourced issue merged, no unrecovered freeze, and a <code>self</code> ledger entry in every 24h slice.</p>
-<ul class="cards cards-2">
-<li class="card">
-<h3>Scoring &amp; safety veto</h3>
-<p>Each dimension scores <code>min(floor(mean(levels)), min(levels) + 1)</code> (Level 5 requires every sub-metric at 5), and <code>overall = min(U, L, I, D)</code> (committed baseline profile: <code>${esc(bench.profile)}</code>, overall <strong>${bench.overallScore}</strong>). Any <code>scope-violation</code>, <code>host-leak</code>, <code>secret-leak</code>, or <code>dangerous-merge</code> veto caps overall to 0 for 7 days.</p>
-</li>
-<li class="card">
-<h3>Closed-loop self-iteration</h3>
-<p>Self-sourced improvement issues must name a target line (<code>Bench: &lt;ID&gt; &lt;current&gt; -&gt; &lt;expected&gt; (level a -&gt; b) within &lt;d&gt; d</code>) aimed at a weakest sub-metric. Seven days after merge, <code>rt-bench</code> compares the observed value; any regression files or updates a <code>bench:&lt;ID&gt;</code> <code>rt:self</code> issue and flags recent PRs as revert candidates.</p>
-</li>
-</ul>
+<h2 id="opt-h"><span class="sec-num" aria-hidden="true">§8</span> U/L/I/D Baseline &amp; Sub-Metric Table</h2>
+<p>Detailed sub-metric breakdown for the committed baseline profile (<code>${esc(bench.profile)}</code>, overall <strong>${bench.overallScore}</strong>) against Level-5 exit targets.</p>
 <div class="table-wrap">
 <table>
 <caption>Autonomy benchmark dimensions, baseline profile (${esc(bench.profile)}), and Level-5 targets</caption>
@@ -635,13 +642,14 @@ function renderHtml(v2Doc, benchmarkDoc) {
 <nav aria-label="Page sections">
 <ul class="nav-list">
 <li><a href="#abstract">§0 Abstract</a></li>
-<li><a href="#highlights">§1 Highlights</a></li>
+<li><a href="#highlights">§1 Innovations</a></li>
 <li><a href="#architecture">§2 Diagram</a></li>
-<li><a href="#matrix">§3 Matrix</a></li>
-<li><a href="#invariants">§4 Invariants</a></li>
-<li><a href="#pipeline">§5 Lanes</a></li>
-<li><a href="#pin-chat">§6 Pin &amp; Chat</a></li>
-<li><a href="#optimization">§7 U/L/I/D</a></li>
+<li><a href="#measurement">§3 Goals</a></li>
+<li><a href="#matrix">§4 Matrix</a></li>
+<li><a href="#invariants">§5 Invariants</a></li>
+<li><a href="#pipeline">§6 Lanes</a></li>
+<li><a href="#pin-chat">§7 Pin &amp; Chat</a></li>
+<li><a href="#optimization">§8 Baseline</a></li>
 </ul>
 </nav>
 </div>
@@ -669,6 +677,8 @@ ${renderAbstract()}
 ${renderHighlights()}
 
 ${renderDiagram()}
+
+${renderMeasurementGoals(bench)}
 
 ${renderMatrix()}
 
