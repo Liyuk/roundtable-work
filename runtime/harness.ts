@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import type { RoleName, Settings } from './pipeline.ts';
-import { createAdapter, roleResultSchema, validateRoleResult } from './pipeline.ts';
+import { createAdapter, ROLE_RESULT_CONTRACT, roleResultSchema, validateRoleResult } from './pipeline.ts';
 import type { NativeRunner, ProcessSpawn, RoleResult } from './types.ts';
 import type { RoleConfig } from './project-config.ts';
 import { clipRedacted } from './redact.ts';
@@ -71,10 +71,7 @@ export type HarnessAdapter = {
   usage?(): Promise<UsageProbe | null>;
 };
 
-export const ROLE_RESULT_CONTRACT = [
-  'Reply with only a RoleResult JSON object, no prose and no code fence.',
-  'Keys: runId (string), status ("ok" | "timeout" | "error" | "budget"), verdict ("pass" | "reject" | "block" | null), head (string | null), artifacts (string[]), evidence (string[]), usage ({ input: number, output: number, parseOk: boolean } | null).',
-].join('\n');
+export { ROLE_RESULT_CONTRACT };
 
 const ZERO_TOKENS: TokenUse = { input: 0, output: 0, thinking: 0, cacheRead: 0, total: 0 };
 

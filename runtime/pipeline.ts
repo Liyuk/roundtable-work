@@ -1014,10 +1014,21 @@ const ROLE_RESULT_SCHEMA = {
   },
 };
 
-const ROLE_RESULT_CONTRACT = [
-  'Reply with only a RoleResult JSON object, no prose and no code fence.',
-  'Keys: runId (string), status ("ok" | "timeout" | "error" | "budget"), verdict ("pass" | "reject" | "block" | null), head (string | null), artifacts (string[]), evidence (string[]), usage ({ input: number, output: number, parseOk: boolean } | null).',
-].join('\n');
+export const roleResultSchema = () => ROLE_RESULT_SCHEMA;
+
+const schemaTypeText = (n: Record<string, unknown>): string =>
+  Array.isArray(n.enum) ? n.enum.map((v) => JSON.stringify(v)).join(' | ')
+  : Array.isArray(n.anyOf) ? n.anyOf.map((b) => schemaTypeText(b as Record<string, unknown>)).join(' | ')
+  : n.type === 'array' ? `${n.items ? schemaTypeText(n.items as Record<string, unknown>) : 'unknown'}[]`
+  : n.type === 'object' ? `{ ${Object.entries((n.properties ?? {}) as Record<string, Record<string, unknown>>).map(([k, v]) => `${k}: ${schemaTypeText(v)}`).join(', ')} }`
+  : typeof n.type === 'string' ? n.type : 'unknown';
+
+export function roleResultContract(schema: { required?: readonly string[]; properties?: Record<string, Record<string, unknown>> } = ROLE_RESULT_SCHEMA): string {
+  const props = schema.properties ?? {};
+  const keys = schema.required?.length ? schema.required : Object.keys(props);
+  return `Reply with only a RoleResult JSON object, no prose and no code fence.\nKeys: ${keys.map((k) => `${k} (${schemaTypeText(props[k] ?? {})})`).join(', ')}.`;
+}
+export const ROLE_RESULT_CONTRACT = roleResultContract(ROLE_RESULT_SCHEMA);
 
 const WRITER_TASK = [
   'Implement the issue in the current worktree.',
@@ -1401,10 +1412,6 @@ export function createAdapter(deps: CreateAdapterDeps): HarnessAdapter {
       return dispatchRole(deps, request);
     },
   };
-}
-
-export function roleResultSchema() {
-  return ROLE_RESULT_SCHEMA;
 }
 
 export { SHIPPED_HARNESS, HARNESS_ROWS, ROLE_PROMPTS };
