@@ -117,13 +117,17 @@ test('one h1, headings never skip a level, and concise v2 sections', () => {
   }
   const h2 = headings.filter(([l]) => l === 2).map(([, t]) => t);
   assert.deepEqual(h2, [
-    'v2 architecture diagram',
-    'Lanes pipeline and RoleResult',
-    'Pin self-install, rollback & chat unblocking',
-    'U/L/I/D autonomy optimization logic',
+    '§0 Abstract & System Thesis',
+    '§1 Key Architectural Highlights',
+    '§2 Interactive v2 Architecture Diagram',
+    '§3 Comparative Architecture Matrix',
+    '§4 Formal Safety Invariants & Failure-Mode Enforcement',
+    '§5 Lanes Pipeline & RoleResult',
+    '§6 Pin Self-Install, Rollback & Chat Unblocking',
+    '§7 U/L/I/D Autonomy Optimization',
   ]);
   const words = textOf(html).split(/\s+/).length;
-  assert.ok(words < 2000, `expected concise v2 page (<2000 words), got ${words}`);
+  assert.ok(words < 3000, `expected concise v2 spec (<3000 words), got ${words}`);
 });
 
 test('no v1 host-script claims, no Chinese text, no forbidden data patterns, and no promises', () => {
