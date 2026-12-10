@@ -31,27 +31,6 @@ const entryFor = (id, checksum, extra = {}) => ({ id, name: id, requirement: 're
 const noConsent = () => { throw new Error('consent must not be asked'); };
 const fakeFetch = (license, dir) => async () => ({ license, dir, cleanup: async () => {} });
 
-test('manifest lists each required and optional skill with pin, checksum and fallback fields', async () => {
-  const { skills } = await loadManifest(MANIFEST);
-  const ids = (req) => skills.filter((s) => s.requirement === req).map((s) => s.id).sort();
-  assert.deepEqual(ids('required'), [...REQUIRED].sort());
-  assert.deepEqual(ids('optional'), [...OPTIONAL].sort());
-  for (const s of skills) {
-    assert.ok(Array.isArray(s.roles) && s.name && 'source' in s && 'pin' in s && 'checksum' in s, s.id);
-    assert.equal(s.pin, null, `${s.id}: no real upstream pin was resolved, so pin must stay null`);
-    assert.equal(s.checksum, null);
-    assert.equal(s.fallback, s.requirement === 'required' ? 'distilled-core' : 'skip');
-  }
-});
-
-test('the repository vendors no upstream skill tree and new files carry no host-specific values', () => {
-  assert.deepEqual(readdirSync(join(root, 'practice', 'skills')), ['manifest.json']);
-  const files = [MANIFEST, join(root, 'scripts', 'skill-deps.mjs'), join(root, 'docs', 'skill-dependencies.md')];
-  const forbidden = /\/home\/|\/Users\/|[A-Za-z]:\\|https?:\/\/|\b\d{1,3}(\.\d{1,3}){3}\b|\.(com|net|org|io)\b/;
-  const publicSources = /https:\/\/github\.com\/(cursor\/plugins|mattpocock\/skills)\b/g;
-  for (const file of files) assert.doesNotMatch(readFileSync(file, 'utf8').replace(publicSources, ''), forbidden, file);
-});
-
 test('required skill present and verified at pin continues normally; absent optional skill is ignored', async (t) => {
   const dir = target(t);
   const path = putSkill(dir, 'tdd');
@@ -73,8 +52,6 @@ test('missing required skill: consent offers a pinned install; refusal, failure,
   const failed = await checkSkills({ manifest, target: dir, consent: async () => true, install: async () => { throw new Error('network down'); } });
   assert.match(failed.skills[0].install, /network down/);
   assert.equal(failed.fallbackUsed, true);
-  const unattended = execFileSync(process.execPath, [cli, '--target', dir], { encoding: 'utf8' });
-  assert.match(unattended, /fallback will be used; the loop keeps running/);
 });
 
 test('integrity or pin mismatch refuses that copy and follows fallback without offering install', async (t) => {

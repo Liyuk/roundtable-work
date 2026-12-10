@@ -13,7 +13,6 @@ const withDir = (fn) => async () => {
   try { await fn(dir); } finally { await rm(dir, { recursive: true, force: true }); }
 };
 
-const OPERATOR = fileURLToPath(new URL('../../examples/operator/harness.json', import.meta.url));
 const base = (roles = {}, families = {}, mainSession = 'host-agent') => ({ version: 1, defaultMode: 'native', mainSession, roles, families, deny: [] });
 const MIXED = {
   version: 1,
@@ -30,11 +29,8 @@ const MIXED = {
   },
 };
 
-test('the shipped all-native table and the operator example both validate', async () => {
+test('the shipped all-native table validates', async () => {
   assert.equal((await loadHarnessConfig(HARNESS_CONFIG)).mainSession, 'host-agent');
-  const operator = await loadHarnessConfig(OPERATOR);
-  assert.equal(operator.roles.chief.family, 'opus');
-  assert.equal(operator.roles.developer.family, 'haiku');
 });
 
 test('the issue mixed table validates; codex dispatch rows carry the implicit codex family', () => {

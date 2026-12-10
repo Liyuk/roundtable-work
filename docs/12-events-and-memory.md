@@ -41,4 +41,4 @@ Candidate memory is first labeled as an observation or hypothesis, and one exper
 
 ## Trial run and gaps
 
-The [continuous queue trial](../practice/2026-11-10-queue-trial.md) records the operations that actually happened in the current session, the simulated events, and the parts that were not verified. The following still need to be done later on the chosen host: real webhook signature verification/receipt, duplicate delivery and recovery, process restart, scheduled wake-up, persistence of a standalone memory store, and real user input.
+The following still need to be done later on the chosen host: real webhook signature verification/receipt, duplicate delivery and recovery, process restart, scheduled wake-up, persistence of a standalone memory store, and real user input.
