@@ -108,14 +108,14 @@ test('roundtable inbox CLI validates subcommands and arguments', async (t) => {
     const io = captureStreams();
     const code = await main(['inbox'], { home, stdout: io.stdout, stderr: io.stderr });
     assert.equal(code, 2);
-    assert.match(io.err, /subcommand must be send or list/);
+    assert.match(io.err, /subcommand must be send, list, or serve/);
   }
 
   {
     const io = captureStreams();
     const code = await main(['inbox', 'bogus'], { home, stdout: io.stdout, stderr: io.stderr });
     assert.equal(code, 2);
-    assert.match(io.err, /subcommand must be send or list/);
+    assert.match(io.err, /subcommand must be send, list, or serve/);
   }
 
   {
