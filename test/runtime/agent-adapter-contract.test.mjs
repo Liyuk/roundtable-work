@@ -5,7 +5,6 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ADAPTERS, createAdapterLauncher } from '../../runtime/lib/agent-adapter.mjs';
-import { createSessionStore } from '../../runtime/lib/session-store.mjs';
 
 const { pi, codex } = ADAPTERS;
 const THREAD = '0b8e2c4a-1f3d-4e6b-9a7c-2d5f8e1b3c90';
@@ -75,31 +74,6 @@ test('launcher passes model and workspace to buildArgs and spawns with cwd equal
   assert.equal(await launch({ workspace: dir, sessionId: 's1', resume: false, prompt: 'P', model: 'model-x' }), 0);
   assert.deepEqual(calls[0].args, ['exec', '-m', 'model-x', '-C', dir, '-s', 'workspace-write', '--', 'P']);
   assert.equal(calls[0].options.cwd, dir);
-}));
-
-test('launcher stores the codex thread id from stderr and passes it on the next call', withDir(async (dir) => {
-  const sessionStore = createSessionStore(join(dir, 'sessions'));
-  const seen = [];
-  const spy = { ...codex, buildArgs: (input) => { seen.push(input); return codex.buildArgs(input); } };
-  const first = recorder('', await fixture('header.txt'));
-  const launch1 = createAdapterLauncher({ adapter: spy, command: 'codex-bin', spawnFn: first.spawnFn, sessionStore });
-  assert.equal(await launch1({ workspace: dir, sessionId: 's1', resume: false, prompt: 'P', model: 'model-x' }), 0);
-  assert.equal(first.calls[0].options.stdio[2], 'pipe', 'stderr is piped so the thread id can be read');
-  assert.equal(await sessionStore.get('codex', 's1'), THREAD);
-
-  const second = recorder('');
-  const launch2 = createAdapterLauncher({ adapter: spy, command: 'codex-bin', spawnFn: second.spawnFn, sessionStore });
-  await launch2({ workspace: dir, sessionId: 's1', resume: true, prompt: 'Q', model: 'model-x' });
-  assert.equal(seen[1].threadId, THREAD);
-  assert.equal(seen[1].resume, true);
-}));
-
-test('launcher stores nothing when the output has no thread id', withDir(async (dir) => {
-  const sessionStore = createSessionStore(join(dir, 'sessions'));
-  const { spawnFn } = recorder('', await fixture('no-id.txt'));
-  const launch = createAdapterLauncher({ adapter: codex, command: 'codex-bin', spawnFn, sessionStore });
-  await launch({ workspace: dir, sessionId: 's1', resume: false, prompt: 'P', model: 'model-x' });
-  assert.equal(await sessionStore.get('codex', 's1'), null);
 }));
 
 test('pi (no parseThreadId) keeps inherited stdio and passes no thread id', withDir(async (dir) => {

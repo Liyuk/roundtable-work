@@ -65,7 +65,9 @@ test('runtime paths named in the doc exist unless they are planned work', () => 
     'runtime/lib/interventions.mjs', 'scripts/rt-intervention.mjs', 'runtime/lib/self-metrics.mjs',
     'runtime/lib/governor.mjs', 'runtime/defaults/governor.json', 'runtime/lib/prune.mjs', 'runtime/goals.json',
     'runtime/lib/goals.mjs', 'runtime/lib/self-review.mjs', 'runtime/lib/self-review-filer.mjs',
-    'runtime/lib/ask-policy.mjs', 'scripts/rt-host-patch.mjs', 'runtime/lib/stage.mjs', 'scripts/rt-stage.mjs',
+    'runtime/lib/ask-policy.mjs', 'runtime/lib/ask-timeout.mjs', 'runtime/lib/ask-ledger.mjs',
+    'runtime/lib/metrics.mjs', 'scripts/rt-host-patch.mjs', 'runtime/lib/stage.mjs', 'scripts/rt-stage.mjs',
+    'runtime/lib/patrol.mjs', 'runtime/lib/patrol-timer.mjs', 'runtime/lib/review-stage.mjs',
     'runtime/defaults/observer.json',
   ]);
   for (const path of paths) {

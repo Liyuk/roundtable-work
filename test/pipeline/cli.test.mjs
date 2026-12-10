@@ -611,3 +611,14 @@ test('chat --history prints transcript entries in chronological order with local
   assert.equal(aliasOut.join(''), out.join(''));
   assert.equal(spawnCalls.length, 0);
 });
+
+test('an unknown command prints usage and returns 2', async () => {
+  const err = [];
+  const code = await main(['bogus'], {
+    stdout: { write: () => {} },
+    stderr: { write: (text) => err.push(text) },
+  });
+  assert.equal(code, 2);
+  assert.match(err.join(''), /unknown command: bogus/);
+  assert.match(err.join(''), /usage: roundtable/);
+});
