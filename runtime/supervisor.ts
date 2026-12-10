@@ -1,9 +1,14 @@
 /** Liveness, crash-restart/rollback, and pin-upgrade wrapper around the persistent supervisor session. */
-import { appendFile, mkdir } from 'node:fs/promises';
+import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import { openInbox, type InboxRow } from './inbox.ts';
+import {
+  startInboundWebhookServer,
+  type InboundWebhookServer,
+  type InboundWebhookServerOptions,
+} from './inbox-ingest.ts';
 import { displayStage, runProjectCycle, type LaneForge } from './lanes.ts';
 import { createDefaultOutboxSink, type WebhookFetch } from './outbox.ts';
 import { loadProjectConfig } from './project-config.ts';
@@ -152,7 +157,60 @@ export type SuperviseDeps = {
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
   outbox?: OutboxSink;
   fetch?: WebhookFetch;
+  /** Test hook: override inbound webhook server startup when inbox port is configured. */
+  startWebhookServer?: (options: InboundWebhookServerOptions) => Promise<InboundWebhookServer>;
 };
+
+export type InboundWebhookConfig = {
+  host: string;
+  port: number;
+  secret?: string;
+};
+
+function parsePort(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const num = Number(trimmed);
+    return Number.isInteger(num) && num >= 0 && num <= 65535 ? num : undefined;
+  }
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw >= 0 && raw <= 65535 ? raw : undefined;
+  }
+  return undefined;
+}
+
+export async function loadInboundWebhookConfig(
+  home: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<InboundWebhookConfig | null> {
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(await readFile(join(dataRoot(home), 'supervisor.json'), 'utf8'));
+  } catch {
+    parsed = null;
+  }
+
+  const row = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
+
+  const envPort = parsePort(env.ROUNDTABLE_INBOX_PORT);
+  const filePort = row ? parsePort(row.inboxPort) : undefined;
+  const port = envPort ?? filePort;
+  if (port === undefined) return null;
+
+  const envHost = typeof env.ROUNDTABLE_INBOX_HOST === 'string' ? env.ROUNDTABLE_INBOX_HOST.trim() : '';
+  const fileHost = row && typeof row.inboxHost === 'string' ? row.inboxHost.trim() : '';
+  const host = envHost || fileHost || '127.0.0.1';
+
+  const envSecret = typeof env.ROUNDTABLE_INBOX_SECRET === 'string' ? env.ROUNDTABLE_INBOX_SECRET.trim() : '';
+  const fileSecret = row && typeof row.inboxSecret === 'string' ? row.inboxSecret.trim() : '';
+  const secret = envSecret || fileSecret || undefined;
+
+  return { host, port, secret };
+}
 
 const DEFAULT_CYCLE_MS = 300_000;
 const DEFAULT_HEARTBEAT_MS = 6 * 60 * 60 * 1000;
@@ -179,56 +237,94 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
   let lastDeliveredFingerprint: string | null = null;
   let lastDeliveredAt: number | null = null;
   let wasQueueEmpty = false;
+  let webhookServer: InboundWebhookServer | null = null;
 
-  for (;;) {
+  const webhookConfig = await loadInboundWebhookConfig(home, env);
+  if (webhookConfig && (!deps.once || deps.startWebhookServer)) {
+    const startServer = deps.startWebhookServer ?? startInboundWebhookServer;
     try {
-      const inbox = deps.inbox ?? openInbox(home);
-      const pending = inbox.rows().filter((row) => !inbox.applied(row.id));
-      const nowMs = deps.now?.() ?? Date.now();
-      const snapshot = await collectSupervisorSnapshot(home, {
-        openForge: deps.openForge,
-        env: deps.env,
+      webhookServer = await startServer({
+        home,
+        host: webhookConfig.host,
+        port: webhookConfig.port,
+        secret: webhookConfig.secret,
         now: deps.now,
-        stallMs: deps.stallMs,
       });
-      const queueBecameEmpty = snapshot.queueEmpty && lastDeliveredFingerprint !== null && !wasQueueEmpty;
-      const heartbeatDue = lastDeliveredAt !== null && (nowMs - lastDeliveredAt) >= heartbeatMs;
-      const skipTick = pending.length === 0
-        && lastDeliveredFingerprint !== null
-        && snapshot.fingerprint === lastDeliveredFingerprint
-        && !queueBecameEmpty
-        && !heartbeatDue;
-
-      if (!skipTick) {
-        await session.ensureAlive();
-        const tick: SupervisorEvent = {
-          id: `tick:${nowMs}`,
-          kind: 'tick',
-          body: { at: new Date(nowMs).toISOString() },
-        };
-        const outcome = await session.deliver([...pending, tick]);
-        for (const row of pending) {
-          inbox.markApplied(row.id);
-        }
-        lastDeliveredFingerprint = snapshot.fingerprint;
-        lastDeliveredAt = nowMs;
-        wasQueueEmpty = snapshot.queueEmpty;
-        if (outcome?.upgradeSha) {
-          await applyPinUpgrade(deps, home, startsAt, outcome.upgradeCheckout ?? '', outcome.upgradeSha);
-          return UPGRADE_RESTART_EXIT;
-        }
-        if (outcome?.restart) {
-          return UPGRADE_RESTART_EXIT;
-        }
-      }
+      const note = `inbound webhook listening on ${webhookServer.host}:${webhookServer.port}`;
+      await appendSupervisorLog(home, note);
+      await deps.onNote?.(note);
     } catch (err) {
       const line = oneLine(err instanceof Error ? err.message : String(err));
-      await appendSupervisorLog(home, line);
+      const note = `inbound webhook server failed: ${line}`;
+      await appendSupervisorLog(home, note);
+      await deps.onNote?.(note);
       await deps.onError?.(err);
-      if (deps.once) return 1;
     }
-    if (deps.once) return 0;
-    await sleep(cycleMs);
+  }
+
+  try {
+    for (;;) {
+      try {
+        const inbox = deps.inbox ?? openInbox(home);
+        const pending = inbox.rows().filter((row) => !inbox.applied(row.id));
+        const nowMs = deps.now?.() ?? Date.now();
+        const snapshot = await collectSupervisorSnapshot(home, {
+          openForge: deps.openForge,
+          env: deps.env,
+          now: deps.now,
+          stallMs: deps.stallMs,
+        });
+        const queueBecameEmpty = snapshot.queueEmpty && lastDeliveredFingerprint !== null && !wasQueueEmpty;
+        const heartbeatDue = lastDeliveredAt !== null && (nowMs - lastDeliveredAt) >= heartbeatMs;
+        const skipTick = pending.length === 0
+          && lastDeliveredFingerprint !== null
+          && snapshot.fingerprint === lastDeliveredFingerprint
+          && !queueBecameEmpty
+          && !heartbeatDue;
+
+        if (!skipTick) {
+          await session.ensureAlive();
+          const tick: SupervisorEvent = {
+            id: `tick:${nowMs}`,
+            kind: 'tick',
+            body: { at: new Date(nowMs).toISOString() },
+          };
+          const outcome = await session.deliver([...pending, tick]);
+          for (const row of pending) {
+            inbox.markApplied(row.id);
+          }
+          lastDeliveredFingerprint = snapshot.fingerprint;
+          lastDeliveredAt = nowMs;
+          wasQueueEmpty = snapshot.queueEmpty;
+          if (outcome?.upgradeSha) {
+            await applyPinUpgrade(deps, home, startsAt, outcome.upgradeCheckout ?? '', outcome.upgradeSha);
+            return UPGRADE_RESTART_EXIT;
+          }
+          if (outcome?.restart) {
+            return UPGRADE_RESTART_EXIT;
+          }
+        }
+      } catch (err) {
+        const line = oneLine(err instanceof Error ? err.message : String(err));
+        await appendSupervisorLog(home, line);
+        await deps.onError?.(err);
+        if (deps.once) return 1;
+      }
+      if (deps.once) return 0;
+      await sleep(cycleMs);
+    }
+  } finally {
+    if (webhookServer) {
+      try {
+        await webhookServer.close();
+      } catch (err) {
+        const line = oneLine(err instanceof Error ? err.message : String(err));
+        const note = `inbound webhook close failed: ${line}`;
+        await appendSupervisorLog(home, note);
+        await deps.onNote?.(note);
+        await deps.onError?.(err);
+      }
+    }
   }
 }
 
