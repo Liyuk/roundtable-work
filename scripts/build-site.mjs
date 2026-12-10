@@ -466,6 +466,16 @@ function renderMatrix() {
 <td data-label="v1 Daemon / CI Cron">${esc(v1)}</td>
 <td data-label="Roundtable v2"><strong>${esc(v2)}</strong></td>
 </tr>`).join('\n');
+  const differentiators = [
+    ['01', '7x24 Persistent Chief + Self-Iteration Loop', 'One persistent Chief session retains cross-cycle context and self-sources improvement issues targeting the weakest U/L/I/D sub-metric when the queue empties.'],
+    ['02', 'Safe Self-Upgrading Immutable Pins with Auto-Rollback', 'Content-addressed <code>releases/&lt;sha&gt;</code> pins swap atomically via <code>exit 75</code> and roll back automatically to the previous pin if startup trips the start counter.'],
+    ['03', 'Non-Waivable Structural Guardrails', 'Typed <code>RoleResult</code> requires a distinct <code>runId</code> for <code>review</code> on the same <code>head</code>, fixer loops cap at 3 rounds, quota gates pause low-budget starts, and safety vetoes cap overall score to 0 for 7 days.'],
+    ['04', 'Quantitative U/L/I/D Autonomy Scoring', 'Weakest-link bottleneck scoring (<code>overall = min(U, L, I, D)</code>), 72h zero-intervention exit criteria, and 7-day post-merge <code>Bench:</code> regression verification.'],
+    ['05', 'Local-First Multi-Channel Inbox / Chat / Outbox Control Plane', 'Idempotent JSONL <code>Inbox</code> ingress, direct <code>roundtable chat</code> in-session unblocking, and async <code>Outbox</code> egress decouple IM/webhooks from git worktree lanes.'],
+  ].map(([no, title, body]) => `<li class="card highlight-card">
+<div class="highlight-head"><span class="highlight-no" aria-hidden="true">${no}</span><h3>${title}</h3></div>
+<p>${body}</p>
+</li>`).join('\n');
   return `<section id="matrix" aria-labelledby="matrix-h">
 <h2 id="matrix-h"><span class="sec-num" aria-hidden="true">§3</span> Comparative Architecture Matrix</h2>
 <div class="table-wrap">
@@ -482,6 +492,9 @@ ${rows}
 </tbody>
 </table>
 </div>
+<ul class="cards cards-highlights" aria-label="Roundtable v2 differentiators">
+${differentiators}
+</ul>
 </section>`;
 }
 
