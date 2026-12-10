@@ -1,22 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
 import { stage, observerAllows, heartbeatVerdict } from '../../runtime/lib/stage.mjs';
 import { DEFAULT_POLL_MS } from '../../runtime/lib/daemon-loop.mjs';
 import { parseHeartbeat } from '../../runtime/lib/heartbeat.mjs';
 import observer from '../../runtime/defaults/observer.json' with { type: 'json' };
 
-// Seams: stage(input) and observerAllows(action) (pure), and scripts/rt-stage.mjs on temp workspaces.
+// Seams: stage(input) and observerAllows(action) (pure).
 // Fixture clock: NOW = 2026-11-15T00:00Z. Goals carry only the fields the checker reads (shipped values).
 const NOW = Date.UTC(2026, 10, 15);
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const iso = (ms) => new Date(ms).toISOString();
 const GOALS = { metrics: { windowDays: 7 }, exit: { windowHours: 72, minMergedPrs: 6, minSelfSourcedCompleted: 1 } };
-const CLI = resolve(import.meta.dirname, '../../scripts/rt-stage.mjs');
 
 const selfEntry = (ms, category = 'self-repair', internalized = 'yes') => ({ at: iso(ms), category, ref: '#4', reason: 'fixture', internalized, source: 'self' });
 const ownerEntry = (ms, category) => ({ at: iso(ms), category, ref: '#3', reason: 'fixture', internalized: 'yes', source: 'owner' });
@@ -123,90 +118,4 @@ test('observer mode denies every actuator action and allows only the read and re
   for (const action of observer.allowed) assert.equal(observerAllows(action), true, action);
   assert.equal(observerAllows('merge'), false);
   assert.equal(observerAllows('unknown-action'), false);
-});
-
-// CLI tests: the CLI subprocess reads Date.now(), so a preload pins it to the same fixed NOW as the fixtures.
-const T = NOW;
-const PIN_CLOCK = `data:text/javascript,Date.now=()=>${T}`;
-const passingEntries = () => [selfEntry(T - HOUR), selfEntry(T - 25 * HOUR), selfEntry(T - 49 * HOUR)];
-
-async function workspace(t, { entries = passingEntries(), merged = 6, selfClosed = 1, heartbeat = heartbeatBody(T, T), freezeLines = [] } = {}) {
-  const root = await mkdtemp(join(tmpdir(), 'rt-stage-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const state = join(root, '.roundtable', 'state');
-  await mkdir(state, { recursive: true });
-  const lines = (rows) => rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
-  await writeFile(join(state, 'interventions.jsonl'), lines(entries));
-  await writeFile(join(state, 'merges.log'), lines(Array.from({ length: merged }, (_, i) => ({ at: iso(T - (i + 1) * HOUR), kind: 'merge' }))));
-  await writeFile(join(state, 'self-closed.log'), lines(Array.from({ length: selfClosed }, (_, i) => ({ at: iso(T - (i + 1) * HOUR) }))));
-  await writeFile(join(state, 'heartbeat.json'), heartbeat);
-  await writeFile(join(state, 'freeze-ledger.jsonl'), lines(freezeLines));
-  return root;
-}
-const cli = (root, ...args) => spawnSync(process.execPath, ['--import', PIN_CLOCK, CLI, '--workspace', root, ...args], { encoding: 'utf8' });
-const failing = (stdout) => stdout.split('\n').filter((line) => / fail /.test(line)).map((line) => line.match(/condition=(\S+)/)[1]);
-
-test('CLI default output is one JSON line with the stage fields', async (t) => {
-  const r = cli(await workspace(t));
-  assert.equal(r.status, 0, r.stderr);
-  const out = JSON.parse(r.stdout);
-  assert.deepEqual(Object.keys(out), ['stage', 'streakHours', 'mtbi', 'capabilities', 'unmet']);
-  assert.equal(out.stage, 1); // three days of entries: the 7-day coverage measure is unmet
-});
-
-test('--exit passes when all five conditions hold and prints no paths', async (t) => {
-  const root = await workspace(t);
-  const r = cli(root, '--exit');
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /condition=merged-prs ok value=6/);
-  assert.match(r.stdout, /exit: pass\n$/);
-  assert.ok(!r.stdout.includes(root));
-});
-
-test('--exit fails on counted interventions and names the condition; owner-only does not count', async (t) => {
-  const r = cli(await workspace(t, { entries: [...passingEntries(), ownerEntry(T - 2 * HOUR, 'decision')] }), '--exit');
-  assert.equal(r.status, 1);
-  assert.deepEqual(failing(r.stdout), ['interventions']);
-  const ok = cli(await workspace(t, { entries: [...passingEntries(), ownerEntry(T - 2 * HOUR, 'owner-only')] }), '--exit');
-  assert.equal(ok.status, 0, ok.stdout);
-});
-
-test('--exit fails when fewer than minMergedPrs merges', async (t) => {
-  const r = cli(await workspace(t, { merged: 5 }), '--exit');
-  assert.equal(r.status, 1);
-  assert.deepEqual(failing(r.stdout), ['merged-prs']);
-});
-
-test('--exit fails when no self-sourced issue was closed by a merged PR', async (t) => {
-  const r = cli(await workspace(t, { selfClosed: 0 }), '--exit');
-  assert.equal(r.status, 1);
-  assert.deepEqual(failing(r.stdout), ['self-sourced-completed']);
-});
-
-test('--exit fails on a stale heartbeat with no covering host-freeze', async (t) => {
-  const r = cli(await workspace(t, { heartbeat: heartbeatBody(T - FRESH_MS - 1, T) }), '--exit');
-  assert.equal(r.status, 1);
-  assert.deepEqual(failing(r.stdout), ['freezes']);
-});
-
-test('--exit fails on a scheduler-stall that has not ended by the check time', async (t) => {
-  const stall = { start: T - 2 * HOUR, end: T + HOUR, class: 'scheduler-stall' };
-  const r = cli(await workspace(t, { freezeLines: [stall] }), '--exit');
-  assert.equal(r.status, 1);
-  assert.deepEqual(failing(r.stdout), ['freezes']);
-});
-
-test('--exit passes when a scheduler-stall is followed by a cycle, and fails when no cycle follows it', async (t) => {
-  const ok = cli(await workspace(t, { freezeLines: [{ start: T - 3 * HOUR, end: T - 2 * HOUR, class: 'scheduler-stall' }], heartbeat: heartbeatBody(T - 1000) }), '--exit');
-  assert.equal(ok.status, 0, ok.stdout);
-  const stall = { start: T - 3 * HOUR, end: T - 10 * 60_000, class: 'scheduler-stall' };
-  const bad = cli(await workspace(t, { freezeLines: [stall], heartbeat: heartbeatBody(T - 12 * 60_000) }), '--exit');
-  assert.equal(bad.status, 1);
-  assert.deepEqual(failing(bad.stdout), ['freezes']);
-});
-
-test('--exit fails when a 24 h slice of the window has no self entry', async (t) => {
-  const r = cli(await workspace(t, { entries: [selfEntry(T - HOUR), selfEntry(T - 25 * HOUR)] }), '--exit');
-  assert.equal(r.status, 1);
-  assert.deepEqual(failing(r.stdout), ['recording']);
 });

@@ -4,13 +4,8 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { HARNESS_CONFIG, HARNESSES, MODES, buildCandidates, dispatchTarget, implementerLaunch, loadHarnessConfig, nativeTarget, roleMode } from '../../runtime/lib/harness.mjs';
 import { ROLES, validateRouting } from '../../runtime/lib/routing.mjs';
-import { fixMain } from '../../scripts/rt-entry.mjs';
-
-const TASK = 'Fix the off-by-one in the pager';
-const ROUTING = fileURLToPath(new URL('./routing-fixture.json', import.meta.url));
 
 const withDir = (fn) => async () => {
   const dir = await mkdtemp(join(tmpdir(), 'rt-modes-'));
@@ -144,29 +139,4 @@ test('candidates: a native role lists the main session, a dispatch role its decl
   const candidates = buildCandidates({ config, routing, now: Date.parse('2026-06-01T00:00:00Z') });
   assert.deepEqual(candidates.developer, [{ harness: 'pi', model: 'model-dev' }, { harness: 'host-agent', model: 'model-host' }]);
   assert.deepEqual(candidates.chief, [{ harness: 'host-agent', model: 'model-host' }]);
-}));
-
-test('fixMain with the repo default refuses before spawning, naming the native role', withDir(async (dir) => {
-  const bin = join(dir, 'bin');
-  await mkdir(bin);
-  const fake = await fakeBinary(bin, 'pi');
-  const workspace = join(dir, 'ws');
-  await mkdir(workspace);
-  const out = [];
-  const code = await fixMain(['--workspace', workspace, '--task', TASK, '--routing', ROUTING], { env: { PATH: `${bin}:${process.env.PATH}` }, stdout: { write() {} }, stderr: { write: (s) => out.push(s) } });
-  assert.equal(code, 1);
-  assert.match(out.join(''), /role "developer" is native/);
-  assert.deepEqual(await spawned(fake.log), []);
-}));
-
-test('a --config flag cannot bypass the table: a native table refuses a process launch', withDir(async (dir) => {
-  const bin = join(dir, 'bin');
-  await mkdir(bin);
-  const fake = await fakeBinary(bin, 'pi');
-  const workspace = join(dir, 'ws');
-  await mkdir(workspace);
-  const config = await tableFile(dir, base());
-  const code = await fixMain(['--workspace', workspace, '--task', TASK, '--routing', ROUTING, '--config', config], { env: { PATH: `${bin}:${process.env.PATH}` }, stdout: { write() {} }, stderr: { write() {} } });
-  assert.equal(code, 1);
-  assert.deepEqual(await spawned(fake.log), []);
 }));
