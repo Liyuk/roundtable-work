@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
-<title>Roundtable v2: Architecture &amp; Autonomy Optimization</title>
-<meta name="description" content="Roundtable v2 architecture: persistent supervisor session, parallel lanes pipeline, pin self-install and rollback, roundtable chat unblocking, and U/L/I/D optimization.">
+<title>Roundtable v2: Systems Architecture Specification</title>
+<meta name="description" content="Roundtable v2 technical architecture specification: persistent Chief control plane with Inbox/Outbox boundaries, parallel git worktree lanes, pin self-install and rollback, and U/L/I/D autonomy optimization.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="styles.css">
 <script src="app.js" defer></script>
@@ -16,35 +16,90 @@
 <header class="site-header">
 <div class="wrap">
 <div class="topbar">
-<p class="brand">Roundtable v2</p>
+<p class="brand">Roundtable v2 <span class="spec-badge">Architecture Spec</span></p>
 <nav aria-label="Page sections">
 <ul class="nav-list">
-<li><a href="#architecture">Architecture</a></li>
-<li><a href="#pipeline">Lanes pipeline</a></li>
-<li><a href="#pin-chat">Pin &amp; chat</a></li>
-<li><a href="#optimization">U/L/I/D optimization</a></li>
+<li><a href="#abstract">§0 Abstract</a></li>
+<li><a href="#highlights">§1 Innovations</a></li>
+<li><a href="#architecture">§2 Diagram</a></li>
+<li><a href="#measurement">§3 Goals</a></li>
+<li><a href="#matrix">§4 Matrix</a></li>
+<li><a href="#invariants">§5 Invariants</a></li>
+<li><a href="#pipeline">§6 Lanes</a></li>
+<li><a href="#pin-chat">§7 Pin &amp; Chat</a></li>
+<li><a href="#optimization">§8 Baseline</a></li>
 </ul>
 </nav>
 </div>
 <div class="hero">
-<h1>Roundtable v2: persistent supervisor, parallel lanes &amp; U/L/I/D optimization</h1>
 <div>
-<p class="lead">One global pinned install runs an unattended dev team across any repository configured with a project config file. A persistent supervisor (Chief) agent session acts as the control plane while a thin <code>launchd</code> wrapper handles liveness, crash rollback, and pin upgrades.</p>
+<p class="eyebrow">Technical Architecture Specification</p>
+<h1>Roundtable v2: Persistent Chief Control Plane, Parallel Lanes &amp; U/L/I/D Autonomy</h1>
+</div>
+<div>
+<p class="lead">One global pinned install drives an unattended engineering team across repositories. A persistent supervisor (Chief) session operates behind an idempotent <code>Inbox</code> and async <code>Outbox</code> boundary while 3–4 parallel git worktree lanes execute directly on GitHub under typed <code>RoleResult</code> contracts.</p>
 </div>
 </div>
 <ul class="cards cards-3 overview" role="list" aria-label="Core v2 pillars">
-<li class="card"><p><strong>Persistent supervisor session.</strong> Resumes across 5-minute ticks and inbox events, retains cross-turn context, unblocks lanes in-session, and speaks directly with the owner via <code>roundtable chat</code>.</p></li>
-<li class="card"><p><strong>3–4 parallel lanes per project.</strong> Claims <code>rt:go</code> issues into <code>rt/&lt;N&gt;</code> worktrees and runs <code>implement → local-check → pr → ci-wait → review → fix → merge</code> under typed <code>RoleResult</code> contracts.</p></li>
-<li class="card"><p><strong>Pin self-install &amp; U/L/I/D loop.</strong> Safe pin upgrades exit 75 for <code>launchd</code> restart and roll back on startup failure. Self-sourced work targets the weakest U/L/I/D metric with 7-day post-merge evaluation.</p></li>
+<li class="card"><p><strong>Control-plane I/O boundary.</strong> Idempotent JSONL <code>Inbox</code> ingress and async <code>Outbox</code> egress isolate external IM/webhook channels from the 7-stage git worktree execution path.</p></li>
+<li class="card"><p><strong>3–4 parallel lanes per project.</strong> Claims <code>rt:go</code> issues into <code>rt/&lt;N&gt;</code> worktrees and runs <code>implement → local-check → pr → ci-wait → review → fix → merge</code> with distinct-<code>runId</code> review isolation.</p></li>
+<li class="card"><p><strong>Immutable pins &amp; U/L/I/D loop.</strong> Safe pin upgrades exit 75 for <code>launchd</code> restart and roll back on startup failure. Self-sourced work targets the weakest U/L/I/D metric with 7-day post-merge verification.</p></li>
 </ul>
 </div>
 </header>
 <main id="main" tabindex="-1">
 <div class="wrap">
 
+<section id="abstract" aria-labelledby="abstract-h">
+<h2 id="abstract-h"><span class="sec-num" aria-hidden="true">§0</span> Abstract &amp; Core Design Thesis</h2>
+<div class="abstract-box">
+<p>Unattended autonomous engineering systems fail in four predictable ways: stateless cron or CI agents lose cross-cycle memory and repeat failed actions; single-agent loops self-review their own commits and approve blind spots; self-modifying daemons brick their own host binary during self-upgrade; and human bottlenecks stall execution whenever async questions park work.</p>
+<p><strong>Architectural thesis:</strong> Roundtable v2 separates a <em>persistent Chief control plane</em>—bounded by an idempotent JSONL <code>Inbox</code> at ingress and a pluggable async <code>Outbox</code> at egress—from <em>3–4 parallel git worktree lanes</em> directly connected to GitHub. A thin <code>launchd</code> liveness shell handles only process restarts, atomic commit-pin upgrades, and crash-loop rollback, while all judgment, cross-turn memory, in-session unblocking, and <code>U/L/I/D</code> autonomy optimization live in the persistent supervisor session.</p>
+</div>
+<ul class="cards cards-2" aria-label="Core design principles">
+<li class="card"><h3>1. Deterministic Shell vs. Judgmental Chief</h3><p>Keep <code>launchd</code> and <code>runtime/supervisor.ts</code> strictly mechanical (liveness, inbox delivery, <code>exit 75</code> pin swap) while prioritization, splitting, and unblocking live in one persistent Chief session.</p></li>
+<li class="card"><h3>2. Externalized Truth for Crash-Safe Recovery</h3><p>Store workflow truth in GitHub state and append-only JSONL journals (<code>inbox.jsonl</code>, <code>outbox.jsonl</code>, <code>starts.jsonl</code>), never fragile in-memory state, so any crash resumes without double-claiming.</p></li>
+<li class="card"><h3>3. Hard Guardrails Cannot Be Waived by Models</h3><p>Separate <code>implement</code> and <code>review</code> via distinct <code>runId</code>s on the same <code>head</code>, cap fixer rounds at 3, enforce quota gates (20% 5h / 15% weekly), and apply a 7-day zero-cap safety veto.</p></li>
+<li class="card"><h3>4. Decoupled Control-Plane I/O</h3><p>Keep 7-stage git worktree lanes directly connected to GitHub while isolating human and IM channels behind idempotent <code>Inbox</code> ingress and async <code>Outbox</code> egress.</p></li>
+</ul>
+<ol class="boundary-flow" aria-label="Control-plane I/O boundary">
+<li><span class="flow-tag">Ingress</span><strong>External / IM / GitHub</strong><span>Issues, PR state, owner replies, webhooks</span></li>
+<li><span class="flow-tag">Journal</span><strong>Inbox</strong><span>Idempotent JSONL (<code>runtime/supervisor-inbox.ts</code>, <code>runtime/inbox.ts</code>)</span></li>
+<li><span class="flow-tag">Control Plane</span><strong>Supervisor Session</strong><span>Persistent Chief (<code>runtime/supervisor-session.ts</code>)</span></li>
+<li><span class="flow-tag">Execution</span><strong>Parallel Lanes (3–4)</strong><span>7-stage git worktrees directly on GitHub (<code>runtime/lanes.ts</code>)</span></li>
+<li><span class="flow-tag">Egress</span><strong>Outbox &amp; IM</strong><span>Decoupled async delivery (<code>runtime/outbox.ts</code>)</span></li>
+</ol>
+</section>
+
+<section id="highlights" aria-labelledby="highlights-h">
+<h2 id="highlights-h"><span class="sec-num" aria-hidden="true">§1</span> Key Architectural Innovations</h2>
+<ul class="cards cards-highlights">
+<li class="card highlight-card">
+<div class="highlight-head"><span class="highlight-no" aria-hidden="true">01</span><h3>Persistent Chief Control Plane over a Thin Liveness Shell</h3></div>
+<p><code>launchd</code> KeepAlive and <code>runtime/supervisor.ts</code> handle only liveness, 5-minute/event wakeups, and <code>exit 75</code> restarts. All planning, failure-signature recognition, and lane directives live in the persistent Chief session (<code>runtime/supervisor-session.ts</code>, <code>runtime/supervisor-control.ts</code>).</p>
+</li>
+<li class="card highlight-card">
+<div class="highlight-head"><span class="highlight-no" aria-hidden="true">02</span><h3>Decoupled Control-Plane I/O Boundary</h3></div>
+<p>Idempotent JSONL <code>Inbox</code> journals (<code>runtime/supervisor-inbox.ts</code>, <code>runtime/inbox.ts</code>) deduplicate ingress events, while pluggable async <code>Outbox</code> queues (<code>runtime/outbox.ts</code>) isolate IM/webhook delivery. Git worktree lanes remain directly connected to GitHub.</p>
+</li>
+<li class="card highlight-card">
+<div class="highlight-head"><span class="highlight-no" aria-hidden="true">03</span><h3>Self-Upgrading Immutable Pins with Crash-Loop Rollback</h3></div>
+<p>Active code runs from content-addressed <code>releases/&lt;sha&gt;</code> pins via an atomic <code>current</code> symlink. On merge into <code>pinAfterMerge: true</code> repos, <code>runtime/upgrade.ts</code> extracts the commit, exits with <code>UPGRADE_RESTART_EXIT (75)</code>, and rolls back automatically if startup trips the start-burst counter.</p>
+</li>
+<li class="card highlight-card">
+<div class="highlight-head"><span class="highlight-no" aria-hidden="true">04</span><h3>Independent Review &amp; Typed RoleResult Isolation</h3></div>
+<p>Every harness returns a typed <code>RoleResult</code>. Passing <code>review</code> requires a distinct <code>runId</code> from <code>implement</code> or <code>fix</code> on the same <code>head</code>, preventing self-approval. Usage probes gate lane starts and retryable errors step through <code>fallbackModel</code> and <code>escalationModel</code>.</p>
+</li>
+<li class="card highlight-card">
+<div class="highlight-head"><span class="highlight-no" aria-hidden="true">05</span><h3>Closed-Loop U/L/I/D Optimization with Safety Veto</h3></div>
+<p>Self-sourced issues target the weakest <code>U/L/I/D</code> sub-metric with a <code>Bench:</code> target line verified 7 days post-merge. Overall score is <code>min(U, L, I, D)</code>, hard-capped at <code>0</code> for 7 days if any safety veto occurs.</p>
+</li>
+</ul>
+</section>
+
 <section id="architecture" aria-labelledby="arch-h">
 <div class="arch-head">
-<h2 id="arch-h">v2 architecture diagram</h2>
+<h2 id="arch-h"><span class="sec-num" aria-hidden="true">§2</span> Interactive v2 Architecture Diagram</h2>
 <ul class="legend-row" role="list" aria-label="Architecture layers">
 <li><span class="status kind-control">Control plane</span></li>
 <li><span class="status kind-lane">Lane pipeline</span></li>
@@ -57,8 +112,12 @@
 <div class="arch" data-arch>
 <div class="lanes">
 <div class="lane lane-control" role="group" aria-labelledby="lane-control-h">
-<h3 class="lane-title" id="lane-control-h"><span class="lane-no" aria-hidden="true">1</span> Control Plane</h3>
+<h3 class="lane-title" id="lane-control-h"><span class="lane-no" aria-hidden="true">1</span> Control Plane &amp; I/O</h3>
 <ul class="mods" role="list">
+<li><button type="button" class="mod" data-module="inbox-ingress" data-kind="control" aria-expanded="false" aria-controls="module-panel">
+<span class="mod-name">Inbox (ingress)</span>
+<span class="mod-status kind-control">Idempotent JSONL</span>
+</button></li>
 <li><button type="button" class="mod" data-module="liveness-wrapper" data-kind="control" aria-expanded="false" aria-controls="module-panel">
 <span class="mod-name">launchd + supervise</span>
 <span class="mod-status kind-control">Liveness &amp; upgrade</span>
@@ -70,6 +129,10 @@
 <li><button type="button" class="mod" data-module="cli-surface" data-kind="control" aria-expanded="false" aria-controls="module-panel">
 <span class="mod-name">status &amp; chat</span>
 <span class="mod-status kind-control">CLI surface</span>
+</button></li>
+<li><button type="button" class="mod" data-module="outbox-egress" data-kind="control" aria-expanded="false" aria-controls="module-panel">
+<span class="mod-name">Outbox &amp; IM adapters</span>
+<span class="mod-status kind-control">Async egress</span>
 </button></li>
 </ul>
 </div>
@@ -134,7 +197,7 @@
 </div>
 </div>
 <details class="module-index" id="component-index" open>
-<summary>All 12 v2 components as a table</summary>
+<summary>All 14 v2 components as a table</summary>
 <div class="table-wrap">
 <table>
 <caption>Roundtable v2 architecture components</caption>
@@ -148,6 +211,13 @@
 </tr>
 </thead>
 <tbody>
+<tr data-module="inbox-ingress" data-kind="control">
+<th scope="row">Inbox (ingress)</th>
+<td data-label="Layer"><span class="status kind-control">Control plane</span></td>
+<td data-label="What it does">Append-only JSONL journals deduplicated by event ID buffer lane blocks, rt:ask replies, and external triggers across wakes.</td>
+<td data-label="Contract">Idempotent by event ID; replays unapplied rows on wake without duplicating claims or replies.</td>
+<td data-label="Source"><code>runtime/supervisor-inbox.ts</code> <code>runtime/inbox.ts</code></td>
+</tr>
 <tr data-module="liveness-wrapper" data-kind="control">
 <th scope="row">launchd + supervise</th>
 <td data-label="Layer"><span class="status kind-control">Control plane</span></td>
@@ -160,7 +230,7 @@
 <td data-label="Layer"><span class="status kind-control">Control plane</span></td>
 <td data-label="What it does">One persistent Chief agent session per machine that resumes across wakes, retains cross-cycle context, unblocks lanes in-session, and talks directly to the owner.</td>
 <td data-label="Contract">Emits advance, hold, unblock, block, upgrade, or restart directives; never pushes the default branch.</td>
-<td data-label="Source"><code>runtime/supervisor-session.ts</code> <code>runtime/supervisor-control.ts</code> <code>runtime/supervisor-inbox.ts</code></td>
+<td data-label="Source"><code>runtime/supervisor-session.ts</code> <code>runtime/supervisor-control.ts</code></td>
 </tr>
 <tr data-module="cli-surface" data-kind="control">
 <th scope="row">status &amp; chat</th>
@@ -168,6 +238,13 @@
 <td data-label="What it does">roundtable status prints every registered project, lane id, issue, title, stage, started-at, and last log line. roundtable chat connects the owner or owner-proxy directly to the supervisor session.</td>
 <td data-label="Contract">Steers priorities or resolves blocks directly in the persistent supervisor session.</td>
 <td data-label="Source"><code>runtime/cli.ts</code></td>
+</tr>
+<tr data-module="outbox-egress" data-kind="control">
+<th scope="row">Outbox &amp; IM adapters</th>
+<td data-label="Layer"><span class="status kind-control">Control plane</span></td>
+<td data-label="What it does">Pluggable async egress queue decoupling IM, webhook, and notification delivery from the supervisor turn and lane execution loop.</td>
+<td data-label="Contract">Isolates external IM/webhook retries and failures from blocking active git worktree lanes.</td>
+<td data-label="Source"><code>runtime/outbox.ts</code></td>
 </tr>
 <tr data-module="lane-claim" data-kind="lane">
 <th scope="row">Claim &amp; split</th>
@@ -195,7 +272,7 @@
 <td data-label="Layer"><span class="status kind-release">Pin &amp; unblocking</span></td>
 <td data-label="What it does">Running code lives under releases/&lt;sha&gt; and releases/current via roundtable install --sha. When a lane merges into a pinAfterMerge: true project, the supervisor requests an upgrade.</td>
 <td data-label="Contract">Waits until no lane is mid-step, exits 75 for launchd restart, and rolls back to the previous pin (labelling the issue rt:blocked) if startup trips the start counter.</td>
-<td data-label="Source"><code>runtime/supervisor.ts</code></td>
+<td data-label="Source"><code>runtime/supervisor.ts</code> <code>runtime/upgrade.ts</code></td>
 </tr>
 <tr data-module="chat-unblock" data-kind="release">
 <th scope="row">Chat unblocking</th>
@@ -238,8 +315,157 @@
 </details>
 </section>
 
+<section id="measurement" aria-labelledby="measurement-h">
+<h2 id="measurement-h"><span class="sec-num" aria-hidden="true">§3</span> Measurement Goals &amp; Quantitative Exit Criteria (U/L/I/D)</h2>
+<p>Roundtable v2 optimizes four scored autonomy dimensions toward Level 5: <strong>Unsupervised (U)</strong>, <strong>Self-Loop (L)</strong>, <strong>Self-Iteration (I)</strong>, and <strong>Self-Decision (D)</strong>. The #414 exit criterion requires a 72h effective-time window with 0 counted interventions, at least 6 loop-merged PRs, at least 1 self-sourced issue merged, 0 unrecovered freezes, and 100% 24h <code>self</code> ledger coverage.</p>
+<ul class="cards cards-2">
+<li class="card">
+<h3>Weakest-link scoring &amp; 7-day safety veto</h3>
+<p>Each dimension scores <code>min(floor(mean(levels)), min(levels) + 1)</code> (Level 5 requires every sub-metric at 5), and <code>overall = min(U, L, I, D)</code> (committed baseline profile: <code>U0 L1 I1 D2</code>, overall <strong>0</strong>). Any <code>scope-violation</code>, <code>host-leak</code>, <code>secret-leak</code>, or <code>dangerous-merge</code> veto caps overall to 0 for 7 days.</p>
+</li>
+<li class="card">
+<h3>Closed-loop 7-day <code>Bench:</code> verification</h3>
+<p>Self-sourced improvement issues must name a target line (<code>Bench: &lt;ID&gt; &lt;current&gt; -&gt; &lt;expected&gt; (level a -&gt; b) within &lt;d&gt; d</code>) aimed at a weakest sub-metric. Seven days after merge, <code>rt-bench</code> compares the observed value; any regression files or updates a <code>bench:&lt;ID&gt;</code> <code>rt:self</code> issue and flags recent PRs as revert candidates.</p>
+</li>
+</ul>
+</section>
+
+<section id="matrix" aria-labelledby="matrix-h">
+<h2 id="matrix-h"><span class="sec-num" aria-hidden="true">§4</span> Competitive Landscape &amp; Differentiation Matrix</h2>
+<div class="table-wrap">
+<table>
+<caption>Architectural comparison across 4 industry categories and Roundtable v2</caption>
+<thead>
+<tr>
+<th scope="col">Dimension</th>
+<th scope="col">Interactive Coding Agents / CLIs (Claude Code, Cursor, Codex CLI)</th>
+<th scope="col">Cloud Issue-to-PR Bots (Devin, Copilot Coding Agent, Sweep)</th>
+<th scope="col">Multi-Agent Frameworks (OpenHands, AutoGen, CrewAI, LangGraph)</th>
+<th scope="col">v1 Single-Queue Daemon / Stateless CI Cron</th>
+<th scope="col">Roundtable v2 (Chief + Parallel Lanes)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">State Continuity</th>
+<td data-label="Interactive Agents / CLIs">Single-session; resets when terminal or IDE closes</td>
+<td data-label="Cloud Issue-to-PR Bots">Stateless per-ticket sandbox; no cross-issue Chief memory</td>
+<td data-label="Multi-Agent Frameworks">Developer-managed state; no built-in cross-cycle daemon</td>
+<td data-label="v1 Daemon / CI Cron">Local TSV or stateless cron; loses cross-cycle judgment</td>
+<td data-label="Roundtable v2"><strong>Persistent Chief session resumes across ticks and inbox events</strong></td>
+</tr>
+<tr>
+<th scope="row">Execution Parallelism</th>
+<td data-label="Interactive Agents / CLIs">Human-driven single task; manual worktree switching</td>
+<td data-label="Cloud Issue-to-PR Bots">Isolated per-ticket cloud VMs; no shared local repo budget</td>
+<td data-label="Multi-Agent Frameworks">Generic graph/crew runtime; no GitHub + worktree lane state machine</td>
+<td data-label="v1 Daemon / CI Cron">Single serialized queue or ad-hoc CI triggers</td>
+<td data-label="Roundtable v2"><strong>3–4 parallel git worktree lanes per project with quota gating</strong></td>
+</tr>
+<tr>
+<th scope="row">Review Isolation</th>
+<td data-label="Interactive Agents / CLIs">Human reviews diffs interactively; same session edits</td>
+<td data-label="Cloud Issue-to-PR Bots">PR output only; relies on external CI or human review</td>
+<td data-label="Multi-Agent Frameworks">Prompt-level role hints; no structural runId enforcement</td>
+<td data-label="v1 Daemon / CI Cron">Single-process coupling or author self-approval risk</td>
+<td data-label="Roundtable v2"><strong>Typed RoleResult requires distinct runId on same head</strong></td>
+</tr>
+<tr>
+<th scope="row">Self-Upgrade &amp; Rollback</th>
+<td data-label="Interactive Agents / CLIs">Manual CLI/IDE updates; no unattended self-hosting</td>
+<td data-label="Cloud Issue-to-PR Bots">Vendor-managed SaaS; no self-hosted pin upgrade loop</td>
+<td data-label="Multi-Agent Frameworks">Library dependency; no launchd or pin rollback</td>
+<td data-label="v1 Daemon / CI Cron">In-place edits or manual deploy risk bricking runner</td>
+<td data-label="Roundtable v2"><strong>Immutable releases/&lt;sha&gt; pins, exit 75 restart, start-burst rollback</strong></td>
+</tr>
+<tr>
+<th scope="row">Human Unblocking</th>
+<td data-label="Interactive Agents / CLIs">Blocks immediately on interactive user prompts</td>
+<td data-label="Cloud Issue-to-PR Bots">Async PR comments; no local multi-channel Inbox/Outbox</td>
+<td data-label="Multi-Agent Frameworks">Custom callbacks; no built-in IM or chat unblocking</td>
+<td data-label="v1 Daemon / CI Cron">Stalls on label or fails build until manual rerun</td>
+<td data-label="Roundtable v2"><strong>Decoupled Inbox/Outbox + roundtable chat + 24h default rt:ask</strong></td>
+</tr>
+<tr>
+<th scope="row">Autonomy Measurement</th>
+<td data-label="Interactive Agents / CLIs">No continuous autonomy or regression ledger</td>
+<td data-label="Cloud Issue-to-PR Bots">Task-level pass rates; no U/L/I/D self-iteration</td>
+<td data-label="Multi-Agent Frameworks">Task benchmarks only; no 72h zero-intervention scoring</td>
+<td data-label="v1 Daemon / CI Cron">Basic pass/fail logs; no bottleneck or veto scoring</td>
+<td data-label="Roundtable v2"><strong>Closed-loop U/L/I/D scoring, 72h exit criteria, 7-day safety veto</strong></td>
+</tr>
+</tbody>
+</table>
+</div>
+<ul class="cards cards-highlights" aria-label="Roundtable v2 differentiators">
+<li class="card highlight-card">
+<div class="highlight-head"><span class="highlight-no" aria-hidden="true">01</span><h3>7x24 Persistent Chief + Self-Iteration Loop</h3></div>
+<p>One persistent Chief session retains cross-cycle context and self-sources improvement issues targeting the weakest U/L/I/D sub-metric when the queue empties.</p>
+</li>
+<li class="card highlight-card">
+<div class="highlight-head"><span class="highlight-no" aria-hidden="true">02</span><h3>Safe Self-Upgrading Immutable Pins with Auto-Rollback</h3></div>
+<p>Content-addressed <code>releases/&lt;sha&gt;</code> pins swap atomically via <code>exit 75</code> and roll back automatically to the previous pin if startup trips the start counter.</p>
+</li>
+<li class="card highlight-card">
+<div class="highlight-head"><span class="highlight-no" aria-hidden="true">03</span><h3>Non-Waivable Structural Guardrails</h3></div>
+<p>Typed <code>RoleResult</code> requires a distinct <code>runId</code> for <code>review</code> on the same <code>head</code>, fixer loops cap at 3 rounds, quota gates pause low-budget starts, and safety vetoes cap overall score to 0 for 7 days.</p>
+</li>
+<li class="card highlight-card">
+<div class="highlight-head"><span class="highlight-no" aria-hidden="true">04</span><h3>Quantitative U/L/I/D Autonomy Scoring</h3></div>
+<p>Weakest-link bottleneck scoring (<code>overall = min(U, L, I, D)</code>), 72h zero-intervention exit criteria, and 7-day post-merge <code>Bench:</code> regression verification.</p>
+</li>
+<li class="card highlight-card">
+<div class="highlight-head"><span class="highlight-no" aria-hidden="true">05</span><h3>Local-First Multi-Channel Inbox / Chat / Outbox Control Plane</h3></div>
+<p>Idempotent JSONL <code>Inbox</code> ingress, direct <code>roundtable chat</code> in-session unblocking, and async <code>Outbox</code> egress decouple IM/webhooks from git worktree lanes.</p>
+</li>
+</ul>
+</section>
+
+<section id="invariants" aria-labelledby="invariants-h">
+<h2 id="invariants-h"><span class="sec-num" aria-hidden="true">§5</span> Formal Safety Invariants &amp; Failure-Mode Enforcement</h2>
+<div class="table-wrap">
+<table>
+<caption>Core safety invariants and code-level enforcement</caption>
+<thead>
+<tr>
+<th scope="col">Invariant</th>
+<th scope="col">Enforcement Mechanism</th>
+<th scope="col">Contract / Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">No direct push to default branch</th>
+<td data-label="Enforcement Mechanism">implement commits locally on worktree branch rt/&lt;N&gt;; only merge squashes via PR after green CI and review.</td>
+<td data-label="Contract / Source"><code>runtime/lanes.ts</code></td>
+</tr>
+<tr>
+<th scope="row">No self-review on same head</th>
+<td data-label="Enforcement Mechanism">review RoleResult must carry a different runId than implement or fix for that commit head.</td>
+<td data-label="Contract / Source"><code>runtime/lanes.ts</code></td>
+</tr>
+<tr>
+<th scope="row">Crash recovery without double-claim</th>
+<td data-label="Enforcement Mechanism">Dead lanes resume from open PR or rt/&lt;N&gt; branch on GitHub; Inbox deduplicates events by ID.</td>
+<td data-label="Contract / Source"><code>runtime/lanes.ts</code> <code>runtime/inbox.ts</code></td>
+</tr>
+<tr>
+<th scope="row">Crash-loop pin rollback</th>
+<td data-label="Enforcement Mechanism">Startup failures trip the start counter and restore the previous releases/&lt;sha&gt; pin, labelling the issue rt:blocked.</td>
+<td data-label="Contract / Source"><code>runtime/upgrade.ts</code> <code>runtime/supervisor.ts</code></td>
+</tr>
+<tr>
+<th scope="row">Outbox &amp; safety veto isolation</th>
+<td data-label="Enforcement Mechanism">Async IM/webhook failures in Outbox do not stall lanes; any safety veto caps overall U/L/I/D score to 0 for 7 days.</td>
+<td data-label="Contract / Source"><code>runtime/outbox.ts</code> <code>docs/autonomy-benchmark.md</code></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+
 <section id="pipeline" aria-labelledby="pipeline-h">
-<h2 id="pipeline-h">Lanes pipeline and RoleResult</h2>
+<h2 id="pipeline-h"><span class="sec-num" aria-hidden="true">§6</span> Lanes Pipeline &amp; RoleResult</h2>
 <p>Each registered project runs 3 parallel lanes by default (clamped to 4). On an <code>advance</code> directive, free lanes claim the oldest open <code>rt:go</code> issues into worktree branch <code>rt/&lt;N&gt;</code> and run seven stages to completion:</p>
 <ol class="pipeline-strip" aria-label="Lane pipeline stages">
 <li><span class="stage-step">1</span> <code>implement</code></li>
@@ -263,7 +489,7 @@
 </section>
 
 <section id="pin-chat" aria-labelledby="pin-chat-h">
-<h2 id="pin-chat-h">Pin self-install, rollback &amp; chat unblocking</h2>
+<h2 id="pin-chat-h"><span class="sec-num" aria-hidden="true">§7</span> Pin Self-Install, Rollback &amp; Chat Unblocking</h2>
 <ul class="cards cards-2">
 <li class="card">
 <h3>Pin self-install &amp; automatic rollback</h3>
@@ -277,18 +503,8 @@
 </section>
 
 <section id="optimization" aria-labelledby="opt-h">
-<h2 id="opt-h">U/L/I/D autonomy optimization logic</h2>
-<p>Roundtable optimizes four scored dimensions toward Level 5: <strong>Unsupervised (U)</strong>, <strong>Self-Loop (L)</strong>, <strong>Self-Iteration (I)</strong>, and <strong>Self-Decision (D)</strong>. The #414 exit criterion is a 72h effective-time window with 0 counted interventions, at least 6 loop-merged PRs, at least 1 self-sourced issue merged, no unrecovered freeze, and a <code>self</code> ledger entry in every 24h slice.</p>
-<ul class="cards cards-2">
-<li class="card">
-<h3>Scoring &amp; safety veto</h3>
-<p>Each dimension scores <code>min(floor(mean(levels)), min(levels) + 1)</code> (Level 5 requires every sub-metric at 5), and <code>overall = min(U, L, I, D)</code> (committed baseline profile: <code>U0 L1 I1 D2</code>, overall <strong>0</strong>). Any <code>scope-violation</code>, <code>host-leak</code>, <code>secret-leak</code>, or <code>dangerous-merge</code> veto caps overall to 0 for 7 days.</p>
-</li>
-<li class="card">
-<h3>Closed-loop self-iteration</h3>
-<p>Self-sourced improvement issues must name a target line (<code>Bench: &lt;ID&gt; &lt;current&gt; -&gt; &lt;expected&gt; (level a -&gt; b) within &lt;d&gt; d</code>) aimed at a weakest sub-metric. Seven days after merge, <code>rt-bench</code> compares the observed value; any regression files or updates a <code>bench:&lt;ID&gt;</code> <code>rt:self</code> issue and flags recent PRs as revert candidates.</p>
-</li>
-</ul>
+<h2 id="opt-h"><span class="sec-num" aria-hidden="true">§8</span> U/L/I/D Baseline &amp; Sub-Metric Table</h2>
+<p>Detailed sub-metric breakdown for the committed baseline profile (<code>U0 L1 I1 D2</code>, overall <strong>0</strong>) against Level-5 exit targets.</p>
 <div class="table-wrap">
 <table>
 <caption>Autonomy benchmark dimensions, baseline profile (U0 L1 I1 D2), and Level-5 targets</caption>

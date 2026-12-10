@@ -20,10 +20,11 @@ flowchart TB
     UPGRADE["Self-install and rollback (runtime/upgrade.ts)"]:::impl
   end
 
-  subgraph CONTROL["Persistent Supervisor Control Plane"]
-    INBOX["Supervisor inbox and 5m tick (runtime/supervisor-inbox.ts)"]:::impl
+  subgraph CONTROL["Persistent Supervisor Control Plane (Inbox / Session / Outbox)"]
+    INBOX["Inbox (runtime/supervisor-inbox.ts, runtime/inbox.ts)"]:::impl
     SUP["Persistent Chief session (runtime/supervisor-session.ts, runtime/supervisor-control.ts)"]:::impl
     CHAT["roundtable chat (in-session unblocking & steering)"]:::impl
+    OUTBOX["Outbox & IM adapters (runtime/outbox.ts, runtime/lib/outbox-im.mjs)"]:::partial
   end
 
   subgraph LANES["Parallel Lanes (3-4 per project, runtime/lanes.ts)"]
@@ -43,16 +44,20 @@ flowchart TB
     T3["approve-first: safety files / closed categories"]:::partial
   end
 
-  subgraph MIRROR["External Mirror and Benchmark"]
+  subgraph MIRROR["External Boundary, GitHub & Benchmark"]
+    EXT["External / IM / Webhook channels"]:::partial
     GH["GitHub (rt:go, rt:wip, rt:ask, rt:blocked, PRs)"]:::impl
     BENCH["U / L / I / D optimization loop (rt-bench)"]:::partial
   end
 
   LAUNCHD -- "KeepAlive / exit 75 restart" --> WRAPPER
   WRAPPER -- "ensureAlive + deliver(events)" --> SUP
-  INBOX --> WRAPPER
+  EXT -- "events, replies, webhooks" --> INBOX
+  INBOX -- "idempotent JSONL batch" --> WRAPPER
   CHAT <-- "direct session turn / unblock" --> SUP
   SUP -- "advance" --> CLAIM
+  SUP -- "notices, status, alerts" --> OUTBOX
+  OUTBOX -- "async IM / webhook delivery" --> EXT
   CLAIM --> L1 --> L2 --> L3 --> L4 --> L5 --> L7
   L4 -- "red CI" --> L6
   L5 -- "reject" --> L6
@@ -76,6 +81,9 @@ flowchart TB
 The v2 control plane is a single **persistent supervisor (Chief) agent session** per machine (`~/.roundtable/supervisor-session.json`, managed by `runtime/supervisor-session.ts`, `runtime/supervisor-control.ts`, and `runtime/supervisor-inbox.ts`).
 
 - **Thin liveness wrapper**: `launchd` (`KeepAlive`) runs `roundtable supervise` (`runtime/supervisor.ts`). On each 5-minute tick or pending inbox event, the wrapper ensures the session is alive (`ensureAlive`), delivers the event batch (`deliver`), and executes only the directives returned by the session (`advance`, `hold`, `unblock`, `block`, `upgrade`, `restart`).
+- **Control-plane I/O boundary (`Inbox -> Supervisor <-> Lanes -> Outbox`)**:
+  - **Ingress (`Inbox`)**: `runtime/supervisor-inbox.ts` and `runtime/inbox.ts` maintain append-only, idempotent JSONL journals deduplicated by event ID, buffering lane blocks, `rt:ask` replies, and external triggers across wakes.
+  - **Egress (`Outbox`)**: `runtime/outbox.ts` (backed by `runtime/lib/outbox.mjs` and `runtime/lib/outbox-im.mjs`) decouples async IM/webhook notifications and status broadcasts from the hot execution path, while the 7-stage git worktree lanes (`runtime/lanes.ts`) remain directly connected to GitHub for code, CI, and PR state.
 - **Context continuity**: Because the supervisor session resumes across wakes rather than running as a stateless scheduler, it retains cross-cycle context, notices repeated failure signatures, and decides when to advance lanes, self-source work, or upgrade the pin.
 - **Direct owner channel (`roundtable chat`)**: `roundtable status` shows every registered project and lane (`implement`, `local-check`, `pr`, `ci-wait`, `review`, `fix N`, `merge`). `roundtable chat` connects the owner or owner-proxy directly to the persistent supervisor session to steer priorities or resolve blocks in-session.
 
