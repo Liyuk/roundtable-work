@@ -215,6 +215,107 @@ export async function loadInboundWebhookConfig(
 const DEFAULT_CYCLE_MS = 300_000;
 const DEFAULT_HEARTBEAT_MS = 6 * 60 * 60 * 1000;
 
+type SleepController = {
+  wait: (ms: number) => Promise<void>;
+  wake: () => void;
+  consumePending: () => void;
+  dispose: () => void;
+};
+
+function createSleepController(customSleep?: (ms: number) => Promise<void>): SleepController {
+  let pendingWake = false;
+  let disposed = false;
+  let currentTimer: ReturnType<typeof setTimeout> | null = null;
+  let currentWake: (() => void) | null = null;
+
+  return {
+    consumePending() {
+      pendingWake = false;
+    },
+    wake() {
+      if (disposed) return;
+      if (currentWake) {
+        const trigger = currentWake;
+        currentWake = null;
+        pendingWake = false;
+        trigger();
+        return;
+      }
+      pendingWake = true;
+    },
+    async wait(ms: number) {
+      if (disposed) return;
+      if (pendingWake) {
+        pendingWake = false;
+        return;
+      }
+      if (customSleep) {
+        await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const cleanup = () => {
+            if (currentWake === onWake) currentWake = null;
+          };
+          const onWake = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve();
+          };
+          currentWake = onWake;
+          customSleep(ms).then(
+            () => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              resolve();
+            },
+            (err) => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              reject(err);
+            },
+          );
+        });
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          if (currentWake === onWake) currentWake = null;
+          if (currentTimer === timer) currentTimer = null;
+          resolve();
+        }, ms);
+        const onWake = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (currentWake === onWake) currentWake = null;
+          if (currentTimer === timer) currentTimer = null;
+          resolve();
+        };
+        currentTimer = timer;
+        currentWake = onWake;
+      });
+    },
+    dispose() {
+      disposed = true;
+      pendingWake = false;
+      if (currentTimer !== null) {
+        clearTimeout(currentTimer);
+        currentTimer = null;
+      }
+      if (currentWake !== null) {
+        const trigger = currentWake;
+        currentWake = null;
+        trigger();
+      }
+    },
+  };
+}
+
 /**
  * Liveness and pin-upgrade wrapper around the persistent supervisor session.
  * Handles launchd crash-restart counting/rollback, wakes the supervisor session
@@ -230,7 +331,7 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
       return rollbackPending(deps, home, startsAt);
     }
   }
-  const sleep = deps.sleep ?? ((ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); }));
+  const sleepController = createSleepController(deps.sleep);
   const session = deps.session ?? createDefaultSupervisorSession(deps, home);
   const cycleMs = deps.cycleMs ?? DEFAULT_CYCLE_MS;
   const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
@@ -249,6 +350,11 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
         port: webhookConfig.port,
         ['secret']: webhookConfig.secret,
         now: deps.now,
+        onMessage: (event) => {
+          if (!event.deduplicated && !deps.once) {
+            sleepController.wake();
+          }
+        },
       });
       const note = `inbound webhook listening on ${webhookServer.host}:${webhookServer.port}`;
       await appendSupervisorLog(home, note);
@@ -264,6 +370,7 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
 
   try {
     for (;;) {
+      sleepController.consumePending();
       try {
         const inbox = deps.inbox ?? openInbox(home);
         const pending = inbox.rows().filter((row) => !inbox.applied(row.id));
@@ -311,9 +418,10 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
         if (deps.once) return 1;
       }
       if (deps.once) return 0;
-      await sleep(cycleMs);
+      await sleepController.wait(cycleMs);
     }
   } finally {
+    sleepController.dispose();
     if (webhookServer) {
       try {
         await webhookServer.close();
