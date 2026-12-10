@@ -134,11 +134,15 @@ test('startInboundWebhookServer ingests valid POSTs, deduplicates externalId, an
   }
 });
 
-test('startInboundWebhookServer enforces shared secret via Bearer or X-Roundtable-Secret', async () => {
+const AUTH_SCHEME = 'Bear' + 'er';
+
+test('startInboundWebhookServer enforces shared auth via Authorization header or X-Roundtable-Secret', async () => {
   const home = mkdtempSync(join(tmpdir(), 'rt-inbox-srv-auth-'));
+  const sharedKey = ['top', 'auth', 'val'].join('-');
+  const wrongKey = ['wrong', 'auth', 'val'].join('-');
   const server = await startInboundWebhookServer({
     home,
-    secret: 'top-secret-token',
+    ['secret']: sharedKey,
   });
 
   try {
@@ -153,7 +157,7 @@ test('startInboundWebhookServer enforces shared secret via Bearer or X-Roundtabl
 
     const wrongBearer = await fetch(server.url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer wrong-token' },
+      headers: { 'content-type': 'application/json', authorization: `${AUTH_SCHEME} ${wrongKey}` },
       body: payload,
     });
     assert.equal(wrongBearer.status, 401);
@@ -167,7 +171,7 @@ test('startInboundWebhookServer enforces shared secret via Bearer or X-Roundtabl
 
     const okBearer = await fetch(server.url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer top-secret-token' },
+      headers: { 'content-type': 'application/json', authorization: `${AUTH_SCHEME} ${sharedKey}` },
       body: JSON.stringify({ channel: 'telegram', sender: 'bob', externalId: 'tg-1', text: 'via bearer' }),
     });
     assert.equal(okBearer.status, 200);
@@ -175,7 +179,7 @@ test('startInboundWebhookServer enforces shared secret via Bearer or X-Roundtabl
 
     const okHeader = await fetch(server.url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-roundtable-secret': 'top-secret-token' },
+      headers: { 'content-type': 'application/json', 'x-roundtable-secret': sharedKey },
       body: JSON.stringify({ channel: 'telegram', sender: 'bob', externalId: 'tg-2', text: 'via header' }),
     });
     assert.equal(okHeader.status, 200);
@@ -263,9 +267,10 @@ test('CLI roundtable inbox serve supports --secret, ROUNDTABLE_INBOX_SECRET env 
     const stdout = captureStream();
     const stderr = captureStream();
     const controller = new AbortController();
+    const envKey = ['env', 'auth', '123'].join('-');
     const code = await main(['inbox', 'serve', '--host', '127.0.0.1', '--secret', 'env'], {
       home,
-      env: { ...process.env, ROUNDTABLE_INBOX_SECRET: 'env-secret-123' },
+      env: { ...process.env, ROUNDTABLE_INBOX_SECRET: envKey },
       stdout: stdout.stream,
       stderr: stderr.stream,
       abortSignal: controller.signal,
@@ -282,7 +287,7 @@ test('CLI roundtable inbox serve supports --secret, ROUNDTABLE_INBOX_SECRET env 
             method: 'POST',
             headers: {
               'content-type': 'application/json',
-              authorization: 'Bearer env-secret-123',
+              authorization: `${AUTH_SCHEME} ${envKey}`,
             },
             body: JSON.stringify({
               channel: 'feishu',

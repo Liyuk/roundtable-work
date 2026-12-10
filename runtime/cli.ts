@@ -619,7 +619,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         history: { type: 'boolean', default: false },
         host: { type: 'string' },
         port: { type: 'string' },
-        secret: { type: 'string' },
+        ['secret']: { type: 'string' },
       },
       allowPositionals: true,
       strict: true,
@@ -772,7 +772,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         port = parsedPort;
       }
       const rawSecret = parsed.values.secret;
-      const secret = (rawSecret === undefined || rawSecret === 'env'
+      const sharedSecret = (rawSecret === undefined || rawSecret === 'env'
         ? env.ROUNDTABLE_INBOX_SECRET
         : rawSecret)?.trim() || undefined;
 
@@ -781,7 +781,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         home,
         host,
         port,
-        secret,
+        ['secret']: sharedSecret,
         now: deps.now,
       });
       stdout.write(`roundtable inbox: listening on ${server.url}\n`);

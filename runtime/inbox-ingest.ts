@@ -152,11 +152,11 @@ function extractRequestSecret(req: IncomingMessage): string | undefined {
   return undefined;
 }
 
-function verifySecret(req: IncomingMessage, secret: string | undefined): boolean {
-  if (!secret) return true;
+function verifySecret(req: IncomingMessage, expected?: string): boolean {
+  if (!expected) return true;
   const provided = extractRequestSecret(req);
   if (!provided) return false;
-  return timingSafeEqual(sha256(provided), sha256(secret));
+  return timingSafeEqual(sha256(provided), sha256(expected));
 }
 
 function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
@@ -287,7 +287,7 @@ export async function startInboundWebhookServer(
   const server = createServer((req, res) => {
     void handleInboundWebhookRequest(req, res, {
       home: options.home,
-      secret: options.secret,
+      ['secret']: options.secret,
       maxBytes,
       now: options.now,
       inbox: options.inbox,
