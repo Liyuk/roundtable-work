@@ -1,0 +1,308 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { main } from '../runtime/cli.ts';
+import {
+  ingestInboundMessage,
+  parseInboundWebhookPayload,
+  startInboundWebhookServer,
+} from '../runtime/inbox-ingest.ts';
+import { openSupervisorInbox } from '../runtime/supervisor-inbox.ts';
+
+function captureStream() {
+  let text = '';
+  return {
+    stream: {
+      write(chunk) {
+        text += String(chunk);
+        return true;
+      },
+    },
+    text: () => text,
+  };
+}
+
+test('parseInboundWebhookPayload and ingestInboundMessage normalize and deduplicate by externalId', () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-inbox-ingest-unit-'));
+  try {
+    const parsed = parseInboundWebhookPayload({
+      channel: ' feishu ',
+      sender: ' u_123 ',
+      external_id: 'msg-001',
+      text: '  Approve release?  ',
+      issue: 42,
+      slug: 'acme__widget',
+    });
+    assert.deepEqual(parsed, {
+      channel: 'feishu',
+      sender: 'u_123',
+      externalId: 'msg-001',
+      reason: 'Approve release?',
+      issue: 42,
+      slug: 'acme__widget',
+    });
+
+    const first = ingestInboundMessage(home, parsed, { now: () => 1_700_000_000_000 });
+    assert.equal(first.deduplicated, false);
+    assert.equal(first.notice.kind, 'message');
+    assert.equal(first.notice.channel, 'feishu');
+    assert.equal(first.notice.sender, 'u_123');
+    assert.equal(first.notice.externalId, 'msg-001');
+    assert.equal(first.notice.issue, 42);
+
+    const dup = ingestInboundMessage(home, parsed, { now: () => 1_700_000_001_000 });
+    assert.equal(dup.deduplicated, true);
+    assert.equal(dup.notice.id, first.notice.id);
+    assert.equal(openSupervisorInbox(home).list({ kind: 'message' }).length, 1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('startInboundWebhookServer ingests valid POSTs, deduplicates externalId, and invokes onMessage', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-inbox-srv-ok-'));
+  const events = [];
+  const server = await startInboundWebhookServer({
+    home,
+    now: () => 1_700_000_000_000,
+    onMessage: (event) => {
+      events.push(event);
+    },
+  });
+
+  try {
+    const res1 = await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        channel: 'slack',
+        sender: 'alice',
+        externalId: 'slack-100',
+        text: 'Ship PR #12',
+        issue: 12,
+      }),
+    });
+    assert.equal(res1.status, 200);
+    const body1 = await res1.json();
+    assert.equal(body1.ok, true);
+    assert.equal(body1.deduplicated, false);
+    assert.ok(typeof body1.id === 'string' && body1.id.length > 0);
+
+    // Duplicate delivery with same externalId on same channel
+    const res2 = await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        channel: 'slack',
+        sender: 'alice',
+        externalId: 'slack-100',
+        text: 'Ship PR #12',
+        issue: 12,
+      }),
+    });
+    assert.equal(res2.status, 200);
+    const body2 = await res2.json();
+    assert.deepEqual(body2, { ok: true, id: body1.id, deduplicated: true });
+
+    // Same externalId on a different channel is not deduplicated
+    const res3 = await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        channel: 'discord',
+        sender: 'alice',
+        externalId: 'slack-100',
+        text: 'Ship PR #12',
+      }),
+    });
+    assert.equal(res3.status, 200);
+    const body3 = await res3.json();
+    assert.equal(body3.ok, true);
+    assert.equal(body3.deduplicated, false);
+    assert.notEqual(body3.id, body1.id);
+
+    const stored = openSupervisorInbox(home).list({ kind: 'message' });
+    assert.equal(stored.length, 2);
+    assert.equal(events.length, 3);
+    assert.equal(events[1].deduplicated, true);
+  } finally {
+    await server.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('startInboundWebhookServer enforces shared secret via Bearer or X-Roundtable-Secret', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-inbox-srv-auth-'));
+  const server = await startInboundWebhookServer({
+    home,
+    secret: 'top-secret-token',
+  });
+
+  try {
+    const payload = JSON.stringify({ channel: 'telegram', sender: 'bob', text: 'hello' });
+
+    const missing = await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: payload,
+    });
+    assert.equal(missing.status, 401);
+
+    const wrongBearer = await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer wrong-token' },
+      body: payload,
+    });
+    assert.equal(wrongBearer.status, 401);
+
+    const wrongHeader = await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-roundtable-secret': 'short' },
+      body: payload,
+    });
+    assert.equal(wrongHeader.status, 401);
+
+    const okBearer = await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer top-secret-token' },
+      body: JSON.stringify({ channel: 'telegram', sender: 'bob', externalId: 'tg-1', text: 'via bearer' }),
+    });
+    assert.equal(okBearer.status, 200);
+    assert.equal((await okBearer.json()).ok, true);
+
+    const okHeader = await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-roundtable-secret': 'top-secret-token' },
+      body: JSON.stringify({ channel: 'telegram', sender: 'bob', externalId: 'tg-2', text: 'via header' }),
+    });
+    assert.equal(okHeader.status, 200);
+    assert.equal((await okHeader.json()).ok, true);
+
+    assert.equal(openSupervisorInbox(home).list({ kind: 'message' }).length, 2);
+  } finally {
+    await server.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('startInboundWebhookServer rejects non-POST, oversize, invalid JSON, and invalid payloads, and shuts down cleanly', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-inbox-srv-err-'));
+  const server = await startInboundWebhookServer({
+    home,
+    maxBytes: 128,
+  });
+
+  try {
+    const getRes = await fetch(server.url, { method: 'GET' });
+    assert.equal(getRes.status, 405);
+
+    const oversizeRes = await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'x'.repeat(300) }),
+    });
+    assert.equal(oversizeRes.status, 413);
+
+    const badJsonRes = await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{not-json',
+    });
+    assert.equal(badJsonRes.status, 400);
+
+    const emptyTextRes = await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ channel: 'slack', text: '   ' }),
+    });
+    assert.equal(emptyTextRes.status, 400);
+
+    const badIssueRes = await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'ok', issue: -1 }),
+    });
+    assert.equal(badIssueRes.status, 400);
+
+    assert.equal(openSupervisorInbox(home).list().length, 0);
+  } finally {
+    await server.close();
+  }
+
+  await assert.rejects(() => fetch(server.url, { method: 'POST', body: '{}' }));
+  rmSync(home, { recursive: true, force: true });
+});
+
+test('CLI roundtable inbox serve supports --secret, ROUNDTABLE_INBOX_SECRET env fallback, and validation', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-inbox-cli-'));
+  try {
+    const badSubOut = captureStream();
+    const badSubErr = captureStream();
+    const badSubCode = await main(['inbox', 'unknown'], {
+      home,
+      stdout: badSubOut.stream,
+      stderr: badSubErr.stream,
+    });
+    assert.equal(badSubCode, 2);
+    assert.match(badSubErr.text(), /expected "serve"/);
+
+    const badPortOut = captureStream();
+    const badPortErr = captureStream();
+    const badPortCode = await main(['inbox', 'serve', '--port', '99999'], {
+      home,
+      stdout: badPortOut.stream,
+      stderr: badPortErr.stream,
+    });
+    assert.equal(badPortCode, 2);
+    assert.match(badPortErr.text(), /invalid --port/);
+
+    // Env fallback when --secret is omitted (and when --secret env is passed)
+    const stdout = captureStream();
+    const stderr = captureStream();
+    const controller = new AbortController();
+    const code = await main(['inbox', 'serve', '--host', '127.0.0.1', '--secret', 'env'], {
+      home,
+      env: { ...process.env, ROUNDTABLE_INBOX_SECRET: 'env-secret-123' },
+      stdout: stdout.stream,
+      stderr: stderr.stream,
+      abortSignal: controller.signal,
+      onInboxServerReady: async (srv) => {
+        try {
+          const unauth = await fetch(srv.url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text: 'blocked' }),
+          });
+          assert.equal(unauth.status, 401);
+
+          const auth = await fetch(srv.url, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: 'Bearer env-secret-123',
+            },
+            body: JSON.stringify({
+              channel: 'feishu',
+              sender: 'owner',
+              externalId: 'cli-1',
+              text: 'from cli server',
+            }),
+          });
+          assert.equal(auth.status, 200);
+          assert.equal((await auth.json()).ok, true);
+        } finally {
+          controller.abort();
+        }
+      },
+    });
+    assert.equal(code, 0);
+    assert.equal(stderr.text(), '');
+    assert.match(stdout.text(), /roundtable inbox: listening on http:\/\/127\.0\.0\.1:\d+/);
+    assert.equal(openSupervisorInbox(home).list({ kind: 'message' }).length, 1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

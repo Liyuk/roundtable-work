@@ -11,6 +11,7 @@ import { INBOX_KIND } from './intake.ts';
 import { openInbox } from './inbox.ts';
 import type { GitClient } from './intake.ts';
 import type { HarnessAdapter } from './harness.ts';
+import type { InboundWebhookServer } from './inbox-ingest.ts';
 import {
   CONFIG_REFUSAL,
   ConfigRefusal,
@@ -45,7 +46,7 @@ import {
   type UpgradeHooks,
 } from './upgrade.ts';
 
-const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'add', 'supervise', 'chat', 'supervisor']);
+const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'add', 'supervise', 'chat', 'supervisor', 'inbox']);
 
 const USAGE = `usage: roundtable <command> [--workspace <path>]
   init [--workspace <path>] [--e2e-command <cmd>] [--required-check <name>]...
@@ -63,6 +64,8 @@ const USAGE = `usage: roundtable <command> [--workspace <path>]
   chat [<message>] [--workspace <path>] [--harness <name>] [--model <name>] [--effort <level>] [--reset] [--stop] [--history]
                                   open, resume, or message the persistent supervisor session
   supervisor                      alias of chat
+  inbox serve [--host <ip>] [--port <n>] [--secret <s|env>]
+                                  run the local HTTP webhook receiver for supervisor-inbox
   rollback [--workspace <path>]   restore the previous pin after a failed upgrade (oneshot)
   status                          list every project and lane
   status [--workspace <path>]     print the pinned version, the last journal record, and counters (starts no role)
@@ -129,6 +132,8 @@ export type CliDeps = {
   outbox?: OutboxSink;
   fetch?: WebhookFetch;
   now?: () => number;
+  abortSignal?: AbortSignal;
+  onInboxServerReady?: (server: InboundWebhookServer) => void | Promise<void>;
 };
 
 type UnitInput = { workspace: string; entry: string };
@@ -612,6 +617,9 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         reset: { type: 'boolean', default: false },
         stop: { type: 'boolean', default: false },
         history: { type: 'boolean', default: false },
+        host: { type: 'string' },
+        port: { type: 'string' },
+        secret: { type: 'string' },
       },
       allowPositionals: true,
       strict: true,
@@ -746,6 +754,57 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     },
     async supervisor() {
       return commands.chat();
+    },
+    async inbox() {
+      const sub = parsed.positionals[1];
+      if (sub !== 'serve') {
+        stderr.write(`roundtable inbox: unknown subcommand ${sub ?? '(missing)'}; expected "serve"\n`);
+        return 2;
+      }
+      const host = parsed.values.host?.trim() || '127.0.0.1';
+      let port = 0;
+      if (parsed.values.port !== undefined) {
+        const parsedPort = Number(parsed.values.port);
+        if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+          stderr.write(`roundtable inbox serve: invalid --port "${parsed.values.port}"\n`);
+          return 2;
+        }
+        port = parsedPort;
+      }
+      const rawSecret = parsed.values.secret;
+      const secret = (rawSecret === undefined || rawSecret === 'env'
+        ? env.ROUNDTABLE_INBOX_SECRET
+        : rawSecret)?.trim() || undefined;
+
+      const { startInboundWebhookServer } = await import('./inbox-ingest.ts');
+      const server = await startInboundWebhookServer({
+        home,
+        host,
+        port,
+        secret,
+        now: deps.now,
+      });
+      stdout.write(`roundtable inbox: listening on ${server.url}\n`);
+      try {
+        await deps.onInboxServerReady?.(server);
+        if (deps.runOnce) return 0;
+        if (!deps.abortSignal?.aborted) {
+          await new Promise<void>((resolveWait) => {
+            const onStop = () => {
+              process.off('SIGINT', onStop);
+              process.off('SIGTERM', onStop);
+              deps.abortSignal?.removeEventListener('abort', onStop);
+              resolveWait();
+            };
+            process.once('SIGINT', onStop);
+            process.once('SIGTERM', onStop);
+            deps.abortSignal?.addEventListener('abort', onStop, { once: true });
+          });
+        }
+        return 0;
+      } finally {
+        await server.close();
+      }
     },
     async 'launchd-plist'() {
       if (parsed.values.global) {
