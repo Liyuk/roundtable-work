@@ -49,7 +49,7 @@ test('runtime code never shells out or touches the network', async () => {
       continue;
     }
     if (file === 'runtime/lib/webhook-listener.mjs' || file === 'runtime/inbox-ingest.ts') {
-      // The optional inbound webhook listener: node:http only; no outbound network, no subprocess, no gh.
+      // Optional loopback webhook listener/receiver: node:http only, no outbound network, no subprocess, no gh.
       assert.match(text, /import \{ [^}]*createServer[^}]* \} from 'node:http'/);
       assert.doesNotMatch(text, /node:(https|net|dgram|tls)\b|\bfetch\(|child_process|\bexec\(/, file);
       assert.doesNotMatch(text, /\bgh\s+(issue|pr|api|repo|release|label)\b/, file);

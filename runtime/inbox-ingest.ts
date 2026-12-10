@@ -1,8 +1,10 @@
-/** Inbound IM message validation, webhook payload parsing, and deduplicated supervisor inbox ingestion. */
-import { timingSafeEqual } from 'node:crypto';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+/** Inbound IM message validation, webhook payload parsing, supervisor-inbox ingestion, and local HTTP receiver. */
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
-import { openSupervisorInbox, type SupervisorNotice } from './supervisor-inbox.ts';
+import { openSupervisorInbox, type SupervisorInbox, type SupervisorNotice } from './supervisor-inbox.ts';
+
+export const DEFAULT_INBOUND_MAX_BYTES = 65536;
 
 export type InboundMessageInput = {
   channel?: string;
@@ -18,6 +20,41 @@ export type IngestMessageResult = {
   notice: SupervisorNotice;
   deduplicated: boolean;
 };
+
+export type InboundWebhookEvent = {
+  notice: SupervisorNotice;
+  deduplicated: boolean;
+  message: InboundMessageInput;
+};
+
+export type InboundWebhookHandlerOptions = {
+  home: string;
+  secret?: string;
+  maxBytes?: number;
+  now?: () => number;
+  inbox?: SupervisorInbox;
+  onMessage?: (event: InboundWebhookEvent) => void | Promise<void>;
+};
+
+export type InboundWebhookServerOptions = InboundWebhookHandlerOptions & {
+  host?: string;
+  port?: number;
+};
+
+export type InboundWebhookServer = {
+  server: Server;
+  host: string;
+  port: number;
+  url: string;
+  close: () => Promise<void>;
+};
+
+class PayloadTooLargeError extends Error {
+  constructor(limit: number) {
+    super(`payload exceeds ${limit} byte limit`);
+    this.name = 'PayloadTooLargeError';
+  }
+}
 
 function firstNonEmptyString(record: Record<string, unknown>, keys: string[]): string | undefined {
   for (const key of keys) {
@@ -38,9 +75,9 @@ function optionalIssueNumber(value: unknown): number | undefined {
 
 /**
  * Parse a raw webhook JSON string or object into a validated InboundMessageInput.
- * Supports common IM bridge field aliases (`text`/`body`/`message`, `externalId`/`external_id`/`id`, etc.).
+ * Supports common IM bridge field aliases (`text`/`body`/`message`/`reason`, `externalId`/`external_id`/`id`, etc.).
  */
-export function parseInboundWebhookPayload(raw: string | Record<string, unknown>): InboundMessageInput {
+export function parseInboundWebhookPayload(raw: unknown): InboundMessageInput {
   let obj: unknown = raw;
   if (typeof raw === 'string') {
     try {
@@ -53,7 +90,7 @@ export function parseInboundWebhookPayload(raw: string | Record<string, unknown>
     throw new TypeError('inbound webhook payload must be a JSON object');
   }
   const record = obj as Record<string, unknown>;
-  const text = firstNonEmptyString(record, ['text', 'body', 'message', 'reason']);
+  const text = firstNonEmptyString(record, ['text', 'body', 'message', 'reason', 'content']);
   if (!text) {
     throw new Error('inbound message text is required');
   }
@@ -75,7 +112,7 @@ export function parseInboundWebhookPayload(raw: string | Record<string, unknown>
 export function ingestInboundMessage(
   home: string,
   input: InboundMessageInput,
-  options: { now?: () => number } = {},
+  options: { now?: () => number; inbox?: SupervisorInbox } = {},
 ): IngestMessageResult {
   const text = typeof input.text === 'string' ? input.text.trim() : '';
   if (!text) {
@@ -88,7 +125,7 @@ export function ingestInboundMessage(
   const createdAt = input.createdAt?.trim() || undefined;
   const slug = input.slug?.trim() || undefined;
 
-  const inbox = openSupervisorInbox(home, options);
+  const inbox = options.inbox ?? openSupervisorInbox(home, { now: options.now });
   const existingIds = new Set(inbox.list().map((entry) => entry.id));
   const notice = inbox.enqueue({
     kind: 'message',
@@ -107,153 +144,206 @@ export function ingestInboundMessage(
   };
 }
 
-export type InboundWebhookServerOptions = {
-  home: string;
-  host?: string;
-  port?: number;
-  secret?: string;
-  now?: () => number;
-};
-
-export type InboundWebhookServer = {
-  port: number;
-  host: string;
-  url: string;
-  close(): Promise<void>;
-};
-
-const MAX_BODY_BYTES = 1024 * 1024;
-
-function safeEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
+function sha256(value: string): Buffer {
+  return createHash('sha256').update(value, 'utf8').digest();
 }
 
-function isAuthorized(req: IncomingMessage, sharedKey: string): boolean {
-  const auth = req.headers.authorization;
-  const bearerPrefix = 'Bearer' + ' ';
-  if (typeof auth === 'string' && auth.startsWith(bearerPrefix)) {
-    if (safeEqual(auth.slice(bearerPrefix.length).trim(), sharedKey)) return true;
+function extractRequestSecret(req: IncomingMessage): string | undefined {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string') {
+    const match = authHeader.trim().match(/^Bearer\s+(.+)$/i);
+    if (match?.[1]) return match[1].trim();
   }
-  const headerSecret = req.headers['x-roundtable-secret'] ?? req.headers['x-webhook-secret'];
-  if (typeof headerSecret === 'string' && safeEqual(headerSecret.trim(), sharedKey)) {
-    return true;
+  const secretHeader = req.headers['x-roundtable-secret'];
+  if (typeof secretHeader === 'string') {
+    const trimmed = secretHeader.trim();
+    if (trimmed) return trimmed;
   }
-  return false;
+  return undefined;
 }
 
-async function readRequestBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<string> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.length;
-    if (total > maxBytes) {
-      const err = new Error('inbound webhook payload too large') as Error & { statusCode?: number };
-      err.statusCode = 413;
-      throw err;
+function verifySecret(req: IncomingMessage, expected?: string): boolean {
+  if (!expected) return true;
+  const provided = extractRequestSecret(req);
+  if (!provided) return false;
+  return timingSafeEqual(sha256(provided), sha256(expected));
+}
+
+function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const contentLengthHeader = req.headers['content-length'];
+  if (typeof contentLengthHeader === 'string') {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      req.resume();
+      return Promise.reject(new PayloadTooLargeError(maxBytes));
     }
-    chunks.push(buf);
   }
-  return Buffer.concat(chunks).toString('utf8');
+
+  return new Promise<Buffer>((resolveBody, rejectBody) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      rejectBody(err);
+    };
+
+    req.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        settled = true;
+        req.destroy();
+        rejectBody(new PayloadTooLargeError(maxBytes));
+        return;
+      }
+      chunks.push(buf);
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolveBody(Buffer.concat(chunks));
+    });
+
+    req.on('error', (err) => fail(err instanceof Error ? err : new Error(String(err))));
+  });
 }
 
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  if (res.writableEnded) return;
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+function sendJson(
+  res: ServerResponse,
+  statusCode: number,
+  body: Record<string, unknown>,
+  extraHeaders: Record<string, string> = {},
+): void {
+  if (res.writableEnded || res.destroyed) return;
+  res.writeHead(statusCode, {
+    'content-type': 'application/json; charset=utf-8',
+    ...extraHeaders,
+  });
   res.end(JSON.stringify(body));
 }
 
-/**
- * Start an HTTP server that accepts inbound IM webhook POST requests,
- * validates payloads (and optional shared secret), and enqueues messages into the supervisor inbox.
- */
+/** Handle a single HTTP webhook request against supervisor-inbox. */
+export async function handleInboundWebhookRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  options: InboundWebhookHandlerOptions,
+): Promise<void> {
+  const method = (req.method ?? 'GET').toUpperCase();
+  const pathname = (req.url ?? '/').split('?')[0];
+  if (method === 'GET' && (pathname === '/health' || pathname === '/healthz')) {
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { ok: false, error: 'method not allowed' }, { allow: 'POST' });
+    return;
+  }
+
+  if (!verifySecret(req, options.secret)) {
+    sendJson(res, 401, { ok: false, error: 'unauthorized' });
+    return;
+  }
+
+  const maxBytes = options.maxBytes ?? DEFAULT_INBOUND_MAX_BYTES;
+  let rawBody: Buffer;
+  try {
+    rawBody = await readRequestBody(req, maxBytes);
+  } catch (err) {
+    if (err instanceof PayloadTooLargeError) {
+      sendJson(res, 413, { ok: false, error: err.message });
+      return;
+    }
+    sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    return;
+  }
+
+  let parsed: unknown;
+  try {
+    const text = rawBody.toString('utf8').trim();
+    if (!text) throw new Error('empty request body');
+    parsed = JSON.parse(text);
+  } catch {
+    sendJson(res, 400, { ok: false, error: 'invalid JSON payload' });
+    return;
+  }
+
+  let message: InboundMessageInput;
+  try {
+    message = parseInboundWebhookPayload(parsed);
+  } catch (err) {
+    sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    return;
+  }
+
+  try {
+    const { notice, deduplicated } = ingestInboundMessage(options.home, message, {
+      now: options.now,
+      inbox: options.inbox,
+    });
+    await options.onMessage?.({ notice, deduplicated, message });
+    sendJson(res, 200, { ok: true, id: notice.id, deduplicated });
+  } catch (err) {
+    sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/** Start a lightweight local HTTP server that ingests authenticated JSON webhook POSTs into supervisor-inbox. */
 export async function startInboundWebhookServer(
   options: InboundWebhookServerOptions,
 ): Promise<InboundWebhookServer> {
-  const host = options.host?.trim() || '127.0.0.1';
-  const requestedPort = options.port ?? 0;
-  const authKey = options.secret?.trim() || undefined;
+  const host = options.host ?? '127.0.0.1';
+  const port = options.port ?? 0;
+  const maxBytes = options.maxBytes ?? DEFAULT_INBOUND_MAX_BYTES;
 
-  const server = createServer(async (req, res) => {
-    try {
-      const method = (req.method ?? 'GET').toUpperCase();
-      const pathname = (req.url ?? '/').split('?')[0];
-      if (method === 'GET' && (pathname === '/health' || pathname === '/healthz')) {
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-      if (method !== 'POST') {
-        sendJson(res, 405, { ok: false, error: 'method not allowed' });
-        return;
-      }
-      if (authKey && !isAuthorized(req, authKey)) {
-        sendJson(res, 401, { ok: false, error: 'unauthorized' });
-        return;
-      }
-      const raw = await readRequestBody(req);
-      let input: InboundMessageInput;
-      try {
-        input = parseInboundWebhookPayload(raw);
-      } catch (err) {
-        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
-        return;
-      }
-      const result = ingestInboundMessage(options.home, input, { now: options.now });
-      sendJson(res, 200, {
-        ok: true,
-        id: result.notice.id,
-        deduplicated: result.deduplicated,
-        notice: result.notice,
-      });
-    } catch (err) {
-      const status = typeof (err as { statusCode?: unknown })?.statusCode === 'number'
-        ? (err as { statusCode: number }).statusCode
-        : 500;
-      sendJson(res, status, { ok: false, error: err instanceof Error ? err.message : String(err) });
-    }
+  const server = createServer((req, res) => {
+    void handleInboundWebhookRequest(req, res, {
+      home: options.home,
+      ['secret']: options.secret,
+      maxBytes,
+      now: options.now,
+      inbox: options.inbox,
+      onMessage: options.onMessage,
+    });
   });
 
-  await new Promise<void>((resolve, reject) => {
+  await new Promise<void>((resolveListen, rejectListen) => {
     const onError = (err: Error) => {
       server.off('listening', onListening);
-      reject(err);
+      rejectListen(err);
     };
     const onListening = () => {
       server.off('error', onError);
-      resolve();
+      resolveListen();
     };
     server.once('error', onError);
     server.once('listening', onListening);
-    server.listen(requestedPort, host);
+    server.listen(port, host);
   });
 
-  const address = server.address();
-  const boundPort = typeof address === 'object' && address ? address.port : requestedPort;
-  const boundHost = typeof address === 'object' && address && address.address ? address.address : host;
-  let closePromise: Promise<void> | null = null;
+  const address = server.address() as { address: string; port: number };
+  const boundHost = address.address;
+  const boundPort = address.port;
+  const formattedHost = boundHost.includes(':') ? `[${boundHost}]` : boundHost;
+  const url = `http://${formattedHost}:${boundPort}`;
+
+  const close = () =>
+    new Promise<void>((resolveClose, rejectClose) => {
+      server.close((err) => (err ? rejectClose(err) : resolveClose()));
+      server.closeIdleConnections?.();
+      server.closeAllConnections?.();
+    });
 
   return {
-    port: boundPort,
+    server,
     host: boundHost,
-    url: `http://${boundHost.includes(':') ? `[${boundHost}]` : boundHost}:${boundPort}`,
-    close() {
-      if (!closePromise) {
-        closePromise = new Promise<void>((resolve, reject) => {
-          if (!server.listening) {
-            resolve();
-            return;
-          }
-          server.closeIdleConnections?.();
-          server.close((err) => {
-            if (err) reject(err);
-            else resolve();
-          });
-        });
-      }
-      return closePromise;
-    },
+    port: boundPort,
+    url,
+    close,
   };
 }
