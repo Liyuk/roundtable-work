@@ -10,7 +10,7 @@ const MANIFEST = `${IN_REPO_DIR}-manifest.json`;
 const MANIFEST_REL = join('.claude/skills', SKILL, MANIFEST);
 
 export const SHIPPED = Object.freeze({
-  thinDir: fileURLToPath(new URL('../../skill/thin/', import.meta.url)),
+  thinDir: fileURLToPath(new URL('../../.agents/skills/roundtable-work/', import.meta.url)),
   agentsDir: fileURLToPath(new URL('../../.agents/skills/roundtable-work/agents/claude/', import.meta.url)),
 });
 

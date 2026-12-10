@@ -21,13 +21,8 @@ Runtime instructions are governed by the [skill directory](../.agents/skills/rou
 | Host production: single production implementation, rtd feature freeze, host deploy and rollback | [Host production](host-production.md) | [Deploy](deploy.md) |
 | Operating the runtime: shadow run, heartbeat, pause, rollback, proposals, merge risk, owner-only steps | [Operator guide](operator-guide.md) | [Supervisor heartbeat](supervisor.md) |
 | Skill discovery | [16 Skill Discovery](16-skill-discovery.md) | — |
-| Evaluation and roadmap | [06 Evaluation and Roadmap](06-evaluation-and-roadmap.md) | [Practice protocol](../practice/README.md) |
+| Evaluation and roadmap | [06 Evaluation and Roadmap](06-evaluation-and-roadmap.md) | — |
 
 ## Practice Records
 
 - [Field cases](cases/README.md): anonymized records of real iterations (self-loop and downstream projects), with quantified findings and follow-ups.
-- [In-session multi-agent trial](../practice/2026-11-10-session-trial.md): dispatch, independent review, rejection and rework.
-- [Continuous queue trial](../practice/2026-11-10-queue-trial.md): sequential tasks and mid-course revision.
-- [Single-host trial](../practice/2026-11-10-native-harness-demo.md): dispatch, course correction and reclaiming with the same host's native tools.
-- [Sonnet A/B trial](../practice/2026-11-10-sonnet-ab-trial.md): a comparison of the v0.2 design and the original design on the same goal, and the revisions made as a result.
-- [Studio preset](../profiles/studio/README.md): roles and rules abstracted from real working conventions (anonymized).

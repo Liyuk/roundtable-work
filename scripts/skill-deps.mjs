@@ -24,7 +24,14 @@ const LICENSE_TEXTS = [
 
 // Trust boundary: the manifest is committed JSON whose ids become directory names and whose pins are passed to git.
 export async function loadManifest(file = MANIFEST) {
-  const manifest = JSON.parse(await readFile(file, 'utf8'));
+  let raw;
+  try {
+    raw = await readFile(file, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT' && file === MANIFEST) return { skills: [] };
+    throw err;
+  }
+  const manifest = JSON.parse(raw);
   for (const s of manifest.skills) {
     if (!/^[a-z0-9-]+$/.test(s.id) || !['required', 'optional'].includes(s.requirement)) throw new Error(`manifest: bad entry ${s.id}`);
     if ((s.pin !== null && !/^[0-9a-f]{40}$/.test(s.pin)) || (s.checksum !== null && !/^sha256:[0-9a-f]{64}$/.test(s.checksum))) throw new Error(`manifest: ${s.id} has a malformed pin or checksum`);

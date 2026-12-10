@@ -62,10 +62,10 @@ Commands that never write into the repository: `roundtable paths`, `roundtable d
 `roundtable run` launches rtd with `--github --loop` only, so pass the operator flags after `--`:
 
 ```sh
-roundtable run --repo <repo> -- --handler examples/operator/handler.mjs --providers examples/operator/providers.mjs --routing examples/operator/routing.json --loop --poll-ms 50
+roundtable run --repo <repo> -- --handler <handler-module> --providers <providers-module> --routing <routing-file> --loop --poll-ms 50
 ```
 
-The reference modules report every phase as failed and stub the providers, so a live run needs real modules (see [docs/operator-guide.md](docs/operator-guide.md) "Reference modules shadow run").
+Without `--live`, `rtd` runs in shadow mode (see [docs/operator-guide.md](docs/operator-guide.md#shadow-run)).
 
 ### Uninstall
 

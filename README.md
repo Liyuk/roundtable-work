@@ -65,7 +65,7 @@ Then start the harness in the workspace:
 
 For first use, we suggest saying "Use roundtable-work to configure the team" so the agent checks the harness's capabilities and fills in `policy.md`. For the full installation, configuration, and acceptance instructions, see [SETUP](SETUP.md).
 
-To try it inside this repository: `.claude/skills/roundtable-work` is already a symbolic link to the skill source directory, so Claude Code can discover it directly; when you need subagents, run `npm run setup -- --target .` (the generated `.claude/agents/` and `.roundtable/` are not under version control).
+To try it inside this repository: run `npm run setup -- --target .` (the generated `.claude/`, `.agents/`, and `.roundtable/` files are not under version control).
 
 ## Configuration
 

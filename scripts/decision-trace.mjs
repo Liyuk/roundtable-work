@@ -1,4 +1,4 @@
-// Append-only decision trace (show-me-your-work contract, practice/fallback/show-me-your-work.md). A superseding decision is a new row.
+// Append-only decision trace (show-me-your-work contract). A superseding decision is a new row.
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
