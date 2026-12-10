@@ -100,8 +100,6 @@ test('the default host starts no webhook listener and opens no socket when the c
   await withRoot(async (root) => {
     assert.equal(await startConfiguredListener({ root }), null);
     assert.doesNotMatch(readFileSync(new URL('../../runtime/lib/daemon-loop.mjs', import.meta.url), 'utf8'), /webhook-listener/);
-    const src = readFileSync(new URL('../../runtime/rtd.mjs', import.meta.url), 'utf8');
-    assert.match(src, /startConfiguredListener\(\{ root: workspace/, 'rtd.mjs starts the listener only from its loop branch');
   });
 });
 

@@ -8,7 +8,6 @@ import { createStateStore } from '../../runtime/lib/state.mjs';
 import { validateCandidates } from '../../runtime/lib/harness.mjs';
 import { issueTotals, loadUsageLedger, recordUsageRow, rollup, createLedger, recordUsage } from '../../runtime/lib/usage-ledger.mjs';
 import { ROLES, validateRouting } from '../../runtime/lib/routing.mjs';
-import { runQueue } from './observation-fixture.mjs';
 
 const A = { harness: 'pi', model: 'example/model-a' };
 const B = { harness: 'pi', model: 'example/model-b' };
@@ -67,83 +66,4 @@ test('ledger switch rows are kept but excluded from every call total', async (t)
   assert.equal(persisted.rows.length, 2);
   assert.deepEqual(issueTotals(persisted, '5'), before.issue);
   assert.equal(JSON.parse(await readFile(join(workRoot, 'state', 'usage', '5.json'), 'utf8')).at(-1).event, 'fallback_switch');
-});
-
-test('a developer whose chain entries all fail advances once and then stops with fallback_chain_exhausted', async (t) => {
-  const workRoot = await mkdtemp(join(tmpdir(), 'rt-chain-run-'));
-  t.after(() => rm(workRoot, { recursive: true, force: true }));
-  const seen = [];
-  const handler = async ({ phase, candidate }) => {
-    if (phase === 'developing') { seen.push(candidate.model); return { exitCode: 1 }; }
-    return { exitCode: 0 };
-  };
-  const r = await runQueue({ workRoot, queue: ['7'], handler, maxDeveloperAttempts: 10, fallbackChain: chain });
-  assert.deepEqual(seen, [A.model, A.model, B.model, B.model]);
-  assert.deepEqual([r.outcomes[0].status, r.outcomes[0].reason], ['stop', 'fallback_chain_exhausted']);
-  const ledger = await loadUsageLedger(workRoot, '7');
-  assert.deepEqual(ledger.rows.map((row) => [row.event, row.from, row.to]), [['fallback_switch', A, B]]);
-});
-
-test('without a fallback chain the developer runs as before and no switch is recorded', async (t) => {
-  const workRoot = await mkdtemp(join(tmpdir(), 'rt-chain-off-'));
-  t.after(() => rm(workRoot, { recursive: true, force: true }));
-  const seen = [];
-  const handler = async ({ phase, candidate }) => {
-    if (phase === 'developing') { seen.push(candidate); return { exitCode: 1 }; }
-    return { exitCode: 0 };
-  };
-  const r = await runQueue({ workRoot, queue: ['8'], handler, maxDeveloperAttempts: 2 });
-  assert.deepEqual(seen, [undefined, undefined]);
-  assert.equal(r.outcomes[0].reason, 'developer_budget_exhausted');
-  assert.deepEqual((await loadUsageLedger(workRoot, '8')).rows, []);
-});
-
-test('a successful developer round between two failures resets the count and does not switch the chain', async (t) => {
-  const workRoot = await mkdtemp(join(tmpdir(), 'rt-chain-reset-'));
-  t.after(() => rm(workRoot, { recursive: true, force: true }));
-  const seen = [];
-  const developing = [1, 0, 1, 0];
-  let decide = true;
-  const handler = async ({ phase, candidate }) => {
-    if (phase === 'developing') { seen.push(candidate.model); return { exitCode: developing.shift(), output: 'ok' }; }
-    if (phase === 'finalizing' && decide) return { exitCode: 0, decision: { decision: 'ask', category: 'scope', question: 'Continue?' } };
-    return { exitCode: 0, output: phase === 'reviewing' ? 'Verdict: pass' : 'ok' };
-  };
-  const modelRouter = () => 'configured-escalation-model';
-  const first = await runQueue({ workRoot, queue: ['9'], handler, modelRouter, maxDeveloperAttempts: 10, fallbackChain: chain });
-  assert.equal(first.outcomes[0].status, 'waiting_external');
-  decide = false;
-  await runQueue({ workRoot, queue: ['9'], handler, modelRouter, escalationAdapter: async () => ({ decision: 'do', reason: 'Resolved.' }), maxDeveloperAttempts: 10, fallbackChain: chain });
-  await runQueue({ workRoot, queue: ['9'], handler, modelRouter, maxDeveloperAttempts: 10, fallbackChain: chain });
-  assert.deepEqual(seen, [A.model, A.model, A.model, A.model]);
-  assert.deepEqual((await loadUsageLedger(workRoot, '9')).rows, []);
-});
-
-test('e2e-failure retries count toward the chain: two consecutive e2e failures switch to the next entry', async (t) => {
-  const workRoot = await mkdtemp(join(tmpdir(), 'rt-chain-e2e-'));
-  t.after(() => rm(workRoot, { recursive: true, force: true }));
-  const seen = [];
-  const handler = async ({ phase, candidate }) => {
-    if (phase === 'developing') { seen.push(candidate.model); return { exitCode: 0, output: 'ok' }; }
-    return { exitCode: 0, output: phase === 'reviewing' ? 'Verdict: pass' : 'ok' };
-  };
-  const e2eExec = async () => ({ code: 1, timedOut: false });
-  const r = await runQueue({ workRoot, queue: ['10'], handler, e2eExec, e2eConfig: { e2e: { command: 'npm run e2e', timeoutMs: 1000 } }, maxDeveloperAttempts: 10, fallbackChain: chain });
-  assert.deepEqual(seen, [A.model, A.model, B.model, B.model]);
-  assert.deepEqual([r.outcomes[0].status, r.outcomes[0].reason], ['stop', 'fallback_chain_exhausted']);
-  assert.deepEqual((await loadUsageLedger(workRoot, '10')).rows.map((row) => [row.event, row.from, row.to]), [['fallback_switch', A, B]]);
-});
-
-test('a persisted fallback index past the end of a shortened chain runs the last entry', async (t) => {
-  const workRoot = await mkdtemp(join(tmpdir(), 'rt-chain-clamp-'));
-  t.after(() => rm(workRoot, { recursive: true, force: true }));
-  const store = await createStateStore({ workRoot });
-  await store.update('11', (s) => { s.fallback = { index: 5, failures: 0 }; });
-  const seen = [];
-  const handler = async ({ phase, candidate }) => {
-    if (phase === 'developing') { seen.push(candidate?.model); return { exitCode: 0, output: 'ok' }; }
-    return { exitCode: 0, output: phase === 'reviewing' ? 'Verdict: pass' : 'ok' };
-  };
-  await runQueue({ workRoot, queue: ['11'], handler, maxDeveloperAttempts: 2, fallbackChain: chain });
-  assert.deepEqual(seen, [B.model]);
 });

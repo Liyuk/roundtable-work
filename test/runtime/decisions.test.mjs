@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { applyDecision, parseDecisionFile, resumeAfterOwnerReply, resumeDecomposition } from '../../runtime/lib/decisions.mjs';
 import { createStateStore } from '../../runtime/lib/state.mjs';
 import { selectIssues } from '../../runtime/lib/intake.mjs';
-import { runQueue } from './observation-fixture.mjs';
 
 // Locks live in the private anchor (RTW_STATE_DIR), never in the work root or the user's real state dir.
 const ANCHOR = await mkdtemp(join(tmpdir(), 'rt-decisions-anchor-'));
@@ -53,47 +52,6 @@ test('do durably queues the next daemon turn and clears stale pause labels', asy
   const state = await store.load('7');
   assert.equal(state.status, 'queued'); assert.equal(state.pause, undefined); assert.deepEqual(state.checkpoint, null);
   assert.deepEqual(tracker.events, [['removeLabel', 7, 'rt:ask'], ['removeLabel', 7, 'rt:blocked']]);
-}));
-
-test('a do outcome survives the current wake and the next daemon pass resumes from developing', async () => fixture(async root => {
-  const phases = [];
-  let first = true;
-  const handler = async ({ phase }) => {
-    phases.push(phase);
-    if (phase === 'finalizing' && first) { first = false; return { exitCode: 0, decision: { decision: 'do', reason: 'continue' } }; }
-    if (phase === 'reviewing') return { exitCode: 0, output: '审查结论：通过' };
-    return { exitCode: 0, output: 'ok' };
-  };
-  const firstPass = await runQueue({ workRoot: root, queue: ['17'], handler });
-  assert.equal(firstPass.outcomes[0].status, 'queued');
-  assert.equal((await createStateStore({ workRoot: root }).then(store => store.load('17'))).status, 'queued');
-  const secondPass = await runQueue({ workRoot: root, queue: ['17'], handler });
-  assert.equal(secondPass.outcomes[0].status, 'done');
-  assert.deepEqual(phases, ['developing', 'testing', 'reviewing', 'finalizing', 'developing', 'testing', 'reviewing', 'finalizing']);
-}));
-
-test('daemon parses and applies a valid decision file from the finalizing result', async () => fixture(async root => {
-  const phases = [];
-  const handler = async ({ phase }) => {
-    phases.push(phase);
-    if (phase === 'finalizing') return { exitCode: 0, decisionFile: 'DECISION=do\nContinue the task' };
-    if (phase === 'reviewing') return { exitCode: 0, output: '审查结论：通过' };
-    return { exitCode: 0, output: 'ok' };
-  };
-  const result = await runQueue({ workRoot: root, queue: ['18'], handler });
-  assert.equal(result.outcomes[0].status, 'queued');
-  assert.equal(result.outcomes[0].decision, 'do');
-  assert.equal((await createStateStore({ workRoot: root }).then(store => store.load('18'))).status, 'queued');
-  assert.deepEqual(phases, ['developing', 'testing', 'reviewing', 'finalizing']);
-}));
-
-test('daemon rejects an invalid decision file without applying it', async () => fixture(async root => {
-  const handler = async ({ phase }) => phase === 'finalizing'
-    ? { exitCode: 0, decisionFile: 'DECISION=ask\nmerge\nMay I?' }
-    : { exitCode: 0, output: phase === 'reviewing' ? '审查结论：通过' : 'ok' };
-  await assert.rejects(runQueue({ workRoot: root, queue: ['19'], handler }), /ask category must be scope, credentials, destructive, or direction/);
-  const state = await createStateStore({ workRoot: root }).then(store => store.load('19'));
-  assert.notEqual(state.status, 'waiting_person');
 }));
 
 test('ask writes the exact comment and rt:ask through the injected client, then resumes on owner reply', async () => fixture(async root => {

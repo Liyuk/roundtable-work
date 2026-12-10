@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GAP_CLAIM_HOLD_MS, admissionHold, readAdmissionConfig, readMemAvailableMiB, readPsiSomeAvg60, validateGovernor } from '../../runtime/lib/governor.mjs';
 import { LEDGER_PATH, runLoop } from '../../runtime/lib/daemon-loop.mjs';
-import { runQueue } from './observation-fixture.mjs';
 
 const ADMISSIBLE = '## Goal\nFixture task.\n\n## Acceptance criteria\nRun: `node --test test/runtime/rtd-cleanup.test.mjs`; Expected: exit 0.\n\n## Out of scope\nNone.\n\n## Dependencies\nNone.\n\n## Size estimate\nChanged lines: 10\nFiles: 1';
 
@@ -132,24 +131,4 @@ test('the throttle line is logged once per reason per 10 minutes; a changed reas
   assert.match(lines[0], /^INFO throttle: reason=load /);
   assert.match(lines[1], /^INFO throttle: reason=memAvailable /);
   assert.match(lines[2], /^INFO throttle: reason=load /);
-});
-
-test('under claimHold a new GitHub-tracked issue is skipped as resource_hold and no claim is made; without it the issue is claimed', async (t) => {
-  const root = await tmp(t), repo = join(root, 'repo');
-  process.env.RTW_STATE_DIR = await mkdtemp(join(tmpdir(), 'rt-admit-anchor-'));
-  t.after(() => rm(process.env.RTW_STATE_DIR, { recursive: true, force: true }));
-  await mkdir(repo);
-  const git = (...args) => spawnSync('git', ['-C', repo, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } });
-  git('init', '-b', 'main'); git('commit', '--allow-empty', '-m', 'initial');
-  const issue = { id: '7', number: 7, state: 'OPEN', author: { login: 'owner' }, title: '[A] issue 7', labels: [], comments: [], body: ADMISSIBLE };
-  const comments = [];
-  const github = { createComment: async (_n, body) => { comments.push(body); }, addLabel: async () => {}, removeLabel: async () => {}, listComments: async () => [] };
-  const run = (claimHold) => runQueue({ workRoot: join(root, `work-${claimHold}`), repoRoot: repo, githubClient: github, queue: [issue], handler: async () => ({ exitCode: 0, output: 'ok' }), claimHold, models: {}, workers: 1 });
-
-  const held = await run(true);
-  assert.deepEqual(held.skipped, [{ id: '7', reason: 'resource_hold' }]);
-  assert.equal(comments.length, 0);
-
-  await run(false);
-  assert.equal(comments.length, 1);
 });

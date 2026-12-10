@@ -54,6 +54,9 @@ test('worker scheduler caps concurrency and serializes same series and dependenc
     ];
     const running = [];
     const dependent = (a, b) => (a.dependencies ?? []).includes(b.id) || (b.dependencies ?? []).includes(a.id);
+    let releaseConcurrent;
+    const bothConcurrent = new Promise((resolve) => { releaseConcurrent = resolve; });
+    let concurrentEntered = 0;
     const result = await runWorkers({ issues, workRoot: root, workers: 2, run: async (issue) => {
       for (const other of running) {
         assert.notEqual(issue.series, other.series, 'same series did not overlap');
@@ -61,7 +64,13 @@ test('worker scheduler caps concurrency and serializes same series and dependenc
       }
       running.push(issue);
       active++; peak = Math.max(peak, active);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (issue.id === '3' || issue.id === '4') {
+        concurrentEntered++;
+        if (concurrentEntered === 2) releaseConcurrent();
+        await Promise.race([bothConcurrent, new Promise((resolve) => setTimeout(resolve, 2000))]);
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
       active--;
       running.splice(running.indexOf(issue), 1);
     } });

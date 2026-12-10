@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import { openInbox, type InboxRow } from './inbox.ts';
 import { displayStage, runProjectCycle, type LaneForge } from './lanes.ts';
+import { createDefaultOutboxSink, type WebhookFetch } from './outbox.ts';
 import { loadProjectConfig } from './project-config.ts';
 import {
   appendProjectLog,
@@ -27,6 +28,7 @@ import {
   readLaneStages,
   resolveStallMs,
   runSupervisorChat,
+  type OutboxSink,
   type SupervisorBinding,
 } from './supervisor-control.ts';
 import {
@@ -148,6 +150,8 @@ export type SuperviseDeps = {
   /** Explicit supervisor harness. Production reads ~/.roundtable/supervisor.json. */
   supervisorBinding?: SupervisorBinding;
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
+  outbox?: OutboxSink;
+  fetch?: WebhookFetch;
 };
 
 const DEFAULT_CYCLE_MS = 300_000;
@@ -247,6 +251,16 @@ export async function runRegisteredCycles(home: string, deps: SuperviseDeps = {}
 }
 
 export function createDefaultSupervisorSession(deps: SuperviseDeps, home: string): SupervisorSession {
+  const onNote = async (line: string) => {
+    await appendSupervisorLog(home, line);
+    await deps.onNote?.(line);
+  };
+  const outbox = deps.outbox ?? createDefaultOutboxSink(home, {
+    env: deps.env,
+    now: deps.now,
+    fetch: deps.fetch,
+    onNote,
+  });
   const control = {
     spawn: deps.spawn,
     env: deps.env,
@@ -255,10 +269,8 @@ export function createDefaultSupervisorSession(deps: SuperviseDeps, home: string
     binding: deps.supervisorBinding,
     openForge: deps.openForge,
     advance: () => runRegisteredCycles(home, deps),
-    onNote: async (line: string) => {
-      await appendSupervisorLog(home, line);
-      await deps.onNote?.(line);
-    },
+    onNote,
+    outbox,
   };
   const statusOptions = { now: deps.now, stallMs: deps.stallMs, env: deps.env };
   return {

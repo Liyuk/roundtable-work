@@ -22,8 +22,9 @@ import {
   type Settings,
 } from './pipeline.ts';
 import type { LaneForge } from './lanes.ts';
+import type { WebhookFetch } from './outbox.ts';
 import type { ProjectRecord } from './registry.ts';
-import type { SupervisorBinding } from './supervisor-control.ts';
+import type { OutboxSink, SupervisorBinding } from './supervisor-control.ts';
 import type { ProcessSpawn } from './types.ts';
 import {
   activateInstalledPin,
@@ -125,6 +126,8 @@ export type CliDeps = {
   supervisorBinding?: SupervisorBinding;
   supervisorAdapter?: HarnessAdapter;
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
+  outbox?: OutboxSink;
+  fetch?: WebhookFetch;
   now?: () => number;
 };
 
@@ -454,6 +457,8 @@ type SupervisorChatOptions = {
   supervisorAdapter?: HarnessAdapter;
   supervisorBinding?: SupervisorBinding;
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
+  outbox?: OutboxSink;
+  fetch?: WebhookFetch;
 };
 
 async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Promise<number> {
@@ -525,8 +530,10 @@ async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Prom
   }
 
   const binding: SupervisorBinding = opts.supervisorBinding ?? { adapter, model, effort, worktree };
+  const { createDefaultOutboxSink } = await import('./outbox.ts');
   const { runSupervisorChat: talk } = await import('./supervisor-control.ts');
   const { formatRegistryStatus } = await import('./supervisor.ts');
+  const outbox = opts.outbox ?? createDefaultOutboxSink(opts.home, { env: opts.env, fetch: opts.fetch });
   try {
     const result = await talk({
       home: opts.home,
@@ -537,6 +544,7 @@ async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Prom
         spawn: opts.spawnFn,
         env: opts.env,
         openForge: opts.openForge,
+        outbox,
         advance: async () => {
           const { runRegisteredCycles } = await import('./supervisor.ts');
           return runRegisteredCycles(opts.home, { home: opts.home, env: opts.env, spawn: opts.spawnFn });
@@ -708,6 +716,8 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         now: deps.now,
         supervisorBinding: deps.supervisorBinding,
         openForge: deps.openForge,
+        outbox: deps.outbox,
+        fetch: deps.fetch,
         releasesRoot: parsed.values.releases ? resolve(parsed.values.releases) : undefined,
       });
     },
@@ -730,6 +740,8 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         supervisorAdapter: deps.supervisorAdapter,
         supervisorBinding: deps.supervisorBinding,
         openForge: deps.openForge,
+        outbox: deps.outbox,
+        fetch: deps.fetch,
       });
     },
     async supervisor() {

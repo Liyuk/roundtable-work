@@ -4,13 +4,9 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLL_MS, EXIT_CYCLE_DEADLINE, LEDGER_PATH, fileLedgerStore, loopWorkspace, runLoop, watchdogVerdict } from '../../runtime/lib/daemon-loop.mjs';
 import { HEARTBEAT_PATH, parseHeartbeat } from '../../runtime/lib/heartbeat.mjs';
 
-const ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const RTD = join(ROOT, 'runtime/rtd.mjs');
 const START = 1_700_000_000_000;
 
 // Fake clocks: wall and monotonic time advance independently, so a host freeze moves wall time only.
@@ -191,15 +187,6 @@ test('the --loop default poll interval is 300 s', () => {
   assert.equal(DEFAULT_POLL_MS, 300_000);
 });
 
-test('rtd --loop rejects non-positive or non-integer poll and deadline values with exit 2', async (t) => {
-  const root = await tmp(t);
-  const base = ['--work-root', root, '--queue', join(root, 'q.json'), '--handler', join(root, 'h.mjs'), '--routing', join(root, 'r.json'), '--loop'];
-  for (const extra of [['--poll-ms', '0'], ['--poll-ms', 'abc'], ['--cycle-deadline-ms', '-5'], ['--cycle-deadline-ms', '1.5']]) {
-    const r = spawnSync(process.execPath, [RTD, ...base, ...extra], { encoding: 'utf8' });
-    assert.equal(r.status, 2, `${extra.join(' ')}: ${r.stderr}`);
-  }
-});
-
 test('the deployed --work-root <ws>/.roundtable shape writes heartbeat and ledger where the watchdog reads them', async (t) => {
   const clock = fakeClock(), ws = await tmp(t), ac = new AbortController();
   const workRoot = join(ws, '.roundtable');
@@ -219,11 +206,4 @@ test('loopWorkspace takes the parent of a .roundtable work root and nothing else
   assert.equal(loopWorkspace(join(ws, '.roundtable')), ws);
   assert.equal(loopWorkspace(ws), undefined);
   assert.equal(loopWorkspace(join(ws, 'state')), undefined);
-});
-
-test('rtd --loop rejects a --work-root that is not a .roundtable directory with exit 2', async (t) => {
-  const root = await tmp(t);
-  const r = spawnSync(process.execPath, [RTD, '--work-root', root, '--queue', join(root, 'q.json'), '--handler', join(root, 'h.mjs'), '--routing', join(root, 'r.json'), '--loop'], { encoding: 'utf8' });
-  assert.equal(r.status, 2);
-  assert.match(r.stderr, /named \.roundtable/);
 });

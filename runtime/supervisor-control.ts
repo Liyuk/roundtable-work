@@ -68,6 +68,18 @@ export type SupervisorBinding = {
   timeoutSec?: number;
 };
 
+export interface OutboxSink {
+  enqueue(input: { id: string; channel: string; kind: string; payload: Record<string, unknown> }): unknown;
+  flush?: () => Promise<unknown>;
+}
+
+export type OutboxEntry = {
+  id: string;
+  channel: string;
+  kind: string;
+  payload: Record<string, unknown>;
+};
+
 export type ControlDeps = {
   spawn?: ProcessSpawn;
   env?: NodeJS.ProcessEnv;
@@ -77,7 +89,64 @@ export type ControlDeps = {
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
   advance?: () => Promise<{ restart: boolean }>;
   onNote?: (line: string) => void | Promise<void>;
+  outbox?: OutboxSink;
 };
+
+async function emitToOutbox(
+  outbox: OutboxSink | undefined,
+  entries: OutboxEntry[],
+  onNote?: (line: string) => void | Promise<void>,
+): Promise<void> {
+  if (!outbox || !entries.length) return;
+  for (const entry of entries) {
+    try {
+      await Promise.resolve(outbox.enqueue(entry));
+    } catch (err) {
+      const msg = oneLine(err instanceof Error ? err.message : String(err), 240);
+      try {
+        await onNote?.(`outbox enqueue failed (${entry.id}): ${msg}`);
+      } catch {
+        // best-effort logging must never stall execution
+      }
+    }
+  }
+  if (outbox.flush) {
+    try {
+      await outbox.flush();
+    } catch (err) {
+      const msg = oneLine(err instanceof Error ? err.message : String(err), 240);
+      try {
+        await onNote?.(`outbox flush failed: ${msg}`);
+      } catch {
+        // best-effort logging must never stall execution
+      }
+    }
+  }
+}
+
+function noticeOutboxEntries(pending: SupervisorNotice[]): OutboxEntry[] {
+  const entries: OutboxEntry[] = [];
+  for (const notice of pending) {
+    if (notice.kind !== 'ask' && notice.kind !== 'block') continue;
+    entries.push({
+      id: `notice:${notice.id}`,
+      channel: notice.channel ?? 'default',
+      kind: notice.kind,
+      payload: {
+        noticeId: notice.id,
+        kind: notice.kind,
+        issue: notice.issue,
+        ...(notice.slug ? { slug: notice.slug } : {}),
+        ...(notice.laneId ? { laneId: notice.laneId } : {}),
+        ...(notice.title ? { title: notice.title } : {}),
+        ...(notice.reason ? { reason: notice.reason } : {}),
+        ...(notice.ask ? { ask: notice.ask } : {}),
+        createdAt: notice.createdAt,
+      },
+    });
+  }
+  return entries;
+}
 
 export function parseSupervisorDirectives(text: string): SupervisorAction[] {
   const fence = /```roundtable-directives\s*([\s\S]*?)```/g;
@@ -225,7 +294,10 @@ export function buildSupervisorPrompt(input: {
   const pending = input.pending.length
     ? input.pending.map((entry) => {
       const ask = entry.ask ? ` question=${oneLine(entry.ask.question, 200)} default=${entry.ask.defaultOption}` : '';
-      return `${entry.id} ${entry.kind} #${entry.issue} ${entry.reason ?? entry.title ?? ''}${ask}`;
+      const source = entry.channel || entry.sender
+        ? ` [${[entry.channel, entry.sender].filter(Boolean).join(':')}]`
+        : '';
+      return `${entry.id} ${entry.kind}${source} #${entry.issue} ${entry.reason ?? entry.title ?? ''}${ask}`;
     }).join('\n')
     : '(none)';
   const transcript = input.transcript.length ? input.transcript.join('\n') : '(none)';
@@ -741,6 +813,7 @@ export async function executeSupervisorActions(
     env?: NodeJS.ProcessEnv;
     maxNewGo?: number;
     onNote?: (line: string) => void | Promise<void>;
+    outbox?: OutboxSink;
   },
 ): Promise<ControlWakeResult> {
   let restart = false;
@@ -1073,9 +1146,15 @@ async function applyClose(
 async function applySessionDecision(
   home: string,
   action: Extract<SupervisorAction, { type: 'unblock' | 'block' }>,
-  input: { now?: () => number; openForge?: (project: ProjectRecord) => Promise<LaneForge>; env?: NodeJS.ProcessEnv },
+  input: {
+    now?: () => number;
+    openForge?: (project: ProjectRecord) => Promise<LaneForge>;
+    env?: NodeJS.ProcessEnv;
+    onNote?: (line: string) => void | Promise<void>;
+    outbox?: OutboxSink;
+  },
 ): Promise<void> {
-  const now = input.now ?? Date.now();
+  const now = typeof input.now === 'function' ? input.now() : typeof input.now === 'number' ? input.now : Date.now();
   const inbox = openSupervisorInbox(home, { now: () => now });
   const resolved = inbox.reply(
     { issue: action.issue, ...(action.slug ? { slug: action.slug } : {}) },
@@ -1114,6 +1193,22 @@ async function applySessionDecision(
   if (!applied && !resolved) {
     throw new Error(`no pending supervisor notice for #${action.issue}`);
   }
+  const replyId = resolved
+    ? `reply:${resolved.id}`
+    : `reply:${action.type}:${action.slug ?? 'default'}:${action.issue}`;
+  await emitToOutbox(input.outbox, [{
+    id: replyId,
+    channel: resolved?.channel ?? 'default',
+    kind: 'reply',
+    payload: {
+      issue: action.issue,
+      ...(action.slug ? { slug: action.slug } : {}),
+      action: action.type,
+      by: action.by,
+      reply: action.reply,
+      ...(resolved ? { noticeId: resolved.id } : {}),
+    },
+  }], input.onNote);
 }
 
 async function mirrorUnblock(forge: LaneForge, action: Extract<SupervisorAction, { type: 'unblock' }>): Promise<boolean> {
@@ -1202,7 +1297,7 @@ export async function runSupervisorChat(input: {
     mode: 'owner',
   });
   const turn = await runner.sendTurn(prompt);
-  return finishTurn(input.home, turn, deps);
+  return finishTurn(input.home, turn, deps, 'owner');
 }
 
 export async function deliverSupervisorWake(input: {
@@ -1230,18 +1325,20 @@ export async function deliverSupervisorWake(input: {
   const role = await loadSupervisorRolePrompt();
   const queueStatus = input.queueStatus ?? formatQueueStatus(await collectSupervisorSnapshot(input.home, deps));
   const memory = await readSupervisorMemory(input.home);
+  const pending = inbox.pending();
+  await emitToOutbox(deps.outbox, noticeOutboxEntries(pending), deps.onNote);
   const prompt = buildSupervisorPrompt({
     role,
     status: input.status,
     queueStatus,
     memory,
     events: input.events,
-    pending: inbox.pending(),
+    pending,
     transcript: formatTranscript(await readTranscript(input.home)),
     mode: 'wake',
   });
   const turn = await runner.sendTurn(prompt);
-  const finished = await finishTurn(input.home, turn, deps);
+  const finished = await finishTurn(input.home, turn, deps, 'wake');
   if (!finished.actions.length) {
     await deps.onNote?.('supervisor session returned no directive; holding');
   }
@@ -1252,6 +1349,7 @@ async function finishTurn(
   home: string,
   turn: SupervisorTurnResult,
   deps: ControlDeps,
+  mode: 'wake' | 'owner',
 ): Promise<ChatResult> {
   if (!turn.outcome.ok) {
     throw new Error(turn.outcome.error ?? 'supervisor turn failed');
@@ -1266,7 +1364,20 @@ async function finishTurn(
     openForge: deps.openForge,
     env: deps.env,
     onNote: deps.onNote,
+    outbox: deps.outbox,
   });
+  if (mode === 'owner' && text.trim()) {
+    await emitToOutbox(deps.outbox, [{
+      id: `chat:${turn.session.sessionId}:${turn.session.turnCount}`,
+      channel: 'default',
+      kind: 'reply',
+      payload: {
+        sessionId: turn.session.sessionId,
+        turnCount: turn.session.turnCount,
+        text,
+      },
+    }], deps.onNote);
+  }
   return {
     sessionId: turn.session.sessionId,
     resumed: turn.resumed,
