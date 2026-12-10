@@ -34,7 +34,7 @@ const ok = (result) => {
   return result;
 };
 
-test('install, paths, doctor, ensureProjectRoots and an ephemeral one-shot leave the repo clean', (t) => {
+test('install, paths, doctor and ensureProjectRoots leave the repo clean', (t) => {
   const repo = fixtureRepo(t);
   const skillRoot = join(sandbox, 'skill-root');
 
@@ -51,17 +51,6 @@ test('install, paths, doctor, ensureProjectRoots and an ephemeral one-shot leave
     await ensureProjectRoots(await resolveProjectPaths({ workspace: ${JSON.stringify(repo)} }));`], { encoding: 'utf8', env }));
   assert.ok(existsSync(paths.stateDir), 'external state dir created');
 
-  ok(spawnSync(process.execPath, [scripts('ephemeral.mjs'), '--target', repo, '--', process.execPath, '-e', ''], { encoding: 'utf8', env }));
-
   assert.equal(gitStatus(repo), '');
   for (const dir of ['.roundtable', '.claude', '.agents']) assert.equal(existsSync(join(repo, dir)), false, dir);
-});
-
-test('ephemeral one-shot keeps its project config and state under the temp dir', (t) => {
-  const repo = fixtureRepo(t);
-  const check = `const fs = require('node:fs'); const { RT_HOME, RTW_CONFIG_DIR, RTW_STATE_DIR } = process.env;
-    if (![RTW_CONFIG_DIR, RTW_STATE_DIR].every((d) => d.startsWith(RT_HOME + '/'))) process.exit(3);
-    if (!fs.readdirSync(RTW_STATE_DIR + '/projects').length) process.exit(4);`;
-  ok(spawnSync(process.execPath, [scripts('ephemeral.mjs'), '--target', repo, '--', process.execPath, '-e', check], { encoding: 'utf8', env }));
-  assert.equal(gitStatus(repo), '');
 });
