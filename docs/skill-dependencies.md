@@ -19,8 +19,6 @@ Roundtable Work does not vendor upstream skill trees. Each skill manifest entry 
 
 An entry with `pin: null` is never installed. The doctor reports it and uses the fallback.
 
-Which practices each role loads, and in what order, is in [role-practices.md](role-practices.md).
-
 ## Standard skill directories
 
 The doctor looks for each skill under the workspace in `.agents/skills/<id>/` or `.claude/skills/<id>/` (relative to the workspace, never a home directory). Installs go to `.agents/skills/`.
