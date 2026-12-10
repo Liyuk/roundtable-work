@@ -273,7 +273,7 @@ h2 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
 .table-wrap { width: 100%; }
 .table-wrap table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--soft-line); font-size: var(--t-sm); }
 .table-wrap caption { text-align: left; font-weight: 700; padding: var(--s-2) 0; }
-.table-wrap th, .table-wrap td { text-align: left; vertical-align: top; padding: var(--s-3); border-top: 1px solid var(--soft-line); }
+.table-wrap th, .table-wrap td { text-align: left; vertical-align: top; padding: var(--s-3); border-top: 1px solid var(--soft-line); overflow-wrap: anywhere; }
 .table-wrap thead th { background: var(--surface-2); border-top: 0; }
 .table-wrap tbody th { font-weight: 600; }
 
@@ -296,6 +296,11 @@ h2 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
   .link-label { margin-bottom: var(--s-1); }
   .link-arrow { width: 2rem; height: 2px; }
   .link-arrow::after { left: auto; right: 0; top: 50%; bottom: auto; transform: translate(0, -50%) rotate(-45deg); }
+}
+
+@media (max-width: 56rem) {
+  .table-wrap table { table-layout: fixed; }
+  .table-wrap th, .table-wrap td { padding: var(--s-2); }
 }
 
 @media (max-width: 42rem) {
