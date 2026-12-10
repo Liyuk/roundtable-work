@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
-  ROLES, RoutingError, activeWindow, createModelRouter, escalationAttemptBudget, formatRoutingFacts, loadRouting, renderRolePrompt, resolveRole, routingFacts, validateRouting,
+  ROLES, RoutingError, activeWindow, createModelRouter, escalationAttemptBudget, formatRoutingFacts, loadRouting, resolveRole, routingFacts, validateRouting,
 } from '../../runtime/lib/routing.mjs';
 
 
@@ -209,16 +208,6 @@ test('no routing window covering now is a RoutingError', () => {
     error instanceof RoutingError && error.code === 'ROUTING_INVALID' && /no routing window/.test(error.message)
   ));
   assert.throws(() => routingFacts(validated, new Date('2026-10-01T00:00:00.000Z')), RoutingError);
-});
-
-test('the real chief prompt renders the routed reviewer model, tier, and allowance sentence', async () => {
-  const prompt = await readFile(new URL('../../.agents/skills/roundtable-work/prompts/roles/chief.md', import.meta.url), 'utf8');
-  const validated = validateRouting(table());
-  assert.notEqual(validated.windows[0].roles.reviewer.tier, validated.windows[0].roles.developer.tier, 'reviewer is graded stronger than developer');
-  const rendered = renderRolePrompt(prompt, routingFacts(validated, NOW));
-  assert.match(rendered, /model-review-strong/);
-  assert.match(rendered, /- reviewer: harness=pi model=model-review-strong tier=strong/);
-  assert.match(rendered, /expected and allowed/);
 });
 
 test('loadRouting reads and validates a JSON table', async () => {

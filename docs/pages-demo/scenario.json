@@ -289,19 +289,19 @@
       "id": "c04",
       "text": "The Chief instructions require reading the evidence in a delivery, checking for writes outside the allowed scope, and running the final full check before acceptance.",
       "status": "implemented",
-      "evidence": ".agents/skills/roundtable-work/prompts/roles/chief.md"
+      "evidence": ".agents/skills/roundtable-work/SKILL.md"
     },
     {
       "id": "c05",
       "text": "The reviewer instructions require the first line of a review card to be the verdict line, and state that an independent session or a different model is not proof of correctness.",
       "status": "implemented",
-      "evidence": ".agents/skills/roundtable-work/prompts/roles/reviewer.md"
+      "evidence": ".agents/skills/roundtable-work/SKILL.md"
     },
     {
       "id": "c06",
       "text": "The Chief instructions require a review to be done by a different session than the author; a review by the same session is called a self-check.",
       "status": "implemented",
-      "evidence": ".agents/skills/roundtable-work/prompts/roles/chief.md"
+      "evidence": ".agents/skills/roundtable-work/SKILL.md"
     },
     {
       "id": "c07",
@@ -313,13 +313,13 @@
       "id": "c08",
       "text": "The policy template sets default budgets: 2 attempts per assignment, a limit of 2 review rejection rounds after which only blocking findings stop the work, and stop after 2 turns without progress.",
       "status": "implemented",
-      "evidence": ".agents/skills/roundtable-work/templates/policy.md"
+      "evidence": ".agents/skills/roundtable-work/SKILL.md"
     },
     {
       "id": "c09",
       "text": "The policy template lists merging, publishing and deploying as actions that need the user's approval first.",
       "status": "implemented",
-      "evidence": ".agents/skills/roundtable-work/templates/policy.md"
+      "evidence": ".agents/skills/roundtable-work/SKILL.md"
     },
     {
       "id": "c10",

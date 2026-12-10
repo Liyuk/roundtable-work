@@ -79,14 +79,18 @@ export async function plan({ target, harnesses, update, candidates }) {
     }
     if (harness === 'claude') {
       const agentDir = join(skillSource, 'agents', 'claude');
-      for (const file of await listFiles(agentDir)) {
-        actions.push(await planFile(join(agentDir, file), join(target, '.claude', 'agents', file), { update, owned: true }));
+      if (await exists(agentDir)) {
+        for (const file of await listFiles(agentDir)) {
+          actions.push(await planFile(join(agentDir, file), join(target, '.claude', 'agents', file), { update, owned: true }));
+        }
       }
     }
   }
   const templates = join(skillSource, 'templates');
-  for (const file of ['team.md', 'policy.md']) {
-    actions.push(await planFile(join(templates, file), join(target, IN_REPO_DIR, file), { update: false, owned: false }));
+  if (await exists(templates)) {
+    for (const file of ['team.md', 'policy.md']) {
+      actions.push(await planFile(join(templates, file), join(target, IN_REPO_DIR, file), { update: false, owned: false }));
+    }
   }
   if (candidates) actions.push({ op: 'write', to: candidates.file, content: `${JSON.stringify(candidates.table, null, 2)}\n` });
   return { actions };

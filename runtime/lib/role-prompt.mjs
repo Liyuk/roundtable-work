@@ -12,7 +12,10 @@ const ROLE_FILES = new Map([
 /** Instruction text for `role` with matching directory rules and recalled precedents appended, plus the recalled precedent IDs. Unknown roles throw TypeError. */
 export async function assembleRolePromptWithRecall(role, { readFile = fsReadFile, ruleFiles = [], referencedPaths = [], precedents = [], topic, touchedPaths = [] } = {}) {
   if (!ROLE_FILES.has(role)) throw new TypeError(`unknown role: ${role}`);
-  const prompt = await readFile(fileURLToPath(ROLE_FILES.get(role)), 'utf8');
+  const prompt = await readFile(fileURLToPath(ROLE_FILES.get(role)), 'utf8').catch((error) => {
+    if (error.code === 'ENOENT' && role === 'chief') return '';
+    throw error;
+  });
   const rules = selectDirectoryRules(ruleFiles, referencedPaths);
   const text = rules.length ? [prompt, ...rules].join('\n\n') : prompt;
   const { block, recalledIds } = recallBlock(precedents, { topic, touchedPaths });

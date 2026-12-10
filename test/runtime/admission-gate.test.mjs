@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { admission, selectIssues } from '../../runtime/lib/intake.mjs';
 import { selectDirectoryRules, mentionedPaths } from '../../runtime/lib/directory-rules.mjs';
 import { assembleRolePrompt } from '../../runtime/lib/role-prompt.mjs';
@@ -66,16 +65,18 @@ test('mentionedPaths extracts path-like references from an issue body', () => {
   assert.deepEqual(mentionedPaths('Touch runtime/lib/intake.mjs and `docs/guide.md`.'), ['runtime/lib/intake.mjs', 'docs/guide.md']);
 });
 
-test('the chief prompt prefix is byte-identical when no directory rule matches', async () => {
-  const chief = await readFile(new URL('../../.agents/skills/roundtable-work/prompts/roles/chief.md', import.meta.url), 'utf8');
+test('the role prompt prefix is byte-identical when no directory rule matches', async () => {
+  const chief = 'CHIEF PROMPT';
+  const readFile = async () => chief;
   const ruleFiles = [{ path: '.roundtable/rules/docs.md', text: 'DOCS RULE' }];
-  assert.equal(await assembleRolePrompt('chief'), chief);
-  assert.equal(await assembleRolePrompt('chief', { ruleFiles, referencedPaths: ['runtime/lib/intake.mjs'] }), chief);
-  assert.equal(await assembleRolePrompt('chief', { ruleFiles: [], referencedPaths: ['docs/a.md'] }), chief);
+  assert.equal(await assembleRolePrompt('chief', { readFile }), chief);
+  assert.equal(await assembleRolePrompt('chief', { readFile, ruleFiles, referencedPaths: ['runtime/lib/intake.mjs'] }), chief);
+  assert.equal(await assembleRolePrompt('chief', { readFile, ruleFiles: [], referencedPaths: ['docs/a.md'] }), chief);
 });
 
 test('a matching directory rule is appended after the role prompt', async () => {
-  const chief = await readFile(new URL('../../.agents/skills/roundtable-work/prompts/roles/chief.md', import.meta.url), 'utf8');
+  const chief = 'CHIEF PROMPT';
+  const readFile = async () => chief;
   const ruleFiles = [{ path: '.roundtable/rules/docs.md', text: 'DOCS RULE' }];
-  assert.equal(await assembleRolePrompt('chief', { ruleFiles, referencedPaths: ['docs/a.md'] }), `${chief}\n\nDOCS RULE`);
+  assert.equal(await assembleRolePrompt('chief', { readFile, ruleFiles, referencedPaths: ['docs/a.md'] }), `${chief}\n\nDOCS RULE`);
 });

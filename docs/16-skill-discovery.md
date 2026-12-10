@@ -2,7 +2,7 @@
 
 Status: prompt flow; whether directory search, web search, installation, and sub-session loading are available is decided by the host.
 
-The steps executed at runtime are inside the skill: [Skill discovery flow](../.agents/skills/roundtable-work/references/skill-discovery.md). This document records the design rationale.
+The steps executed at runtime are inside the skill; this document records the design rationale.
 
 ## Why it goes before dispatch
 

@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 const FAMILIES = ['op' + 'us', 'son' + 'net', 'hai' + 'ku', 'deep' + 'seek', 'gp' + 't', 'co' + 'dex', 'clau' + 'de', 'gem' + 'ini'];
 const MODEL_NAME = new RegExp(`\\b(${FAMILIES.join('|')})\\b`, 'gi');
 const PROMPT_ROOTS = [
-  fileURLToPath(new URL('../../.agents/skills/roundtable-work/prompts/', import.meta.url)),
   fileURLToPath(new URL('../../runtime/prompts/', import.meta.url)),
 ];
 
