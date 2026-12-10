@@ -291,8 +291,10 @@ export function buildSupervisorPrompt(input: {
   const events = input.events.length
     ? input.events.map((event) => `${event.id} ${event.kind} ${oneLine(JSON.stringify(event.body), 400)}`).join('\n')
     : '(none)';
-  const pending = input.pending.length
-    ? input.pending.map((entry) => {
+  const noticeEntries = input.pending.filter((entry) => entry.kind !== 'message');
+  const messageEntries = input.pending.filter((entry) => entry.kind === 'message');
+  const pending = noticeEntries.length
+    ? noticeEntries.map((entry) => {
       const ask = entry.ask ? ` question=${oneLine(entry.ask.question, 200)} default=${entry.ask.defaultOption}` : '';
       const source = entry.channel || entry.sender
         ? ` [${[entry.channel, entry.sender].filter(Boolean).join(':')}]`
@@ -300,6 +302,12 @@ export function buildSupervisorPrompt(input: {
       return `${entry.id} ${entry.kind}${source} #${entry.issue} ${entry.reason ?? entry.title ?? ''}${ask}`;
     }).join('\n')
     : '(none)';
+  const inboundMessages = messageEntries.map((entry) => {
+    const source = `[${[entry.channel?.trim() || 'default', entry.sender].filter(Boolean).join(':')}]`;
+    const issueRef = entry.issue > 0 ? ` (#${entry.issue})` : '';
+    const body = (entry.reason ?? entry.title ?? '').trim();
+    return `${entry.id} ${source}${issueRef} ${body}`.trim();
+  });
   const transcript = input.transcript.length ? input.transcript.join('\n') : '(none)';
   const owner = input.ownerMessage?.trim() ? input.ownerMessage.trim() : '(none)';
   const sections = [
@@ -321,6 +329,9 @@ export function buildSupervisorPrompt(input: {
     'Pending blocks and asks:',
     pending,
   );
+  if (inboundMessages.length) {
+    sections.push('', 'Inbound IM messages:', inboundMessages.join('\n'));
+  }
   if (input.memory?.trim()) {
     sections.push('', 'Persistent memory:', input.memory.trim());
   }
@@ -1326,6 +1337,7 @@ export async function deliverSupervisorWake(input: {
   const queueStatus = input.queueStatus ?? formatQueueStatus(await collectSupervisorSnapshot(input.home, deps));
   const memory = await readSupervisorMemory(input.home);
   const pending = inbox.pending();
+  const inboundMessages = pending.filter((entry) => entry.kind === 'message');
   await emitToOutbox(deps.outbox, noticeOutboxEntries(pending), deps.onNote);
   const prompt = buildSupervisorPrompt({
     role,
@@ -1339,6 +1351,38 @@ export async function deliverSupervisorWake(input: {
   });
   const turn = await runner.sendTurn(prompt);
   const finished = await finishTurn(input.home, turn, deps, 'wake');
+  if (inboundMessages.length) {
+    const resolvedAt = new Date(now()).toISOString();
+    const ackInbox = openSupervisorInbox(input.home, { now });
+    for (const msg of inboundMessages) {
+      ackInbox.reply(msg.id, {
+        reply: finished.text,
+        by: 'supervisor',
+        resolvedAt,
+      });
+      ackInbox.markApplied(msg.id, resolvedAt);
+    }
+    if (finished.text.trim()) {
+      const channels = [...new Set(inboundMessages.map((msg) => msg.channel?.trim() || 'default'))];
+      await emitToOutbox(
+        deps.outbox,
+        channels.map((channel) => ({
+          id: `reply:${finished.sessionId}:${finished.turnCount}:${channel}`,
+          channel,
+          kind: 'reply',
+          payload: {
+            sessionId: finished.sessionId,
+            turnCount: finished.turnCount,
+            text: finished.text,
+            messageIds: inboundMessages
+              .filter((msg) => (msg.channel?.trim() || 'default') === channel)
+              .map((msg) => msg.id),
+          },
+        })),
+        deps.onNote,
+      );
+    }
+  }
   if (!finished.actions.length) {
     await deps.onNote?.('supervisor session returned no directive; holding');
   }
