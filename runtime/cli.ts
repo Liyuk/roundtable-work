@@ -46,7 +46,7 @@ import {
   type UpgradeHooks,
 } from './upgrade.ts';
 
-const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'add', 'supervise', 'chat', 'supervisor', 'inbox']);
+const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'add', 'supervise', 'chat', 'supervisor', 'inbox', 'outbox']);
 
 const USAGE = `usage: roundtable <command> [--workspace <path>]
   init [--workspace <path>] [--e2e-command <cmd>] [--required-check <name>]...
@@ -70,6 +70,9 @@ const USAGE = `usage: roundtable <command> [--workspace <path>]
                                   record a deduplicated inbound message in the supervisor inbox
   inbox list [--pending] [--json]
                                   list supervisor inbox notices
+  outbox list [--status <pending|delivered|dead_letter>] [--channel <ch>] [--json]
+                                  list supervisor outbox entries
+  outbox flush [--channel <ch>]   deliver pending supervisor outbox entries via configured webhooks
   rollback [--workspace <path>]   restore the previous pin after a failed upgrade (oneshot)
   status                          list every project and lane
   status [--workspace <path>]     print the pinned version, the last journal record, and counters (starts no role)
@@ -631,6 +634,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         issue: { type: 'string' },
         slug: { type: 'string' },
         pending: { type: 'boolean', default: false },
+        status: { type: 'string' },
         json: { type: 'boolean', default: false },
       },
       allowPositionals: true,
@@ -874,6 +878,90 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       }
       stderr.write('roundtable inbox: subcommand must be send, list, or serve\n');
       return 2;
+    },
+    async outbox() {
+      const sub = parsed.positionals[1];
+      if (sub !== 'list' && sub !== 'flush') {
+        stderr.write('roundtable outbox: subcommand must be list or flush\n');
+        return 2;
+      }
+      if (parsed.positionals.length > 2) {
+        stderr.write(`roundtable outbox ${sub}: unexpected positional argument "${parsed.positionals[2]}"\n`);
+        return 2;
+      }
+
+      let channel: string | undefined;
+      if (parsed.values.channel !== undefined) {
+        channel = parsed.values.channel.trim();
+        if (!channel) {
+          stderr.write(`roundtable outbox ${sub}: --channel must not be empty\n`);
+          return 2;
+        }
+      }
+
+      const { loadWebhookAdapters, openOutbox, outboxPath } = await import('./outbox.ts');
+      const outbox = openOutbox(outboxPath(home), { now: deps.now });
+
+      if (sub === 'list') {
+        let status: 'pending' | 'delivered' | 'dead_letter' | undefined;
+        if (parsed.values.status !== undefined) {
+          const rawStatus = parsed.values.status.trim();
+          if (rawStatus !== 'pending' && rawStatus !== 'delivered' && rawStatus !== 'dead_letter') {
+            stderr.write(
+              `roundtable outbox list: invalid --status "${parsed.values.status}" (expected pending, delivered, or dead_letter)\n`,
+            );
+            return 2;
+          }
+          status = rawStatus;
+        }
+
+        const entries = outbox.list({
+          ...(status ? { status } : {}),
+          ...(channel ? { channel } : {}),
+        });
+        if (parsed.values.json) {
+          stdout.write(`${JSON.stringify(entries)}\n`);
+          return 0;
+        }
+        if (!entries.length) {
+          stdout.write('outbox: empty\n');
+          return 0;
+        }
+        for (const entry of entries) {
+          const errorLabel = entry.lastError ? ` error=${entry.lastError}` : '';
+          stdout.write(
+            `${entry.id} ${entry.status} [${entry.channel}] ${entry.kind} attempts=${entry.attempts}${errorLabel}\n`,
+          );
+        }
+        return 0;
+      }
+
+      if (parsed.values.status !== undefined) {
+        stderr.write('roundtable outbox flush: --status is not supported for flush\n');
+        return 2;
+      }
+
+      const adapters = await loadWebhookAdapters(home, env, { fetch: deps.fetch });
+      const resolvedAdapters: Record<string, (typeof adapters)[string]> = { ...adapters };
+      if (adapters.default) {
+        for (const entry of outbox.pending(channel)) {
+          if (!resolvedAdapters[entry.channel]) {
+            resolvedAdapters[entry.channel] = adapters.default;
+          }
+        }
+      }
+      const result = await outbox.flush(resolvedAdapters, {
+        now: deps.now,
+        ...(channel ? { channel } : {}),
+      });
+      if (parsed.values.json) {
+        stdout.write(`${JSON.stringify(result)}\n`);
+        return 0;
+      }
+      stdout.write(
+        `outbox flush: delivered=${result.delivered.length} retried=${result.retried.length} dead_lettered=${result.deadLettered.length} skipped=${result.skipped.length}\n`,
+      );
+      return 0;
     },
     async 'launchd-plist'() {
       if (parsed.values.global) {
