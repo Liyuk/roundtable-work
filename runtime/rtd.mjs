@@ -62,7 +62,6 @@ import { createGitHubOutboxProvider } from './lib/outbox-github.mjs';
 import { loadImRouter, withIm } from './lib/outbox-im.mjs';
 import { createWebhookSink, withWebhook } from './lib/outbox-webhook.mjs';
 import { startConfiguredListener } from './lib/webhook-listener.mjs';
-import { fetchTransport } from '../scripts/im-transport.mjs';
 import { selfMetrics } from './lib/self-metrics.mjs';
 import { anomalies, buildDigest, deadLetterCount, enqueueAnomalies, enqueueDigest, ensureDigestTimer } from './lib/digest.mjs';
 import { notifyEvent } from './lib/watch-rules.mjs';
@@ -1343,7 +1342,7 @@ async function main(argv) {
       // End of each cycle: raise anomaly alerts, then flush the outbox. Notifications also go to the IM channels routed for their subtype in <IN_REPO_DIR>/im-routes.json (none when it is missing); a shadow run sends nothing to IM.
       if (outbox) enqueueAnomalies({ outbox, now: Date.now(), fired: anomalies(supervisionSignals({ workspace, stateDir, goals, outbox, now: Date.now() })) });
       const github = createGitHubOutboxProvider({ writer: shadow ? createShadowGitHub(writer) : writer, digestIssue: goals.reporting.digestIssue });
-      await dispatch({ outbox, provider: withWebhook(withIm(github, shadow ? null : loadImRouter({ root: workspace, send: fetchTransport, stateDir })), shadow ? null : createWebhookSink({ env: process.env })), backoffMs: OUTBOX_BACKOFF_MS, deadAfter: OUTBOX_DEAD_AFTER });
+      await dispatch({ outbox, provider: withWebhook(withIm(github, shadow ? null : loadImRouter({ root: workspace, send: null, stateDir })), shadow ? null : createWebhookSink({ env: process.env })), backoffMs: OUTBOX_BACKOFF_MS, deadAfter: OUTBOX_DEAD_AFTER });
     }, pollMs: loop.pollMs ?? DEFAULT_POLL_MS, cycleDeadlineMs: loop.cycleDeadlineMs ?? 60 * 60_000, workRoot: workspace, stateDir, baseWorkers, wake, prune: governor.prune, budget: governor.budget });
     webhook?.close();
     // A pass that never settled may still hold the process open: end it after stdout is flushed.

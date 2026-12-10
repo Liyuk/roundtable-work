@@ -30,7 +30,6 @@ const WHITELIST = new Map([
   ['docs/project-contracts.md', 'Legacy Chinese verdict fixture fed to the alias parser; frozen-token check requires the count to stay.'],
   ['test/fixtures/review-cards/README.md', 'Legacy Chinese verdict fixture fed to the alias parser; frozen-token check requires the count to stay.'],
   ['test/runtime/completion-gates.test.mjs', 'Legacy Chinese verdict fixture fed to the alias parser; frozen-token check requires the count to stay.'],
-  ['test/runtime/cutover-check.test.mjs', 'Legacy Chinese verdict fixture fed to the alias parser; frozen-token check requires the count to stay.'],
   ['test/runtime/cutover.test.mjs', 'Legacy Chinese verdict fixture fed to the alias parser; frozen-token check requires the count to stay.'],
   ['test/runtime/daemon-memory.test.mjs', 'Legacy Chinese verdict fixture fed to the alias parser; frozen-token check requires the count to stay.'],
   ['test/runtime/daemon-workers.test.mjs', 'Legacy Chinese verdict fixture fed to the alias parser; frozen-token check requires the count to stay.'],
@@ -55,7 +54,6 @@ const WHITELIST = new Map([
   ['test/runtime/rule-fingerprint.test.mjs', 'Legacy Chinese verdict fixture fed to the alias parser; frozen-token check requires the count to stay.'],
   ['test/runtime/shadow.test.mjs', 'Legacy Chinese verdict fixture fed to the alias parser; frozen-token check requires the count to stay.'],
   ['test/runtime/stacked-loop.test.mjs', 'Legacy Chinese verdict fixture fed to the alias parser; frozen-token check requires the count to stay.'],
-  ['test/runtime/watchdog-restart.test.mjs', 'Legacy Chinese verdict fixture fed to the alias parser; frozen-token check requires the count to stay.'],
 ]);
 
 // Exact Han line fragments that must stay Chinese because the live loop matches or emits them.
