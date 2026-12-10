@@ -37,10 +37,11 @@ test('parseInboundWebhookPayload and ingestInboundMessage normalize and deduplic
       slug: 'acme__widget',
     });
     assert.deepEqual(parsed, {
+      text: 'Approve release?',
       channel: 'feishu',
       sender: 'u_123',
       externalId: 'msg-001',
-      reason: 'Approve release?',
+      createdAt: undefined,
       issue: 42,
       slug: 'acme__widget',
     });
@@ -251,7 +252,7 @@ test('CLI roundtable inbox serve supports --secret, ROUNDTABLE_INBOX_SECRET env 
       stderr: badSubErr.stream,
     });
     assert.equal(badSubCode, 2);
-    assert.match(badSubErr.text(), /expected "serve"/);
+    assert.match(badSubErr.text(), /subcommand must be send, list, or serve/);
 
     const badPortOut = captureStream();
     const badPortErr = captureStream();

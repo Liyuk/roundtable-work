@@ -315,3 +315,10 @@ export async function applyInboxResolutions(input: {
   }
   return { resumed, blocked };
 }
+
+export {
+  ingestInboundMessage,
+  parseInboundWebhookPayload,
+  type InboundMessageInput,
+  type IngestMessageResult,
+} from './inbox-ingest.ts';

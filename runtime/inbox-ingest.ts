@@ -1,4 +1,4 @@
-/** Inbound IM webhook payload parsing, supervisor-inbox ingestion, and local HTTP receiver. */
+/** Inbound IM message validation, webhook payload parsing, supervisor-inbox ingestion, and local HTTP receiver. */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
@@ -6,18 +6,17 @@ import { openSupervisorInbox, type SupervisorInbox, type SupervisorNotice } from
 
 export const DEFAULT_INBOUND_MAX_BYTES = 65536;
 
-export type InboundWebhookMessage = {
+export type InboundMessageInput = {
   channel?: string;
   sender?: string;
+  text: string;
   externalId?: string;
-  reason: string;
-  issue: number;
-  slug?: string;
-  title?: string;
   createdAt?: string;
+  issue?: number;
+  slug?: string;
 };
 
-export type IngestInboundResult = {
+export type IngestMessageResult = {
   notice: SupervisorNotice;
   deduplicated: boolean;
 };
@@ -25,7 +24,7 @@ export type IngestInboundResult = {
 export type InboundWebhookEvent = {
   notice: SupervisorNotice;
   deduplicated: boolean;
-  message: InboundWebhookMessage;
+  message: InboundMessageInput;
 };
 
 export type InboundWebhookHandlerOptions = {
@@ -57,75 +56,86 @@ class PayloadTooLargeError extends Error {
   }
 }
 
-function optionalTrimmedString(value: unknown, field: string): string | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'string') {
-    throw new TypeError(`${field} must be a string`);
+function firstNonEmptyString(record: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
   }
-  const trimmed = value.trim();
-  return trimmed || undefined;
+  return undefined;
 }
 
-/** Parse and validate an inbound IM webhook JSON payload into a normalized message. */
-export function parseInboundWebhookPayload(payload: unknown): InboundWebhookMessage {
-  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
-    throw new TypeError('webhook payload must be a JSON object');
+function optionalIssueNumber(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isInteger(num) || num < 0) {
+    throw new TypeError('inbound message issue must be a non-negative integer');
   }
-  const record = payload as Record<string, unknown>;
+  return num;
+}
 
-  const rawText = record.reason ?? record.text ?? record.message ?? record.body ?? record.content;
-  const reason = optionalTrimmedString(rawText, 'reason');
-  if (!reason) {
-    throw new TypeError('webhook payload requires a non-empty reason or text field');
-  }
-
-  let issue = 0;
-  if (record.issue !== undefined && record.issue !== null) {
-    if (typeof record.issue !== 'number' || !Number.isInteger(record.issue) || record.issue < 0) {
-      throw new TypeError('issue must be a non-negative integer');
+/**
+ * Parse a raw webhook JSON string or object into a validated InboundMessageInput.
+ * Supports common IM bridge field aliases (`text`/`body`/`message`/`reason`, `externalId`/`external_id`/`id`, etc.).
+ */
+export function parseInboundWebhookPayload(raw: unknown): InboundMessageInput {
+  let obj: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch (err) {
+      throw new TypeError(`invalid inbound webhook JSON: ${err instanceof Error ? err.message : String(err)}`);
     }
-    issue = record.issue;
   }
-
-  const channel = optionalTrimmedString(record.channel, 'channel');
-  const sender = optionalTrimmedString(record.sender, 'sender');
-  const externalId = optionalTrimmedString(record.externalId ?? record.external_id, 'externalId');
-  const slug = optionalTrimmedString(record.slug, 'slug');
-  const title = optionalTrimmedString(record.title, 'title');
-  const createdAt = optionalTrimmedString(record.createdAt, 'createdAt');
-
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new TypeError('inbound webhook payload must be a JSON object');
+  }
+  const record = obj as Record<string, unknown>;
+  const text = firstNonEmptyString(record, ['text', 'body', 'message', 'reason', 'content']);
+  if (!text) {
+    throw new Error('inbound message text is required');
+  }
   return {
-    reason,
-    issue,
-    ...(channel ? { channel } : {}),
-    ...(sender ? { sender } : {}),
-    ...(externalId ? { externalId } : {}),
-    ...(slug ? { slug } : {}),
-    ...(title ? { title } : {}),
-    ...(createdAt ? { createdAt } : {}),
+    text,
+    channel: firstNonEmptyString(record, ['channel', 'platform', 'source']),
+    sender: firstNonEmptyString(record, ['sender', 'user', 'from', 'author']),
+    externalId: firstNonEmptyString(record, ['externalId', 'external_id', 'messageId', 'message_id', 'id']),
+    createdAt: firstNonEmptyString(record, ['createdAt', 'created_at', 'timestamp']),
+    issue: optionalIssueNumber(record.issue),
+    slug: firstNonEmptyString(record, ['slug']),
   };
 }
 
-/** Ingest a parsed or raw inbound webhook message into supervisor-inbox with externalId deduplication. */
+/**
+ * Validate and record an inbound IM message into the supervisor inbox,
+ * deduplicating repeated deliveries with the same externalId (per channel).
+ */
 export function ingestInboundMessage(
   home: string,
-  input: InboundWebhookMessage | unknown,
+  input: InboundMessageInput,
   options: { now?: () => number; inbox?: SupervisorInbox } = {},
-): IngestInboundResult {
-  const message = parseInboundWebhookPayload(input);
+): IngestMessageResult {
+  const text = typeof input.text === 'string' ? input.text.trim() : '';
+  if (!text) {
+    throw new Error('inbound message text is required');
+  }
+  const issue = optionalIssueNumber(input.issue) ?? 0;
+  const channel = input.channel?.trim() || 'default';
+  const sender = input.sender?.trim() || undefined;
+  const externalId = input.externalId?.trim() || undefined;
+  const createdAt = input.createdAt?.trim() || undefined;
+  const slug = input.slug?.trim() || undefined;
+
   const inbox = options.inbox ?? openSupervisorInbox(home, { now: options.now });
   const existingIds = new Set(inbox.list().map((entry) => entry.id));
-
   const notice = inbox.enqueue({
     kind: 'message',
-    issue: message.issue,
-    reason: message.reason,
-    ...(message.slug ? { slug: message.slug } : {}),
-    ...(message.title ? { title: message.title } : {}),
-    ...(message.channel ? { channel: message.channel } : {}),
-    ...(message.sender ? { sender: message.sender } : {}),
-    ...(message.externalId ? { externalId: message.externalId } : {}),
-    ...(message.createdAt ? { createdAt: message.createdAt } : {}),
+    issue,
+    slug,
+    channel,
+    sender,
+    externalId,
+    reason: text,
+    createdAt,
   });
 
   return {
@@ -256,7 +266,7 @@ export async function handleInboundWebhookRequest(
     return;
   }
 
-  let message: InboundWebhookMessage;
+  let message: InboundMessageInput;
   try {
     message = parseInboundWebhookPayload(parsed);
   } catch (err) {
