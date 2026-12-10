@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { loadGoals } from '../runtime/lib/goals.mjs';
 import { openInterventions } from '../runtime/lib/interventions.mjs';
 import { exitConditions, heartbeatVerdict, stage } from '../runtime/lib/stage.mjs';
-import { parseHeartbeat } from '../runtime/supervisor/heartbeat.mjs';
+import { parseHeartbeat } from '../runtime/lib/heartbeat.mjs';
 import { IN_REPO_DIR } from '../runtime/lib/project-paths.mjs';
 
 const { values } = parseArgs({ options: { workspace: { type: 'string' }, exit: { type: 'boolean' } } });

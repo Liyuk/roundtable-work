@@ -160,8 +160,8 @@ The machine-readable module catalog (checked by `npm run check:architecture-refs
   { "id": "approval-realtime", "name": "Approval: real-time", "status": "partial", "code": ["runtime/lib/decision-cards.mjs", "runtime/lib/daemon-cards.mjs", "runtime/lib/merge-decision.mjs"], "issues": [262, 387] },
   { "id": "approval-deferred", "name": "Approval: deferred, execute by default", "status": "partial", "code": ["runtime/lib/action-journal.mjs", "runtime/lib/action-replies.mjs", "runtime/lib/autonomy.mjs"], "issues": [389, 390, 579] },
   { "id": "scheduler", "name": "Concurrent queue and dynamic scheduling", "status": "partial", "code": ["runtime/lib/workers.mjs", "runtime/lib/touch-set.mjs", "runtime/lib/series-key.mjs", "runtime/lib/liveness.mjs"], "issues": [310, 333, 308, 309, 379] },
-  { "id": "monitoring", "name": "Monitoring and justification", "status": "partial", "code": ["runtime/lib/stall.mjs", "runtime/lib/diagnose.mjs", "runtime/lib/usage-ledger.mjs", "runtime/supervise.mjs"], "issues": [218, 336, 337, 340] },
+  { "id": "monitoring", "name": "Monitoring and justification", "status": "partial", "code": ["runtime/lib/stall.mjs", "runtime/lib/diagnose.mjs", "runtime/lib/usage-ledger.mjs"], "issues": [218, 336, 337, 340] },
   { "id": "memory", "name": "Role memory", "status": "partial", "code": ["runtime/lib/role-memory.mjs", "runtime/lib/reflect.mjs", "runtime/lib/memory-store.mjs"], "issues": [265, 386] },
-  { "id": "daemon", "name": "Daemon cycle loop", "status": "implemented", "code": ["runtime/lib/daemon-loop.mjs", "runtime/rtd.mjs", "runtime/supervisor/heartbeat.mjs"], "issues": [377] }
+  { "id": "daemon", "name": "Daemon cycle loop", "status": "implemented", "code": ["runtime/lib/daemon-loop.mjs", "runtime/rtd.mjs", "runtime/lib/heartbeat.mjs"], "issues": [377] }
 ]
 ```

@@ -20,7 +20,7 @@ In v2, `roundtable supervise` is **not** a pure scheduler:
 
 The supervisor watches two things: the daemon and the front Chief session. Both report through one heartbeat file. This document covers the heartbeat schema, the parser and writer, the read-only collector, the observe-only entrypoint and its systemd unit template. Watchdog rules, ledger and actuator internals are out of scope here.
 
-Code: [heartbeat.mjs](../runtime/supervisor/heartbeat.mjs) (schema, `parseHeartbeat`, `writeHeartbeat`), [collect.mjs](../runtime/supervisor/collect.mjs) (`collect`), [supervise.mjs](../runtime/supervise.mjs) (entrypoint: `runCycle`, `parseArgs`, `main`) and [rt-supervisor.service](../deploy/systemd/rt-supervisor.service) (unit template).
+Code: [heartbeat.mjs](../runtime/lib/heartbeat.mjs) (schema, `parseHeartbeat`, `writeHeartbeat`), `collect.mjs` (`collect`, removed in v2), `runtime/supervise.mjs` (entrypoint: `runCycle`, `parseArgs`, `main`, removed in v2) and [rt-supervisor.service](../deploy/systemd/rt-supervisor.service) (unit template).
 
 ## Heartbeat path
 
@@ -120,13 +120,13 @@ Stage S5 of the staged plan in [self-supervision.md](self-supervision.md) (secti
 Code: [stage.mjs](../runtime/lib/stage.mjs) (`stage`, `exitConditions`, `observerAllows`), [rt-stage.mjs](../scripts/rt-stage.mjs) (CLI), [observer.json](../runtime/defaults/observer.json) (the data file).
 
 - **Allowed operations** (`allowed` in `observer.json`): `read-heartbeat`, `read-ledger`, `read-github`, `record-intervention`.
-- **Denied**: every action in `ALLOWED_ACTIONS` of [actuator.mjs](../runtime/supervisor/actuator.mjs) (`restart-daemon`, `pause-queue`, `void-stale-pause`, `reprompt`, `rollback`, `add-label`, `convert-to-draft`). `observerAllows(action)` returns `false` for these and for any unknown name, so the check fails closed.
+- **Denied**: every action in `denied` of `observer.json` (`restart-daemon`, `pause-queue`, `void-stale-pause`, `reprompt`, `rollback`, `add-label`, `convert-to-draft`). `observerAllows(action)` returns `false` for these and for any unknown name, so the check fails closed.
 - **Final exit**: `node scripts/rt-stage.mjs --workspace DIR --exit` exits 0 only when all five conditions hold over the last `exit.windowHours`. It prints one line per condition (`condition=<name> ok|fail value=<n>`) and then `exit: pass|fail`.
 - **Owner steps** (never automated; see section (g) of [self-supervision.md](self-supervision.md)): reboot the host; change proxy, SSH, firewall or network configuration; install system packages or binaries; create OS users, tokens or credentials; delete data (state, worktrees, branches, history); stop or reconfigure other services on the host; install or enable units; run the `--live` cutover and rollback. These are recorded as `owner-only` and do not count toward the exit.
 
 ## Signal loop
 
-Code: [signals.mjs](../runtime/supervisor/signals.mjs). It is pure (no fs, network or clock reads; `now` is passed in), uses no LLM, and is **observe-only**: it is not wired into the supervisor entrypoint and does not act on any task.
+Code: `signals.mjs` (removed in v2). It is pure (no fs, network or clock reads; `now` is passed in), uses no LLM, and is **observe-only**: it is not wired into the supervisor entrypoint and does not act on any task.
 
 Input is the task-row list from the ledger snapshot: `{ id, status, owner, checkpoint, askedAt, heartbeatAt, startError }`. Active statuses are `running`, `asking` and `pending-review`.
 
@@ -152,8 +152,8 @@ Each finding is `{ kind, signature, taskId, evidence }` with `signature = kind:t
 
 The supervisor is a separate process from the front Chief session. They share no code path and no state.
 
-- **Entrypoint**: [supervise.mjs](../runtime/supervise.mjs) is the only supervisor entrypoint. It runs one observe cycle and does not import the chief session or front Chief code (`runtime/lib/chief-session.mjs`, `runtime/lib/front-chief.mjs`). A test asserts this.
+- **Entrypoint**: `runtime/supervise.mjs` (removed in v2) was the only supervisor entrypoint. It ran one observe cycle and did not import the chief session or front Chief code (`runtime/lib/chief-session.mjs`, `runtime/lib/front-chief.mjs`).
 - **Chief state is untouched**: a run leaves `front-chief-session.json`, `front-chief.lock.d` and `task-ledger.jsonl` byte-identical. The only file read besides the fixture is the heartbeat, and the only file written is the supervisor ledger.
 - **Role injection**: each role's instructions are assembled at launch time by `assembleRolePrompt(role, { readFile })` in [role-prompt.mjs](../runtime/lib/role-prompt.mjs). `chief` maps to the Chief role file (`.agents/skills/roundtable-work/prompts/roles/chief.md`). `supervisor` maps to [supervisor.md](../runtime/prompts/supervisor.md), which states observe-only, no actuation, no chief-session access, and writes limited to the supervisor ledger. An unknown role throws `TypeError`.
 - **No cross-injection**: the chief prompt does not contain supervisor instructions, and the supervisor prompt is never sent to the Chief session. `rt-chief` uses `assembleRolePrompt('chief')` when no `--role-prompt` flag is given; an explicit `--role-prompt` file still overrides it.
-- **Tests**: [role-prompt.test.mjs](../test/runtime/supervisor/role-prompt.test.mjs) (assembly per role, unknown role) and [entry.test.mjs](../test/runtime/supervisor/entry.test.mjs) (no chief import, chief state byte-identical after `main`).
+- **Tests**: `test/runtime/supervisor/` (removed in v2).

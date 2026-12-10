@@ -109,7 +109,7 @@ A later entry with the same `ref` and a different `internalized` value updates t
 | --- | --- | --- |
 | Owner `/rt` commands | `pause`, `resume`, `requeue` (not `status`) parsed by `parseRtCommand` in the daemon dispatch path (RT-S2) | `owner` |
 | Owner comments that pull work back in | an owner-authored comment, classified deterministically (RT-S2): a reply to a pending ask is `decision`; a comment on an `rt:blocked` line is `merge`; a comment that re-opens a terminal line (the host rule "owner comment newer than terminal status") is `self-review`; added acceptance on an open line is `backlog` | `owner` |
-| External assistant/supervisor | (1) comments posted as the owner account that start with a configured prefix (today "Owner-delegated", "Owner decision", "Owner: additional acceptance", "Superseded by") are classified as `external`; (2) every `apply` action that the actuator in `runtime/supervisor/actuator.mjs` performs; (3) the CLI | `external` |
+| External assistant/supervisor | (1) comments posted as the owner account that start with a configured prefix (today "Owner-delegated", "Owner decision", "Owner: additional acceptance", "Superseded by") are classified as `external`; (2) every `apply` action that the v1 supervisor actuator performed (removed in v2); (3) the CLI | `external` |
 | Manual host patches | `scripts/rt-host-patch.mjs record` (RT-S10), which writes `self-repair`, `internalized: no` | `external` or `owner` |
 | The loop itself | watchdog restarts, governor cap changes, pruning, default-policy decisions, self-sourced issues | `self` |
 
@@ -134,7 +134,7 @@ Window `W`: the rolling 7 days that end at `now` (`goals.json` `metrics.windowDa
 
 ## (b) External liveness that survives host freezes
 
-What exists (#377): `rtd.mjs --loop` writes the heartbeat each cycle, classifies the gap between cycles into the freeze ledger (`host-freeze` when wall time advanced and monotonic time did not, otherwise `scheduler-stall`), and exits with code 77 when a cycle misses its deadline. `rtd-watchdog` prints a verdict (`fresh`, `host-freeze`, `stale`) and never acts. `deploy/systemd/rtd.service` is a system-level template with `Restart=always` that nobody installs. The supervisor actuator has `restart-daemon` with exponential backoff and an auto-pause after 3 consecutive failures, but `runtime/supervise.mjs` does not wire `apply`.
+What exists (#377): `rtd.mjs --loop` writes the heartbeat each cycle, classifies the gap between cycles into the freeze ledger (`host-freeze` when wall time advanced and monotonic time did not, otherwise `scheduler-stall`), and exits with code 77 when a cycle misses its deadline. `rtd-watchdog` prints a verdict (`fresh`, `host-freeze`, `stale`) and never acts. `deploy/systemd/rtd.service` is a system-level template with `Restart=always` that nobody installs. The v1 supervisor actuator had `restart-daemon` with exponential backoff and an auto-pause after 3 consecutive failures, and the v1 `supervise` entrypoint (removed in v2) did not wire `apply`.
 
 What RT-S4 adds:
 
