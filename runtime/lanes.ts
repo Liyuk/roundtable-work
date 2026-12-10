@@ -157,9 +157,10 @@ export function matchesRequiredCheck(checkName: string, required: string): boole
   return checkName === required || checkName.startsWith(`${required} (`);
 }
 
-/** True when GitHub cancelled a job before a hosted runner picked it up (empty runner name / 0 steps). */
+/** True when GitHub cancelled or failed a job before a hosted runner picked it up (empty runner name / 0 steps). */
 export function isUnassignedCancelled(check: CheckCard): boolean {
-  if (check.status !== 'completed' || check.conclusion !== 'cancelled') return false;
+  if (check.status !== 'completed') return false;
+  if (check.conclusion !== 'cancelled' && check.conclusion !== 'failure') return false;
   if (check.runnerName && check.runnerName.length > 0) return false;
   if (check.stepsCount != null && check.stepsCount > 0) return false;
   return check.runnerName === '' || check.runnerName === null || check.stepsCount === 0;

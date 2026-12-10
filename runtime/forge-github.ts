@@ -344,7 +344,7 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
       for (const run of deduped) {
         if (
           run.status === 'completed'
-          && run.conclusion === 'cancelled'
+          && (run.conclusion === 'cancelled' || run.conclusion === 'failure')
           && run.runnerName === undefined
           && run.stepsCount === undefined
           && run.jobId

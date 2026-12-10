@@ -145,6 +145,27 @@ test('isUnassignedCancelled distinguishes runner-unassigned cancellations from g
     conclusion: 'failure',
     runnerName: '',
     stepsCount: 0,
+  }), true);
+  assert.equal(isUnassignedCancelled({
+    name: 'check (macos-latest)',
+    status: 'completed',
+    conclusion: 'failure',
+    runnerName: null,
+    stepsCount: 0,
+  }), true);
+  assert.equal(isUnassignedCancelled({
+    name: 'check (macos-latest)',
+    status: 'completed',
+    conclusion: 'failure',
+    runnerName: 'GitHub Actions 4',
+    stepsCount: 3,
+  }), false);
+  assert.equal(isUnassignedCancelled({
+    name: 'check (macos-latest)',
+    status: 'completed',
+    conclusion: 'timed_out',
+    runnerName: '',
+    stepsCount: 0,
   }), false);
 });
 
@@ -375,6 +396,14 @@ if (args[0] === 'api' && String(args[1]).includes('/check-runs')) {
         details_url: 'https://github.com/o/r/actions/runs/900/job/222',
         started_at: '2026-12-10T00:00:01Z',
       },
+      {
+        id: 333,
+        name: 'check (macos-arm64)',
+        status: 'completed',
+        conclusion: 'failure',
+        details_url: 'https://github.com/o/r/actions/runs/900/job/333',
+        started_at: '2026-12-10T00:00:02Z',
+      },
     ],
   }));
   process.exit(0);
@@ -382,6 +411,15 @@ if (args[0] === 'api' && String(args[1]).includes('/check-runs')) {
 if (args[0] === 'api' && String(args[1]).includes('actions/jobs/222')) {
   writeFileSync(1, JSON.stringify({
     id: 222,
+    run_id: 900,
+    runner_name: null,
+    steps: [],
+  }));
+  process.exit(0);
+}
+if (args[0] === 'api' && String(args[1]).includes('actions/jobs/333')) {
+  writeFileSync(1, JSON.stringify({
+    id: 333,
     run_id: 900,
     runner_name: null,
     steps: [],
@@ -408,6 +446,14 @@ process.exit(1);
     assert.equal(macos?.runnerName, null);
     assert.equal(macos?.stepsCount, 0);
     assert.equal(isUnassignedCancelled(macos), true);
+
+    const arm64 = checks.find((c) => c.name === 'check (macos-arm64)');
+    assert.equal(arm64?.runId, '333');
+    assert.equal(arm64?.jobId, '333');
+    assert.equal(arm64?.workflowRunId, '900');
+    assert.equal(arm64?.runnerName, null);
+    assert.equal(arm64?.stepsCount, 0);
+    assert.equal(isUnassignedCancelled(arm64), true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
