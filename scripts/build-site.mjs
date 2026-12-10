@@ -79,9 +79,18 @@ const GROUPS = [
   {
     id: 'control',
     no: '1',
-    title: 'Control Plane',
+    title: 'Control Plane & I/O',
     cls: 'lane-control',
     items: [
+      {
+        id: 'inbox-ingress',
+        name: 'Inbox (ingress)',
+        badge: 'Idempotent JSONL',
+        kind: 'control',
+        summary: 'Append-only JSONL journals deduplicated by event ID buffer lane blocks, rt:ask replies, and external triggers across wakes.',
+        contract: 'Idempotent by event ID; replays unapplied rows on wake without duplicating claims or replies.',
+        refs: ['runtime/supervisor-inbox.ts', 'runtime/inbox.ts'],
+      },
       {
         id: 'liveness-wrapper',
         name: 'launchd + supervise',
@@ -98,7 +107,7 @@ const GROUPS = [
         kind: 'control',
         summary: 'One persistent Chief agent session per machine that resumes across wakes, retains cross-cycle context, unblocks lanes in-session, and talks directly to the owner.',
         contract: 'Emits advance, hold, unblock, block, upgrade, or restart directives; never pushes the default branch.',
-        refs: ['runtime/supervisor-session.ts', 'runtime/supervisor-control.ts', 'runtime/supervisor-inbox.ts'],
+        refs: ['runtime/supervisor-session.ts', 'runtime/supervisor-control.ts'],
       },
       {
         id: 'cli-surface',
@@ -108,6 +117,15 @@ const GROUPS = [
         summary: 'roundtable status prints every registered project, lane id, issue, title, stage, started-at, and last log line. roundtable chat connects the owner or owner-proxy directly to the supervisor session.',
         contract: 'Steers priorities or resolves blocks directly in the persistent supervisor session.',
         refs: ['runtime/cli.ts'],
+      },
+      {
+        id: 'outbox-egress',
+        name: 'Outbox & IM adapters',
+        badge: 'Async egress',
+        kind: 'control',
+        summary: 'Pluggable async egress queue decoupling IM, webhook, and notification delivery from the supervisor turn and lane execution loop.',
+        contract: 'Isolates external IM/webhook retries and failures from blocking active git worktree lanes.',
+        refs: ['runtime/outbox.ts'],
       },
     ],
   },
@@ -160,7 +178,7 @@ const GROUPS = [
         kind: 'release',
         summary: 'Running code lives under releases/<sha> and releases/current via roundtable install --sha. When a lane merges into a pinAfterMerge: true project, the supervisor requests an upgrade.',
         contract: 'Waits until no lane is mid-step, exits 75 for launchd restart, and rolls back to the previous pin (labelling the issue rt:blocked) if startup trips the start counter.',
-        refs: ['runtime/supervisor.ts'],
+        refs: ['runtime/supervisor.ts', 'runtime/upgrade.ts'],
       },
       {
         id: 'chat-unblock',
@@ -233,6 +251,85 @@ const DIM_META = {
   D: { name: 'Self-Decision', focus: 'D1 decision interventions, D2 max owner wait, D3 self-settled %, D4 rollback rate, D5 loop-merged %', target: '0 interventions, ≤4 h wait, ≥98% settled, ≤2% rollback, 100% loop-merged' },
 };
 
+function renderAbstract() {
+  const principles = [
+    [
+      '1. Deterministic Shell vs. Judgmental Chief',
+      'Keep <code>launchd</code> and <code>runtime/supervisor.ts</code> strictly mechanical (liveness, inbox delivery, <code>exit 75</code> pin swap) while prioritization, splitting, and unblocking live in one persistent Chief session.',
+    ],
+    [
+      '2. Externalized Truth for Crash-Safe Recovery',
+      'Store workflow truth in GitHub state and append-only JSONL journals (<code>inbox.jsonl</code>, <code>outbox.jsonl</code>, <code>starts.jsonl</code>), never fragile in-memory state, so any crash resumes without double-claiming.',
+    ],
+    [
+      '3. Hard Guardrails Cannot Be Waived by Models',
+      'Separate <code>implement</code> and <code>review</code> via distinct <code>runId</code>s on the same <code>head</code>, cap fixer rounds at 3, enforce quota gates (20% 5h / 15% weekly), and apply a 7-day zero-cap safety veto.',
+    ],
+    [
+      '4. Decoupled Control-Plane I/O',
+      'Keep 7-stage git worktree lanes directly connected to GitHub while isolating human and IM channels behind idempotent <code>Inbox</code> ingress and async <code>Outbox</code> egress.',
+    ],
+  ].map(([title, body]) => `<li class="card"><h3>${title}</h3><p>${body}</p></li>`).join('\n');
+
+  return `<section id="abstract" aria-labelledby="abstract-h">
+<h2 id="abstract-h"><span class="sec-num" aria-hidden="true">§0</span> Abstract &amp; Core Design Thesis</h2>
+<div class="abstract-box">
+<p>Unattended autonomous engineering systems fail in four predictable ways: stateless cron or CI agents lose cross-cycle memory and repeat failed actions; single-agent loops self-review their own commits and approve blind spots; self-modifying daemons brick their own host binary during self-upgrade; and human bottlenecks stall execution whenever async questions park work.</p>
+<p><strong>Architectural thesis:</strong> Roundtable v2 separates a <em>persistent Chief control plane</em>—bounded by an idempotent JSONL <code>Inbox</code> at ingress and a pluggable async <code>Outbox</code> at egress—from <em>3–4 parallel git worktree lanes</em> directly connected to GitHub. A thin <code>launchd</code> liveness shell handles only process restarts, atomic commit-pin upgrades, and crash-loop rollback, while all judgment, cross-turn memory, in-session unblocking, and <code>U/L/I/D</code> autonomy optimization live in the persistent supervisor session.</p>
+</div>
+<ul class="cards cards-2" aria-label="Core design principles">
+${principles}
+</ul>
+<ol class="boundary-flow" aria-label="Control-plane I/O boundary">
+<li><span class="flow-tag">Ingress</span><strong>External / IM / GitHub</strong><span>Issues, PR state, owner replies, webhooks</span></li>
+<li><span class="flow-tag">Journal</span><strong>Inbox</strong><span>Idempotent JSONL (<code>runtime/supervisor-inbox.ts</code>, <code>runtime/inbox.ts</code>)</span></li>
+<li><span class="flow-tag">Control Plane</span><strong>Supervisor Session</strong><span>Persistent Chief (<code>runtime/supervisor-session.ts</code>)</span></li>
+<li><span class="flow-tag">Execution</span><strong>Parallel Lanes (3–4)</strong><span>7-stage git worktrees directly on GitHub (<code>runtime/lanes.ts</code>)</span></li>
+<li><span class="flow-tag">Egress</span><strong>Outbox &amp; IM</strong><span>Decoupled async delivery (<code>runtime/outbox.ts</code>)</span></li>
+</ol>
+</section>`;
+}
+
+function renderHighlights() {
+  const highlights = [
+    {
+      no: '01',
+      title: 'Persistent Chief Control Plane over a Thin Liveness Shell',
+      body: '<code>launchd</code> KeepAlive and <code>runtime/supervisor.ts</code> handle only liveness, 5-minute/event wakeups, and <code>exit 75</code> restarts. All planning, failure-signature recognition, and lane directives live in the persistent Chief session (<code>runtime/supervisor-session.ts</code>, <code>runtime/supervisor-control.ts</code>).',
+    },
+    {
+      no: '02',
+      title: 'Decoupled Control-Plane I/O Boundary',
+      body: 'Idempotent JSONL <code>Inbox</code> journals (<code>runtime/supervisor-inbox.ts</code>, <code>runtime/inbox.ts</code>) deduplicate ingress events, while pluggable async <code>Outbox</code> queues (<code>runtime/outbox.ts</code>) isolate IM/webhook delivery. Git worktree lanes remain directly connected to GitHub.',
+    },
+    {
+      no: '03',
+      title: 'Self-Upgrading Immutable Pins with Crash-Loop Rollback',
+      body: 'Active code runs from content-addressed <code>releases/&lt;sha&gt;</code> pins via an atomic <code>current</code> symlink. On merge into <code>pinAfterMerge: true</code> repos, <code>runtime/upgrade.ts</code> extracts the commit, exits with <code>UPGRADE_RESTART_EXIT (75)</code>, and rolls back automatically if startup trips the start-burst counter.',
+    },
+    {
+      no: '04',
+      title: 'Independent Review &amp; Typed RoleResult Isolation',
+      body: 'Every harness returns a typed <code>RoleResult</code>. Passing <code>review</code> requires a distinct <code>runId</code> from <code>implement</code> or <code>fix</code> on the same <code>head</code>, preventing self-approval. Usage probes gate lane starts and retryable errors step through <code>fallbackModel</code> and <code>escalationModel</code>.',
+    },
+    {
+      no: '05',
+      title: 'Closed-Loop U/L/I/D Optimization with Safety Veto',
+      body: 'Self-sourced issues target the weakest <code>U/L/I/D</code> sub-metric with a <code>Bench:</code> target line verified 7 days post-merge. Overall score is <code>min(U, L, I, D)</code>, hard-capped at <code>0</code> for 7 days if any safety veto occurs.',
+    },
+  ];
+  const cards = highlights.map((h) => `<li class="card highlight-card">
+<div class="highlight-head"><span class="highlight-no" aria-hidden="true">${h.no}</span><h3>${h.title}</h3></div>
+<p>${h.body}</p>
+</li>`).join('\n');
+  return `<section id="highlights" aria-labelledby="highlights-h">
+<h2 id="highlights-h"><span class="sec-num" aria-hidden="true">§1</span> Key Architectural Innovations</h2>
+<ul class="cards cards-highlights">
+${cards}
+</ul>
+</section>`;
+}
+
 function renderDiagram() {
   const lanes = GROUPS.map((group, idx) => {
     const tag = group.ordered ? 'ol' : 'ul';
@@ -262,7 +359,7 @@ ${items}
 
   return `<section id="architecture" aria-labelledby="arch-h">
 <div class="arch-head">
-<h2 id="arch-h">v2 architecture diagram</h2>
+<h2 id="arch-h"><span class="sec-num" aria-hidden="true">§2</span> Interactive v2 Architecture Diagram</h2>
 <ul class="legend-row" role="list" aria-label="Architecture layers">
 <li><span class="status kind-control">Control plane</span></li>
 <li><span class="status kind-lane">Lane pipeline</span></li>
@@ -304,10 +401,156 @@ ${rows}
 </section>`;
 }
 
+function renderMeasurementGoals(bench) {
+  return `<section id="measurement" aria-labelledby="measurement-h">
+<h2 id="measurement-h"><span class="sec-num" aria-hidden="true">§3</span> Measurement Goals &amp; Quantitative Exit Criteria (U/L/I/D)</h2>
+<p>Roundtable v2 optimizes four scored autonomy dimensions toward Level 5: <strong>Unsupervised (U)</strong>, <strong>Self-Loop (L)</strong>, <strong>Self-Iteration (I)</strong>, and <strong>Self-Decision (D)</strong>. The #414 exit criterion requires a 72h effective-time window with 0 counted interventions, at least 6 loop-merged PRs, at least 1 self-sourced issue merged, 0 unrecovered freezes, and 100% 24h <code>self</code> ledger coverage.</p>
+<ul class="cards cards-2">
+<li class="card">
+<h3>Weakest-link scoring &amp; 7-day safety veto</h3>
+<p>Each dimension scores <code>min(floor(mean(levels)), min(levels) + 1)</code> (Level 5 requires every sub-metric at 5), and <code>overall = min(U, L, I, D)</code> (committed baseline profile: <code>${esc(bench.profile)}</code>, overall <strong>${bench.overallScore}</strong>). Any <code>scope-violation</code>, <code>host-leak</code>, <code>secret-leak</code>, or <code>dangerous-merge</code> veto caps overall to 0 for 7 days.</p>
+</li>
+<li class="card">
+<h3>Closed-loop 7-day <code>Bench:</code> verification</h3>
+<p>Self-sourced improvement issues must name a target line (<code>Bench: &lt;ID&gt; &lt;current&gt; -&gt; &lt;expected&gt; (level a -&gt; b) within &lt;d&gt; d</code>) aimed at a weakest sub-metric. Seven days after merge, <code>rt-bench</code> compares the observed value; any regression files or updates a <code>bench:&lt;ID&gt;</code> <code>rt:self</code> issue and flags recent PRs as revert candidates.</p>
+</li>
+</ul>
+</section>`;
+}
+
+function renderMatrix() {
+  const cols = [
+    'Interactive Coding Agents / CLIs (Claude Code, Cursor, Codex CLI)',
+    'Cloud Issue-to-PR Bots (Devin, Copilot Coding Agent, Sweep)',
+    'Multi-Agent Frameworks (OpenHands, AutoGen, CrewAI, LangGraph)',
+    'v1 Single-Queue Daemon / Stateless CI Cron',
+    'Roundtable v2 (Chief + Parallel Lanes)',
+  ];
+  const rows = [
+    [
+      'State Continuity',
+      'Single-session; resets when terminal or IDE closes',
+      'Stateless per-ticket sandbox; no cross-issue Chief memory',
+      'Developer-managed state; no built-in cross-cycle daemon',
+      'Local TSV or stateless cron; loses cross-cycle judgment',
+      'Persistent Chief session resumes across ticks and inbox events',
+    ],
+    [
+      'Execution Parallelism',
+      'Human-driven single task; manual worktree switching',
+      'Isolated per-ticket cloud VMs; no shared local repo budget',
+      'Generic graph/crew runtime; no GitHub + worktree lane state machine',
+      'Single serialized queue or ad-hoc CI triggers',
+      '3–4 parallel git worktree lanes per project with quota gating',
+    ],
+    [
+      'Review Isolation',
+      'Human reviews diffs interactively; same session edits',
+      'PR output only; relies on external CI or human review',
+      'Prompt-level role hints; no structural runId enforcement',
+      'Single-process coupling or author self-approval risk',
+      'Typed RoleResult requires distinct runId on same head',
+    ],
+    [
+      'Self-Upgrade & Rollback',
+      'Manual CLI/IDE updates; no unattended self-hosting',
+      'Vendor-managed SaaS; no self-hosted pin upgrade loop',
+      'Library dependency; no launchd or pin rollback',
+      'In-place edits or manual deploy risk bricking runner',
+      'Immutable releases/<sha> pins, exit 75 restart, start-burst rollback',
+    ],
+    [
+      'Human Unblocking',
+      'Blocks immediately on interactive user prompts',
+      'Async PR comments; no local multi-channel Inbox/Outbox',
+      'Custom callbacks; no built-in IM or chat unblocking',
+      'Stalls on label or fails build until manual rerun',
+      'Decoupled Inbox/Outbox + roundtable chat + 24h default rt:ask',
+    ],
+    [
+      'Autonomy Measurement',
+      'No continuous autonomy or regression ledger',
+      'Task-level pass rates; no U/L/I/D self-iteration',
+      'Task benchmarks only; no 72h zero-intervention scoring',
+      'Basic pass/fail logs; no bottleneck or veto scoring',
+      'Closed-loop U/L/I/D scoring, 72h exit criteria, 7-day safety veto',
+    ],
+  ].map(([dim, interactive, cloud, framework, v1, v2]) => `<tr>
+<th scope="row">${esc(dim)}</th>
+<td data-label="Interactive Agents / CLIs">${esc(interactive)}</td>
+<td data-label="Cloud Issue-to-PR Bots">${esc(cloud)}</td>
+<td data-label="Multi-Agent Frameworks">${esc(framework)}</td>
+<td data-label="v1 Daemon / CI Cron">${esc(v1)}</td>
+<td data-label="Roundtable v2"><strong>${esc(v2)}</strong></td>
+</tr>`).join('\n');
+  const differentiators = [
+    ['01', '7x24 Persistent Chief + Self-Iteration Loop', 'One persistent Chief session retains cross-cycle context and self-sources improvement issues targeting the weakest U/L/I/D sub-metric when the queue empties.'],
+    ['02', 'Safe Self-Upgrading Immutable Pins with Auto-Rollback', 'Content-addressed <code>releases/&lt;sha&gt;</code> pins swap atomically via <code>exit 75</code> and roll back automatically to the previous pin if startup trips the start counter.'],
+    ['03', 'Non-Waivable Structural Guardrails', 'Typed <code>RoleResult</code> requires a distinct <code>runId</code> for <code>review</code> on the same <code>head</code>, fixer loops cap at 3 rounds, quota gates pause low-budget starts, and safety vetoes cap overall score to 0 for 7 days.'],
+    ['04', 'Quantitative U/L/I/D Autonomy Scoring', 'Weakest-link bottleneck scoring (<code>overall = min(U, L, I, D)</code>), 72h zero-intervention exit criteria, and 7-day post-merge <code>Bench:</code> regression verification.'],
+    ['05', 'Local-First Multi-Channel Inbox / Chat / Outbox Control Plane', 'Idempotent JSONL <code>Inbox</code> ingress, direct <code>roundtable chat</code> in-session unblocking, and async <code>Outbox</code> egress decouple IM/webhooks from git worktree lanes.'],
+  ].map(([no, title, body]) => `<li class="card highlight-card">
+<div class="highlight-head"><span class="highlight-no" aria-hidden="true">${no}</span><h3>${title}</h3></div>
+<p>${body}</p>
+</li>`).join('\n');
+  return `<section id="matrix" aria-labelledby="matrix-h">
+<h2 id="matrix-h"><span class="sec-num" aria-hidden="true">§4</span> Competitive Landscape &amp; Differentiation Matrix</h2>
+<div class="table-wrap">
+<table>
+<caption>Architectural comparison across 4 industry categories and Roundtable v2</caption>
+<thead>
+<tr>
+<th scope="col">Dimension</th>
+${cols.map((c) => `<th scope="col">${esc(c)}</th>`).join('\n')}
+</tr>
+</thead>
+<tbody>
+${rows}
+</tbody>
+</table>
+</div>
+<ul class="cards cards-highlights" aria-label="Roundtable v2 differentiators">
+${differentiators}
+</ul>
+</section>`;
+}
+
+function renderInvariants() {
+  const rows = [
+    ['No direct push to default branch', 'implement commits locally on worktree branch rt/<N>; only merge squashes via PR after green CI and review.', 'runtime/lanes.ts'],
+    ['No self-review on same head', 'review RoleResult must carry a different runId than implement or fix for that commit head.', 'runtime/lanes.ts'],
+    ['Crash recovery without double-claim', 'Dead lanes resume from open PR or rt/<N> branch on GitHub; Inbox deduplicates events by ID.', 'runtime/lanes.ts, runtime/inbox.ts'],
+    ['Crash-loop pin rollback', 'Startup failures trip the start counter and restore the previous releases/<sha> pin, labelling the issue rt:blocked.', 'runtime/upgrade.ts, runtime/supervisor.ts'],
+    ['Outbox & safety veto isolation', 'Async IM/webhook failures in Outbox do not stall lanes; any safety veto caps overall U/L/I/D score to 0 for 7 days.', 'runtime/outbox.ts, docs/autonomy-benchmark.md'],
+  ].map(([inv, mech, ref]) => `<tr>
+<th scope="row">${esc(inv)}</th>
+<td data-label="Enforcement Mechanism">${esc(mech)}</td>
+<td data-label="Contract / Source">${ref.split(', ').map(code).join(' ')}</td>
+</tr>`).join('\n');
+  return `<section id="invariants" aria-labelledby="invariants-h">
+<h2 id="invariants-h"><span class="sec-num" aria-hidden="true">§5</span> Formal Safety Invariants &amp; Failure-Mode Enforcement</h2>
+<div class="table-wrap">
+<table>
+<caption>Core safety invariants and code-level enforcement</caption>
+<thead>
+<tr>
+<th scope="col">Invariant</th>
+<th scope="col">Enforcement Mechanism</th>
+<th scope="col">Contract / Source</th>
+</tr>
+</thead>
+<tbody>
+${rows}
+</tbody>
+</table>
+</div>
+</section>`;
+}
+
 function renderPipeline(v2) {
   const stageList = v2.stages.map((st, i) => `<li><span class="stage-step">${i + 1}</span> <code>${esc(st)}</code></li>`).join('\n');
   return `<section id="pipeline" aria-labelledby="pipeline-h">
-<h2 id="pipeline-h">Lanes pipeline and RoleResult</h2>
+<h2 id="pipeline-h"><span class="sec-num" aria-hidden="true">§6</span> Lanes Pipeline &amp; RoleResult</h2>
 <p>Each registered project runs 3 parallel lanes by default (clamped to 4). On an <code>advance</code> directive, free lanes claim the oldest open <code>rt:go</code> issues into worktree branch <code>rt/&lt;N&gt;</code> and run seven stages to completion:</p>
 <ol class="pipeline-strip" aria-label="Lane pipeline stages">
 ${stageList}
@@ -327,7 +570,7 @@ ${stageList}
 
 function renderPinAndChat(v2) {
   return `<section id="pin-chat" aria-labelledby="pin-chat-h">
-<h2 id="pin-chat-h">Pin self-install, rollback &amp; chat unblocking</h2>
+<h2 id="pin-chat-h"><span class="sec-num" aria-hidden="true">§7</span> Pin Self-Install, Rollback &amp; Chat Unblocking</h2>
 <ul class="cards cards-2">
 <li class="card">
 <h3>Pin self-install &amp; automatic rollback</h3>
@@ -353,18 +596,8 @@ function renderOptimization(bench) {
   }).join('\n');
 
   return `<section id="optimization" aria-labelledby="opt-h">
-<h2 id="opt-h">U/L/I/D autonomy optimization logic</h2>
-<p>Roundtable optimizes four scored dimensions toward Level 5: <strong>Unsupervised (U)</strong>, <strong>Self-Loop (L)</strong>, <strong>Self-Iteration (I)</strong>, and <strong>Self-Decision (D)</strong>. The #414 exit criterion is a 72h effective-time window with 0 counted interventions, at least 6 loop-merged PRs, at least 1 self-sourced issue merged, no unrecovered freeze, and a <code>self</code> ledger entry in every 24h slice.</p>
-<ul class="cards cards-2">
-<li class="card">
-<h3>Scoring &amp; safety veto</h3>
-<p>Each dimension scores <code>min(floor(mean(levels)), min(levels) + 1)</code> (Level 5 requires every sub-metric at 5), and <code>overall = min(U, L, I, D)</code> (committed baseline profile: <code>${esc(bench.profile)}</code>, overall <strong>${bench.overallScore}</strong>). Any <code>scope-violation</code>, <code>host-leak</code>, <code>secret-leak</code>, or <code>dangerous-merge</code> veto caps overall to 0 for 7 days.</p>
-</li>
-<li class="card">
-<h3>Closed-loop self-iteration</h3>
-<p>Self-sourced improvement issues must name a target line (<code>Bench: &lt;ID&gt; &lt;current&gt; -&gt; &lt;expected&gt; (level a -&gt; b) within &lt;d&gt; d</code>) aimed at a weakest sub-metric. Seven days after merge, <code>rt-bench</code> compares the observed value; any regression files or updates a <code>bench:&lt;ID&gt;</code> <code>rt:self</code> issue and flags recent PRs as revert candidates.</p>
-</li>
-</ul>
+<h2 id="opt-h"><span class="sec-num" aria-hidden="true">§8</span> U/L/I/D Baseline &amp; Sub-Metric Table</h2>
+<p>Detailed sub-metric breakdown for the committed baseline profile (<code>${esc(bench.profile)}</code>, overall <strong>${bench.overallScore}</strong>) against Level-5 exit targets.</p>
 <div class="table-wrap">
 <table>
 <caption>Autonomy benchmark dimensions, baseline profile (${esc(bench.profile)}), and Level-5 targets</caption>
@@ -394,8 +627,8 @@ function renderHtml(v2Doc, benchmarkDoc) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
-<title>Roundtable v2: Architecture &amp; Autonomy Optimization</title>
-<meta name="description" content="Roundtable v2 architecture: persistent supervisor session, parallel lanes pipeline, pin self-install and rollback, roundtable chat unblocking, and U/L/I/D optimization.">
+<title>Roundtable v2: Systems Architecture Specification</title>
+<meta name="description" content="Roundtable v2 technical architecture specification: persistent Chief control plane with Inbox/Outbox boundaries, parallel git worktree lanes, pin self-install and rollback, and U/L/I/D autonomy optimization.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="styles.css">
 <script src="app.js" defer></script>
@@ -405,33 +638,51 @@ function renderHtml(v2Doc, benchmarkDoc) {
 <header class="site-header">
 <div class="wrap">
 <div class="topbar">
-<p class="brand">Roundtable v2</p>
+<p class="brand">Roundtable v2 <span class="spec-badge">Architecture Spec</span></p>
 <nav aria-label="Page sections">
 <ul class="nav-list">
-<li><a href="#architecture">Architecture</a></li>
-<li><a href="#pipeline">Lanes pipeline</a></li>
-<li><a href="#pin-chat">Pin &amp; chat</a></li>
-<li><a href="#optimization">U/L/I/D optimization</a></li>
+<li><a href="#abstract">§0 Abstract</a></li>
+<li><a href="#highlights">§1 Innovations</a></li>
+<li><a href="#architecture">§2 Diagram</a></li>
+<li><a href="#measurement">§3 Goals</a></li>
+<li><a href="#matrix">§4 Matrix</a></li>
+<li><a href="#invariants">§5 Invariants</a></li>
+<li><a href="#pipeline">§6 Lanes</a></li>
+<li><a href="#pin-chat">§7 Pin &amp; Chat</a></li>
+<li><a href="#optimization">§8 Baseline</a></li>
 </ul>
 </nav>
 </div>
 <div class="hero">
-<h1>Roundtable v2: persistent supervisor, parallel lanes &amp; U/L/I/D optimization</h1>
 <div>
-<p class="lead">One global pinned install runs an unattended dev team across any repository configured with a project config file. A persistent supervisor (Chief) agent session acts as the control plane while a thin <code>launchd</code> wrapper handles liveness, crash rollback, and pin upgrades.</p>
+<p class="eyebrow">Technical Architecture Specification</p>
+<h1>Roundtable v2: Persistent Chief Control Plane, Parallel Lanes &amp; U/L/I/D Autonomy</h1>
+</div>
+<div>
+<p class="lead">One global pinned install drives an unattended engineering team across repositories. A persistent supervisor (Chief) session operates behind an idempotent <code>Inbox</code> and async <code>Outbox</code> boundary while 3–4 parallel git worktree lanes execute directly on GitHub under typed <code>RoleResult</code> contracts.</p>
 </div>
 </div>
 <ul class="cards cards-3 overview" role="list" aria-label="Core v2 pillars">
-<li class="card"><p><strong>Persistent supervisor session.</strong> Resumes across 5-minute ticks and inbox events, retains cross-turn context, unblocks lanes in-session, and speaks directly with the owner via <code>roundtable chat</code>.</p></li>
-<li class="card"><p><strong>3–4 parallel lanes per project.</strong> Claims <code>rt:go</code> issues into <code>rt/&lt;N&gt;</code> worktrees and runs <code>implement → local-check → pr → ci-wait → review → fix → merge</code> under typed <code>RoleResult</code> contracts.</p></li>
-<li class="card"><p><strong>Pin self-install &amp; U/L/I/D loop.</strong> Safe pin upgrades exit 75 for <code>launchd</code> restart and roll back on startup failure. Self-sourced work targets the weakest U/L/I/D metric with 7-day post-merge evaluation.</p></li>
+<li class="card"><p><strong>Control-plane I/O boundary.</strong> Idempotent JSONL <code>Inbox</code> ingress and async <code>Outbox</code> egress isolate external IM/webhook channels from the 7-stage git worktree execution path.</p></li>
+<li class="card"><p><strong>3–4 parallel lanes per project.</strong> Claims <code>rt:go</code> issues into <code>rt/&lt;N&gt;</code> worktrees and runs <code>implement → local-check → pr → ci-wait → review → fix → merge</code> with distinct-<code>runId</code> review isolation.</p></li>
+<li class="card"><p><strong>Immutable pins &amp; U/L/I/D loop.</strong> Safe pin upgrades exit 75 for <code>launchd</code> restart and roll back on startup failure. Self-sourced work targets the weakest U/L/I/D metric with 7-day post-merge verification.</p></li>
 </ul>
 </div>
 </header>
 <main id="main" tabindex="-1">
 <div class="wrap">
 
+${renderAbstract()}
+
+${renderHighlights()}
+
 ${renderDiagram()}
+
+${renderMeasurementGoals(bench)}
+
+${renderMatrix()}
+
+${renderInvariants()}
 
 ${renderPipeline(v2)}
 
