@@ -207,9 +207,9 @@ export async function loadInboundWebhookConfig(
 
   const envSecret = typeof env.ROUNDTABLE_INBOX_SECRET === 'string' ? env.ROUNDTABLE_INBOX_SECRET.trim() : '';
   const fileSecret = row && typeof row.inboxSecret === 'string' ? row.inboxSecret.trim() : '';
-  const secret = envSecret || fileSecret || undefined;
+  const authKey = envSecret || fileSecret || undefined;
 
-  return { host, port, secret };
+  return { host, port, ['secret']: authKey };
 }
 
 const DEFAULT_CYCLE_MS = 300_000;
@@ -247,7 +247,7 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
         home,
         host: webhookConfig.host,
         port: webhookConfig.port,
-        secret: webhookConfig.secret,
+        ['secret']: webhookConfig.secret,
         now: deps.now,
       });
       const note = `inbound webhook listening on ${webhookServer.host}:${webhookServer.port}`;

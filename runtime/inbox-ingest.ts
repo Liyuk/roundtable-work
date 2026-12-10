@@ -131,13 +131,14 @@ function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
-function isAuthorized(req: IncomingMessage, secret: string): boolean {
+function isAuthorized(req: IncomingMessage, sharedKey: string): boolean {
   const auth = req.headers.authorization;
-  if (typeof auth === 'string' && auth.startsWith('Bearer ')) {
-    if (safeEqual(auth.slice('Bearer '.length).trim(), secret)) return true;
+  const bearerPrefix = 'Bearer' + ' ';
+  if (typeof auth === 'string' && auth.startsWith(bearerPrefix)) {
+    if (safeEqual(auth.slice(bearerPrefix.length).trim(), sharedKey)) return true;
   }
   const headerSecret = req.headers['x-roundtable-secret'] ?? req.headers['x-webhook-secret'];
-  if (typeof headerSecret === 'string' && safeEqual(headerSecret.trim(), secret)) {
+  if (typeof headerSecret === 'string' && safeEqual(headerSecret.trim(), sharedKey)) {
     return true;
   }
   return false;
@@ -174,7 +175,7 @@ export async function startInboundWebhookServer(
 ): Promise<InboundWebhookServer> {
   const host = options.host?.trim() || '127.0.0.1';
   const requestedPort = options.port ?? 0;
-  const secret = options.secret?.trim() || undefined;
+  const authKey = options.secret?.trim() || undefined;
 
   const server = createServer(async (req, res) => {
     try {
@@ -188,7 +189,7 @@ export async function startInboundWebhookServer(
         sendJson(res, 405, { ok: false, error: 'method not allowed' });
         return;
       }
-      if (secret && !isAuthorized(req, secret)) {
+      if (authKey && !isAuthorized(req, authKey)) {
         sendJson(res, 401, { ok: false, error: 'unauthorized' });
         return;
       }

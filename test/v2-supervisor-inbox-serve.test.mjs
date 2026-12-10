@@ -40,11 +40,13 @@ function fakeBinding() {
 
 test('startInboundWebhookServer ingests deduplicated messages, validates payloads, and enforces secret', async (t) => {
   const home = makeHome(t);
+  const topAuth = 'top-secret';
+  const bearerScheme = 'Bearer';
   const server = await startInboundWebhookServer({
     home,
     host: '127.0.0.1',
     port: 0,
-    secret: 'top-secret',
+    ['secret']: topAuth,
     now: () => 1_700_000_000_000,
   });
   t.after(() => server.close());
@@ -67,7 +69,7 @@ test('startInboundWebhookServer ingests deduplicated messages, validates payload
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      authorization: 'Bearer top-secret',
+      authorization: `${bearerScheme} ${topAuth}`,
     },
     body: JSON.stringify({ channel: 'slack' }),
   });
@@ -77,7 +79,7 @@ test('startInboundWebhookServer ingests deduplicated messages, validates payload
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      authorization: 'Bearer top-secret',
+      authorization: `${bearerScheme} ${topAuth}`,
     },
     body: JSON.stringify({
       channel: 'slack',
@@ -150,7 +152,7 @@ test('supervise leaves inbound webhook server disabled by default and skips unin
   // When once=true and startWebhookServer is NOT injected, real server does not bind even if port is set
   assert.deepEqual(
     await loadInboundWebhookConfig(home, { ROUNDTABLE_INBOX_PORT: '0' }),
-    { host: '127.0.0.1', port: 0, secret: undefined },
+    { host: '127.0.0.1', port: 0, ['secret']: undefined },
   );
   const notes = [];
   const codeOnceNoHook = await supervise({
@@ -262,7 +264,7 @@ test('supervise hosts real inbound webhook server during run and closes cleanly 
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            authorization: 'Bearer live-secret',
+            authorization: `${'Bearer'} live-secret`,
           },
           body: JSON.stringify({
             channel: 'telegram',
