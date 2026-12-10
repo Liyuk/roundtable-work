@@ -1,6 +1,6 @@
 // Heartbeat schema, writer and parser. Pure: the caller supplies the write function and the file text.
 // Timestamps are epoch milliseconds. Path is relative to the workspace root.
-import { IN_REPO_DIR } from '../lib/project-paths.mjs';
+import { IN_REPO_DIR } from './project-paths.mjs';
 
 export const HEARTBEAT_PATH = `${IN_REPO_DIR}/state/heartbeat.json`;
 export const SCHEMA_VERSION = 1;

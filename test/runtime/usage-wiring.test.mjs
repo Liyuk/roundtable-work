@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { ADAPTERS, selectAdapter } from '../../runtime/lib/agent-adapter.mjs';
 import { parseUsage } from '../../runtime/lib/usage-parse.mjs';
 import { loadUsageLedger, recordUsageRow } from '../../runtime/lib/usage-ledger.mjs';
-import { watchdog } from '../../runtime/supervisor/watchdog.mjs';
 import { fixMain } from '../../scripts/rt-entry.mjs';
 
 const ROUTING = fileURLToPath(new URL('./routing-fixture.json', import.meta.url));
@@ -68,20 +67,6 @@ test('rt-fix: without RT_ISSUE no usage row is recorded and nothing is written u
   const env = { PATH: `${bin}:${process.env.PATH}` };
   assert.equal(await fixMain(['--workspace', workspace, '--task', TASK, '--routing', ROUTING, '--config', await dispatchTable(dir)], { env, ...sinks() }), 0);
   await assert.rejects(access(join(workspace, '.roundtable', 'state')), { code: 'ENOENT' });
-});
-
-test('watchdog: tokens-no-commit fires from usage rows persisted by a launch, loaded by the caller', async () => {
-  const workRoot = await tempDir();
-  await mkdir(join(workRoot, 'state'));
-  const row = { issue: '336', role: 'developer', model: 'm', harness: 'codex', usageKnown: true, cachedInputTokens: 0, wallMs: 1, at: NOW };
-  await recordUsageRow(workRoot, { ...row, inputTokens: 499000, outputTokens: 1000 });
-  await recordUsageRow(workRoot, { ...row, inputTokens: 100, outputTokens: 7 });
-  const ledger = await loadUsageLedger(workRoot, '336');
-  const heartbeat = { ok: true, value: { daemon: { lastCycleAt: NOW }, frontChief: { lastTurnAt: NOW } } };
-  const events = [{ type: 'commit', at: NOW - 60000, sha: 'c0' }];
-  const findings = watchdog({ snapshot: { heartbeat, sinceLastMaterialProgressMs: 0 }, now: NOW, config: { events, ledger, issue: '336' } });
-  const [finding] = findings.filter((f) => f.rule === 'budget-overflow');
-  assert.equal(finding.evidence.spent, 499000 + 1000 + 100 + 7);
 });
 
 test('ADAPTERS.pi and ADAPTERS.codex expose parseUsage that matches the module function', () => {

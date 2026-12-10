@@ -10,7 +10,7 @@ import { routeCard } from '../../runtime/lib/decision-cards.mjs';
 import { ASK_CATEGORIES } from '../../runtime/lib/machine.mjs';
 import { cycleSteps } from '../../runtime/lib/daemon-loop.mjs';
 import { openTimers } from '../../runtime/lib/event-timers.mjs';
-import { HEARTBEAT_PATH, writeHeartbeat } from '../../runtime/supervisor/heartbeat.mjs';
+import { HEARTBEAT_PATH, writeHeartbeat } from '../../runtime/lib/heartbeat.mjs';
 
 const NOW = 1_700_000_000_000;
 const OWNER = 'owner-login';
