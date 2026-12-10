@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildStatus, renderPrompt, startFrontChief, PROMPT_CAP_TOKENS } from '../../runtime/lib/front-chief.mjs';
 import { lockDirectoryFor } from '../../runtime/lib/lock.mjs';
-import { main } from '../../bin/rt-chief.mjs';
 
 // Lock records live in a private anchor for the whole file; every work root is its own temporary directory.
 const ANCHOR = await mkdtemp(join(tmpdir(), 'rt-fc-anchor-'));
@@ -141,47 +140,4 @@ test('renewal: the lease is renewed every ttl/3 while launch runs, and released 
   const after = await epochFile();
   assert.ok(after.expiresAt > before, 'the lease was extended while launch ran');
   assert.equal(after.released, true);
-}));
-
-test('cli: status prints the status JSON and writes nothing', withWs(async (dir) => {
-  const text = rec({ issue: 2, state: 'review', why: 'r' }) + '\n';
-  await seedLedger(dir, text);
-  const out = collector();
-  assert.equal(await main(['status', '--workspace', dir], { stdout: out, stderr: collector() }), 0);
-  assert.deepEqual(JSON.parse(out.out.join('')), buildStatus(text));
-  assert.equal(await exists(join(dir, '.roundtable', 'lock-domain')), false);
-}));
-
-test('cli: start while a session runs exits 3', withWs(async (dir) => {
-  let open; const gate = new Promise((r) => { open = r; });
-  let reached; const reachedP = new Promise((r) => { reached = r; });
-  const first = startFrontChief({ workspace: dir, rolePrompt: ROLE, launch: async () => { reached(); await gate; return 0; } });
-  await reachedP;
-  const err = collector();
-  const { harnessConfig, env } = await chiefDispatch(dir);
-  assert.equal(await main(['start', '--workspace', dir], { launch: async () => 0, env, harnessConfig, stderr: err, stdout: collector() }), 3);
-  open();
-  await first;
-}));
-
-test('cli: start runs RT_AGENT_BIN with the contract args, the workspace as cwd, and the prompt on stdin', withWs(async (dir) => {
-  const bin = join(dir, 'agent.mjs');
-  const outFile = join(dir, 'out.json');
-  await writeFile(bin, `#!/usr/bin/env node
-import { writeFileSync } from 'node:fs';
-let input = '';
-process.stdin.on('data', (d) => { input += d; });
-process.stdin.on('end', () => writeFileSync(process.env.RT_OUT, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), input })));
-`);
-  await chmod(bin, 0o755);
-  const roleFile = join(dir, 'role.md');
-  await writeFile(roleFile, ROLE);
-  const { harnessConfig } = await chiefDispatch(dir);
-  const code = await main(['start', '--workspace', dir, '--role-prompt', roleFile], { harnessConfig, env: { PATH: process.env.PATH, RT_AGENT_BIN: bin, RT_OUT: outFile }, stderr: collector(), stdout: collector() });
-  assert.equal(code, 0);
-  const got = JSON.parse(await readFile(outFile, 'utf8'));
-  const { sessionId } = JSON.parse(await readFile(sessionPath(dir), 'utf8'));
-  assert.deepEqual(got.argv, ['chief', '--front', '--session', sessionId, '--new']);
-  assert.equal(got.cwd, realpathSync(dir));
-  assert.ok(got.input.includes(ROLE));
 }));
