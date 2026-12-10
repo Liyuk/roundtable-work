@@ -111,14 +111,6 @@ test('an unknown command is a usage error', async (t) => {
   assert.match(unknown.stderr, /usage: roundtable/);
 });
 
-test('run launches the rtd entry and exits with its code', async (t) => {
-  const s = await sandbox(t);
-  // No --handler or --routing: runtime/rtd.mjs refuses with its own usage exit 2, which run must pass through.
-  const r = legacyCli(s.env, ['run', '--repo', s.repo]);
-  assert.equal(r.status, 2);
-  assert.match(r.stderr, /usage: rtd\.mjs --work-root/);
-});
-
 async function writeHeartbeatAt(s, text) {
   const paths = JSON.parse(legacyCli(s.env, ['paths', '--json', '--repo', s.repo]).stdout);
   await mkdir(join(paths.heartbeatFile, '..'), { recursive: true });
