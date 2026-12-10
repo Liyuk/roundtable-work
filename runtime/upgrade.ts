@@ -1,6 +1,6 @@
 /** Pin upgrade one-shot and rollback helpers — D14. */
-import { access, mkdir, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { access, mkdir, readdir, readFile, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { constants, type Dirent } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
@@ -15,6 +15,8 @@ export const STARTS_JOURNAL = 'starts.jsonl';
 export const START_LIMIT_HOUR_MS = 3_600_000;
 /** launchd has no StartLimitBurst; the 6th start within an hour triggers rollback. */
 export const LAUNCHD_START_BURST = 5;
+export const DEFAULT_KEEP_RECENT_RELEASES = 5;
+const SHA_RELEASE_RE = /^[0-9a-f]{40}$/i;
 
 export function upgradeJournalId(sha: string): string {
   return `upgrade:${sha}`;
@@ -141,11 +143,72 @@ export async function pinInstallIsCurrent(releasesRoot: string, sha: string): Pr
   return (await currentSymlinkSha(releasesRoot)) === sha;
 }
 
+export type PruneOldReleasesOptions = {
+  keepRecent?: number;
+};
+
+/** Remove older 40-char hex SHA release directories beyond `keepRecent`, preserving `current`, `active`, `previous`, and non-SHA entries. */
+export async function pruneOldReleases(
+  releasesRoot: string,
+  { keepRecent = DEFAULT_KEEP_RECENT_RELEASES }: PruneOldReleasesOptions = {},
+): Promise<string[]> {
+  let entries: Dirent[];
+  try {
+    entries = await readdir(releasesRoot, { withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+    throw err;
+  }
+
+  const protectedShas = new Set<string>();
+  const currentSha = await currentSymlinkSha(releasesRoot);
+  if (currentSha) protectedShas.add(currentSha);
+  const activeSha = await readActiveSha(releasesRoot);
+  if (activeSha) protectedShas.add(activeSha);
+  const previousSha = await readPreviousSha(releasesRoot);
+  if (previousSha) protectedShas.add(previousSha);
+
+  const candidates: Array<{ name: string; mtimeMs: number }> = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    if (!SHA_RELEASE_RE.test(entry.name)) continue;
+    if (protectedShas.has(entry.name)) continue;
+    try {
+      const info = await stat(join(releasesRoot, entry.name));
+      candidates.push({ name: entry.name, mtimeMs: info.mtimeMs });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+      throw err;
+    }
+  }
+
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name));
+  const keepCount = Number.isFinite(keepRecent) ? Math.max(0, Math.floor(keepRecent)) : DEFAULT_KEEP_RECENT_RELEASES;
+  const toRemove = candidates.slice(keepCount);
+
+  const removed: string[] = [];
+  for (const { name } of toRemove) {
+    await rm(join(releasesRoot, name), { recursive: true, force: true });
+    removed.push(name);
+  }
+  return removed;
+}
+
+async function pruneOldReleasesBestEffort(releasesRoot: string): Promise<void> {
+  try {
+    await pruneOldReleases(releasesRoot);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`pruneOldReleases(${releasesRoot}) failed: ${message}`);
+  }
+}
+
 export async function activateInstalledPin(releasesRoot: string, sha: string): Promise<void> {
   const prior = await readActiveSha(releasesRoot);
   if (prior && prior !== sha) await writePreviousSha(releasesRoot, prior);
   await writeActiveSha(releasesRoot, sha);
   await swapCurrentSymlink(releasesRoot, sha);
+  await pruneOldReleasesBestEffort(releasesRoot);
 }
 
 async function runGit(
@@ -298,6 +361,7 @@ export async function runUpgradeOneShot(deps: UpgradeRunDeps): Promise<'upgraded
       await writePreviousSha(deps.releasesRoot, deps.pinnedSha);
       await writeActiveSha(deps.releasesRoot, head);
       await swapCurrentSymlink(deps.releasesRoot, head);
+      await pruneOldReleasesBestEffort(deps.releasesRoot);
       outcome = 'upgraded';
     } catch (err) {
       if (await installDirExists(destDir)) {
