@@ -58,7 +58,7 @@ Rules, all fail-closed (an error names the role or file and nothing is started):
 
 Native roles on Claude Code. When `mainSession` is `claude-code`, a native role is launched by the Claude Code native subagent adapter, `runtime/lib/claude-code-native.mjs`, through `nativeLaunch` in `runtime/lib/harness.mjs`. It returns a subagent spec `{ role, model, prompt }` and spawns no process. The model comes from the role's family in the settings table (`families`: `design` for `chief` and `researcher`, `execution` for the rest), mapped to a concrete model family by `FAMILY_MODEL` in the adapter. A native row may set its own `model` family, which wins over the family default; that override is accepted only under `claude-code` and never names a harness. A dispatch row is refused by the adapter. `nativeLaunch` fails closed unless the host reports native subagent capability (`{ nativeSubagents: true }`).
 
-The repo default (`runtime/harness.config.json`) is `defaultMode: native` with no dispatch rows: every role runs in the main session. The example `examples/operator/harness.json` declares today's all-roles-on-pi behaviour as explicit dispatch on `pi`, with placeholder model ids. The force-pin `RT_FORCE_HARNESS=pi` in `host/config.env.example` is equivalent to that declaration.
+The repo default (`runtime/harness.config.json`) is `defaultMode: native` with no dispatch rows: every role runs in the main session.
 
 ## Model families
 
