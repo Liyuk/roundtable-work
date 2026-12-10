@@ -7,7 +7,7 @@ import { readJsonlJournal } from './inbox.ts';
 import type { LaneForge } from './lanes.ts';
 import { dataRoot } from './registry.ts';
 
-export type InboxEntryKind = 'block' | 'ask';
+export type InboxEntryKind = 'block' | 'ask' | 'message';
 export type InboxEntryStatus = 'pending' | 'resolved';
 
 export type SupervisorInboxResolution = {
@@ -27,6 +27,9 @@ export type SupervisorNotice = {
   title?: string;
   reason?: string;
   ask?: Ask;
+  channel?: string;
+  sender?: string;
+  externalId?: string;
   createdAt: string;
   resolution?: SupervisorInboxResolution;
   appliedAt?: string;
@@ -40,6 +43,9 @@ export type EnqueueNotice = {
   title?: string;
   reason?: string;
   ask?: Ask;
+  channel?: string;
+  sender?: string;
+  externalId?: string;
   createdAt?: string;
 };
 
@@ -174,8 +180,22 @@ function createStore(file: string | null, initial: JournalLine[], nowMs: () => n
     path: file,
 
     enqueue(input) {
-      const existing = list({ status: 'pending', kind: input.kind, issue: input.issue, slug: input.slug })[0];
-      if (existing) return existing;
+      if (input.externalId) {
+        for (const id of order) {
+          const hit = entries.get(id);
+          if (
+            hit
+            && hit.externalId === input.externalId
+            && (!input.channel || !hit.channel || hit.channel === input.channel)
+          ) {
+            return cloneNotice(hit);
+          }
+        }
+      }
+      if (input.kind !== 'message') {
+        const existing = list({ status: 'pending', kind: input.kind, issue: input.issue, slug: input.slug })[0];
+        if (existing) return existing;
+      }
       const at = input.createdAt ?? new Date(nowMs()).toISOString();
       const nextSeq = seq + 1;
       const id = `${input.kind}:${input.slug ?? 'default'}:${input.issue}:${nextSeq}`;
@@ -189,6 +209,9 @@ function createStore(file: string | null, initial: JournalLine[], nowMs: () => n
         ...(input.title ? { title: input.title } : {}),
         ...(input.reason ? { reason: input.reason } : {}),
         ...(input.ask ? { ask: { ...input.ask, options: [...input.ask.options] } } : {}),
+        ...(input.channel ? { channel: input.channel } : {}),
+        ...(input.sender ? { sender: input.sender } : {}),
+        ...(input.externalId ? { externalId: input.externalId } : {}),
         createdAt: at,
       };
       appendRecord({ type: 'enqueue', entry });
