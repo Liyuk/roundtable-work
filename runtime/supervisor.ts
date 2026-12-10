@@ -4,6 +4,11 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import { openInbox, type InboxRow } from './inbox.ts';
+import {
+  startInboundWebhookServer,
+  type InboundWebhookServer,
+  type InboundWebhookServerOptions,
+} from './inbox-ingest.ts';
 import { displayStage, runProjectCycle, type LaneForge } from './lanes.ts';
 import { createDefaultOutboxSink, type WebhookFetch } from './outbox.ts';
 import { loadProjectConfig } from './project-config.ts';
@@ -152,10 +157,149 @@ export type SuperviseDeps = {
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
   outbox?: OutboxSink;
   fetch?: WebhookFetch;
+  inboundWebhook?: boolean | {
+    host?: string;
+    port?: number;
+    secret?: string;
+    maxBytes?: number;
+  };
+  startWebhookServer?: (options: InboundWebhookServerOptions) => Promise<InboundWebhookServer>;
+  onWebhookServerReady?: (server: InboundWebhookServer) => void | Promise<void>;
 };
 
 const DEFAULT_CYCLE_MS = 300_000;
 const DEFAULT_HEARTBEAT_MS = 6 * 60 * 60 * 1000;
+
+type SleepController = {
+  wait: (ms: number) => Promise<void>;
+  wake: () => void;
+  consumePending: () => void;
+  dispose: () => void;
+};
+
+function createSleepController(customSleep?: (ms: number) => Promise<void>): SleepController {
+  let pendingWake = false;
+  let disposed = false;
+  let currentTimer: ReturnType<typeof setTimeout> | null = null;
+  let currentWake: (() => void) | null = null;
+
+  return {
+    consumePending() {
+      pendingWake = false;
+    },
+    wake() {
+      if (disposed) return;
+      if (currentWake) {
+        const trigger = currentWake;
+        currentWake = null;
+        pendingWake = false;
+        trigger();
+        return;
+      }
+      pendingWake = true;
+    },
+    async wait(ms: number) {
+      if (disposed) return;
+      if (pendingWake) {
+        pendingWake = false;
+        return;
+      }
+      if (customSleep) {
+        await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const cleanup = () => {
+            if (currentWake === onWake) currentWake = null;
+          };
+          const onWake = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve();
+          };
+          currentWake = onWake;
+          customSleep(ms).then(
+            () => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              resolve();
+            },
+            (err) => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              reject(err);
+            },
+          );
+        });
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          if (currentWake === onWake) currentWake = null;
+          if (currentTimer === timer) currentTimer = null;
+          resolve();
+        }, ms);
+        const onWake = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (currentWake === onWake) currentWake = null;
+          if (currentTimer === timer) currentTimer = null;
+          resolve();
+        };
+        currentTimer = timer;
+        currentWake = onWake;
+      });
+    },
+    dispose() {
+      disposed = true;
+      pendingWake = false;
+      if (currentTimer !== null) {
+        clearTimeout(currentTimer);
+        currentTimer = null;
+      }
+      if (currentWake !== null) {
+        const trigger = currentWake;
+        currentWake = null;
+        trigger();
+      }
+    },
+  };
+}
+
+function resolveInboundWebhookConfig(
+  deps: SuperviseDeps,
+  env: NodeJS.ProcessEnv,
+): { host: string; port: number; secret?: string; maxBytes?: number } | null {
+  if (deps.inboundWebhook === false) return null;
+  const envPortRaw = env.ROUNDTABLE_INBOX_PORT?.trim();
+  const enabled = Boolean(deps.inboundWebhook || deps.startWebhookServer || envPortRaw);
+  if (!enabled) return null;
+
+  const cfg = typeof deps.inboundWebhook === 'object' && deps.inboundWebhook !== null
+    ? deps.inboundWebhook
+    : {};
+  const host = cfg.host ?? (env.ROUNDTABLE_INBOX_HOST?.trim() || '127.0.0.1');
+  let port = cfg.port ?? 0;
+  if (cfg.port === undefined && envPortRaw) {
+    const parsedPort = Number(envPortRaw);
+    if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+      throw new Error(`invalid ROUNDTABLE_INBOX_PORT "${envPortRaw}"`);
+    }
+    port = parsedPort;
+  }
+  const secret = cfg.secret ?? (env.ROUNDTABLE_INBOX_SECRET?.trim() || undefined);
+  return {
+    host,
+    port,
+    ...(secret !== undefined ? { ['secret']: secret } : {}),
+    ...(cfg.maxBytes !== undefined ? { maxBytes: cfg.maxBytes } : {}),
+  };
+}
 
 /**
  * Liveness and pin-upgrade wrapper around the persistent supervisor session.
@@ -172,63 +316,89 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
       return rollbackPending(deps, home, startsAt);
     }
   }
-  const sleep = deps.sleep ?? ((ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); }));
+  const sleepController = createSleepController(deps.sleep);
   const session = deps.session ?? createDefaultSupervisorSession(deps, home);
   const cycleMs = deps.cycleMs ?? DEFAULT_CYCLE_MS;
   const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
   let lastDeliveredFingerprint: string | null = null;
   let lastDeliveredAt: number | null = null;
   let wasQueueEmpty = false;
+  let webhookServer: InboundWebhookServer | null = null;
 
-  for (;;) {
-    try {
-      const inbox = deps.inbox ?? openInbox(home);
-      const pending = inbox.rows().filter((row) => !inbox.applied(row.id));
-      const nowMs = deps.now?.() ?? Date.now();
-      const snapshot = await collectSupervisorSnapshot(home, {
-        openForge: deps.openForge,
-        env: deps.env,
+  try {
+    const webhookConfig = resolveInboundWebhookConfig(deps, env);
+    if (webhookConfig) {
+      const startServer = deps.startWebhookServer ?? startInboundWebhookServer;
+      webhookServer = await startServer({
+        home,
+        host: webhookConfig.host,
+        port: webhookConfig.port,
+        ['secret']: webhookConfig.secret,
+        maxBytes: webhookConfig.maxBytes,
         now: deps.now,
-        stallMs: deps.stallMs,
+        onMessage: (event) => {
+          if (!event.deduplicated && !deps.once) {
+            sleepController.wake();
+          }
+        },
       });
-      const queueBecameEmpty = snapshot.queueEmpty && lastDeliveredFingerprint !== null && !wasQueueEmpty;
-      const heartbeatDue = lastDeliveredAt !== null && (nowMs - lastDeliveredAt) >= heartbeatMs;
-      const skipTick = pending.length === 0
-        && lastDeliveredFingerprint !== null
-        && snapshot.fingerprint === lastDeliveredFingerprint
-        && !queueBecameEmpty
-        && !heartbeatDue;
-
-      if (!skipTick) {
-        await session.ensureAlive();
-        const tick: SupervisorEvent = {
-          id: `tick:${nowMs}`,
-          kind: 'tick',
-          body: { at: new Date(nowMs).toISOString() },
-        };
-        const outcome = await session.deliver([...pending, tick]);
-        for (const row of pending) {
-          inbox.markApplied(row.id);
-        }
-        lastDeliveredFingerprint = snapshot.fingerprint;
-        lastDeliveredAt = nowMs;
-        wasQueueEmpty = snapshot.queueEmpty;
-        if (outcome?.upgradeSha) {
-          await applyPinUpgrade(deps, home, startsAt, outcome.upgradeCheckout ?? '', outcome.upgradeSha);
-          return UPGRADE_RESTART_EXIT;
-        }
-        if (outcome?.restart) {
-          return UPGRADE_RESTART_EXIT;
-        }
-      }
-    } catch (err) {
-      const line = oneLine(err instanceof Error ? err.message : String(err));
-      await appendSupervisorLog(home, line);
-      await deps.onError?.(err);
-      if (deps.once) return 1;
+      await deps.onWebhookServerReady?.(webhookServer);
     }
-    if (deps.once) return 0;
-    await sleep(cycleMs);
+
+    for (;;) {
+      sleepController.consumePending();
+      try {
+        const inbox = deps.inbox ?? openInbox(home);
+        const pending = inbox.rows().filter((row) => !inbox.applied(row.id));
+        const nowMs = deps.now?.() ?? Date.now();
+        const snapshot = await collectSupervisorSnapshot(home, {
+          openForge: deps.openForge,
+          env: deps.env,
+          now: deps.now,
+          stallMs: deps.stallMs,
+        });
+        const queueBecameEmpty = snapshot.queueEmpty && lastDeliveredFingerprint !== null && !wasQueueEmpty;
+        const heartbeatDue = lastDeliveredAt !== null && (nowMs - lastDeliveredAt) >= heartbeatMs;
+        const skipTick = pending.length === 0
+          && lastDeliveredFingerprint !== null
+          && snapshot.fingerprint === lastDeliveredFingerprint
+          && !queueBecameEmpty
+          && !heartbeatDue;
+
+        if (!skipTick) {
+          await session.ensureAlive();
+          const tick: SupervisorEvent = {
+            id: `tick:${nowMs}`,
+            kind: 'tick',
+            body: { at: new Date(nowMs).toISOString() },
+          };
+          const outcome = await session.deliver([...pending, tick]);
+          for (const row of pending) {
+            inbox.markApplied(row.id);
+          }
+          lastDeliveredFingerprint = snapshot.fingerprint;
+          lastDeliveredAt = nowMs;
+          wasQueueEmpty = snapshot.queueEmpty;
+          if (outcome?.upgradeSha) {
+            await applyPinUpgrade(deps, home, startsAt, outcome.upgradeCheckout ?? '', outcome.upgradeSha);
+            return UPGRADE_RESTART_EXIT;
+          }
+          if (outcome?.restart) {
+            return UPGRADE_RESTART_EXIT;
+          }
+        }
+      } catch (err) {
+        const line = oneLine(err instanceof Error ? err.message : String(err));
+        await appendSupervisorLog(home, line);
+        await deps.onError?.(err);
+        if (deps.once) return 1;
+      }
+      if (deps.once) return 0;
+      await sleepController.wait(cycleMs);
+    }
+  } finally {
+    sleepController.dispose();
+    await webhookServer?.close();
   }
 }
 
