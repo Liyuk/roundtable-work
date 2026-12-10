@@ -150,7 +150,7 @@ test('in a real browser: the skip link is the first tab stop, and a module opens
       assert.match(s.panel, /Supervisor session/);
       assert.match(s.panel, /Control plane/);
       assert.match(s.panel, /runtime\/supervisor-session\.ts/);
-      assert.match(s.panel, /advance, hold, unblock/);
+      assert.match(s.panel, /DIRECTIVES registry/);
       await browser.evaluate(`document.querySelector('button.mod[data-module="lane-stages"]').focus()`);
       await browser.key(' ', 'Space', 32, ' ');
       s = await state('lane-stages');
