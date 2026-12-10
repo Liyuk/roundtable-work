@@ -1,5 +1,5 @@
 /** Liveness, crash-restart/rollback, and pin-upgrade wrapper around the persistent supervisor session. */
-import { appendFile, mkdir } from 'node:fs/promises';
+import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -157,15 +157,60 @@ export type SuperviseDeps = {
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
   outbox?: OutboxSink;
   fetch?: WebhookFetch;
-  inboundWebhook?: boolean | {
-    host?: string;
-    port?: number;
-    secret?: string;
-    maxBytes?: number;
-  };
+  /** Test hook: override inbound webhook server startup when inbox port is configured. */
   startWebhookServer?: (options: InboundWebhookServerOptions) => Promise<InboundWebhookServer>;
-  onWebhookServerReady?: (server: InboundWebhookServer) => void | Promise<void>;
 };
+
+export type InboundWebhookConfig = {
+  host: string;
+  port: number;
+  secret?: string;
+};
+
+function parsePort(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const num = Number(trimmed);
+    return Number.isInteger(num) && num >= 0 && num <= 65535 ? num : undefined;
+  }
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw >= 0 && raw <= 65535 ? raw : undefined;
+  }
+  return undefined;
+}
+
+export async function loadInboundWebhookConfig(
+  home: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<InboundWebhookConfig | null> {
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(await readFile(join(dataRoot(home), 'supervisor.json'), 'utf8'));
+  } catch {
+    parsed = null;
+  }
+
+  const row = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
+
+  const envPort = parsePort(env.ROUNDTABLE_INBOX_PORT);
+  const filePort = row ? parsePort(row.inboxPort) : undefined;
+  const port = envPort ?? filePort;
+  if (port === undefined) return null;
+
+  const envHost = typeof env.ROUNDTABLE_INBOX_HOST === 'string' ? env.ROUNDTABLE_INBOX_HOST.trim() : '';
+  const fileHost = row && typeof row.inboxHost === 'string' ? row.inboxHost.trim() : '';
+  const host = envHost || fileHost || '127.0.0.1';
+
+  const envSecret = typeof env.ROUNDTABLE_INBOX_SECRET === 'string' ? env.ROUNDTABLE_INBOX_SECRET.trim() : '';
+  const fileSecret = row && typeof row.inboxSecret === 'string' ? row.inboxSecret.trim() : '';
+  const authKey = envSecret || fileSecret || undefined;
+
+  return { host, port, ['secret']: authKey };
+}
 
 const DEFAULT_CYCLE_MS = 300_000;
 const DEFAULT_HEARTBEAT_MS = 6 * 60 * 60 * 1000;
@@ -271,36 +316,6 @@ function createSleepController(customSleep?: (ms: number) => Promise<void>): Sle
   };
 }
 
-function resolveInboundWebhookConfig(
-  deps: SuperviseDeps,
-  env: NodeJS.ProcessEnv,
-): { host: string; port: number; secret?: string; maxBytes?: number } | null {
-  if (deps.inboundWebhook === false) return null;
-  const envPortRaw = env.ROUNDTABLE_INBOX_PORT?.trim();
-  const enabled = Boolean(deps.inboundWebhook || deps.startWebhookServer || envPortRaw);
-  if (!enabled) return null;
-
-  const cfg = typeof deps.inboundWebhook === 'object' && deps.inboundWebhook !== null
-    ? deps.inboundWebhook
-    : {};
-  const host = cfg.host ?? (env.ROUNDTABLE_INBOX_HOST?.trim() || '127.0.0.1');
-  let port = cfg.port ?? 0;
-  if (cfg.port === undefined && envPortRaw) {
-    const parsedPort = Number(envPortRaw);
-    if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
-      throw new Error(`invalid ROUNDTABLE_INBOX_PORT "${envPortRaw}"`);
-    }
-    port = parsedPort;
-  }
-  const sharedSecret = cfg.secret ?? (env.ROUNDTABLE_INBOX_SECRET?.trim() || undefined);
-  return {
-    host,
-    port,
-    ...(sharedSecret !== undefined ? { ['secret']: sharedSecret } : {}),
-    ...(cfg.maxBytes !== undefined ? { maxBytes: cfg.maxBytes } : {}),
-  };
-}
-
 /**
  * Liveness and pin-upgrade wrapper around the persistent supervisor session.
  * Handles launchd crash-restart counting/rollback, wakes the supervisor session
@@ -325,16 +340,15 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
   let wasQueueEmpty = false;
   let webhookServer: InboundWebhookServer | null = null;
 
-  try {
-    const webhookConfig = resolveInboundWebhookConfig(deps, env);
-    if (webhookConfig) {
-      const startServer = deps.startWebhookServer ?? startInboundWebhookServer;
+  const webhookConfig = await loadInboundWebhookConfig(home, env);
+  if (webhookConfig && (!deps.once || deps.startWebhookServer)) {
+    const startServer = deps.startWebhookServer ?? startInboundWebhookServer;
+    try {
       webhookServer = await startServer({
         home,
         host: webhookConfig.host,
         port: webhookConfig.port,
         ['secret']: webhookConfig.secret,
-        maxBytes: webhookConfig.maxBytes,
         now: deps.now,
         onMessage: (event) => {
           if (!event.deduplicated && !deps.once) {
@@ -342,9 +356,19 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
           }
         },
       });
-      await deps.onWebhookServerReady?.(webhookServer);
+      const note = `inbound webhook listening on ${webhookServer.host}:${webhookServer.port}`;
+      await appendSupervisorLog(home, note);
+      await deps.onNote?.(note);
+    } catch (err) {
+      const line = oneLine(err instanceof Error ? err.message : String(err));
+      const note = `inbound webhook server failed: ${line}`;
+      await appendSupervisorLog(home, note);
+      await deps.onNote?.(note);
+      await deps.onError?.(err);
     }
+  }
 
+  try {
     for (;;) {
       sleepController.consumePending();
       try {
@@ -398,7 +422,17 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
     }
   } finally {
     sleepController.dispose();
-    await webhookServer?.close();
+    if (webhookServer) {
+      try {
+        await webhookServer.close();
+      } catch (err) {
+        const line = oneLine(err instanceof Error ? err.message : String(err));
+        const note = `inbound webhook close failed: ${line}`;
+        await appendSupervisorLog(home, note);
+        await deps.onNote?.(note);
+        await deps.onError?.(err);
+      }
+    }
   }
 }
 
