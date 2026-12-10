@@ -312,45 +312,65 @@
 <h2 id="matrix-h"><span class="sec-num" aria-hidden="true">§3</span> Comparative Architecture Matrix</h2>
 <div class="table-wrap">
 <table>
-<caption>Architectural comparison across autonomous engineering models</caption>
+<caption>Architectural comparison across 4 industry categories and Roundtable v2</caption>
 <thead>
 <tr>
 <th scope="col">Dimension</th>
-<th scope="col">Stateless CI / Cron Bots</th>
-<th scope="col">v1 Single-Queue Daemon</th>
+<th scope="col">Interactive Coding Agents / CLIs (Claude Code, Cursor, Codex CLI)</th>
+<th scope="col">Cloud Issue-to-PR Bots (Devin, Copilot Coding Agent, Sweep)</th>
+<th scope="col">Multi-Agent Frameworks (OpenHands, AutoGen, CrewAI, LangGraph)</th>
+<th scope="col">v1 Single-Queue Daemon / Stateless CI Cron</th>
 <th scope="col">Roundtable v2 (Chief + Parallel Lanes)</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <th scope="row">State Continuity</th>
-<td data-label="Stateless CI / Cron">Stateless per run; loses cross-cycle failure context</td>
-<td data-label="v1 Single-Queue Daemon">Local TSV / file state; single daemon loop</td>
+<td data-label="Interactive Agents / CLIs">Single-session; resets when terminal or IDE closes</td>
+<td data-label="Cloud Issue-to-PR Bots">Stateless per-ticket sandbox; no cross-issue Chief memory</td>
+<td data-label="Multi-Agent Frameworks">Developer-managed state; no built-in cross-cycle daemon</td>
+<td data-label="v1 Daemon / CI Cron">Local TSV or stateless cron; loses cross-cycle judgment</td>
 <td data-label="Roundtable v2"><strong>Persistent Chief session resumes across ticks and inbox events</strong></td>
 </tr>
 <tr>
 <th scope="row">Execution Parallelism</th>
-<td data-label="Stateless CI / Cron">Ad-hoc CI triggers; no shared concurrency budget</td>
-<td data-label="v1 Single-Queue Daemon">Single serialized queue per host</td>
+<td data-label="Interactive Agents / CLIs">Human-driven single task; manual worktree switching</td>
+<td data-label="Cloud Issue-to-PR Bots">Isolated per-ticket cloud VMs; no shared local repo budget</td>
+<td data-label="Multi-Agent Frameworks">Generic graph/crew runtime; no GitHub + worktree lane state machine</td>
+<td data-label="v1 Daemon / CI Cron">Single serialized queue or ad-hoc CI triggers</td>
 <td data-label="Roundtable v2"><strong>3–4 parallel git worktree lanes per project with quota gating</strong></td>
 </tr>
 <tr>
 <th scope="row">Review Isolation</th>
-<td data-label="Stateless CI / Cron">Author or same agent often self-approves</td>
-<td data-label="v1 Single-Queue Daemon">Basic gate checks; single-process coupling</td>
+<td data-label="Interactive Agents / CLIs">Human reviews diffs interactively; same session edits</td>
+<td data-label="Cloud Issue-to-PR Bots">PR output only; relies on external CI or human review</td>
+<td data-label="Multi-Agent Frameworks">Prompt-level role hints; no structural runId enforcement</td>
+<td data-label="v1 Daemon / CI Cron">Single-process coupling or author self-approval risk</td>
 <td data-label="Roundtable v2"><strong>Typed RoleResult requires distinct runId on same head</strong></td>
 </tr>
 <tr>
-<th scope="row">Self-Upgrade Safety</th>
-<td data-label="Stateless CI / Cron">Manual deploy; self-edits risk breaking runner</td>
-<td data-label="v1 Single-Queue Daemon">In-place host script edits risk bricking daemon</td>
+<th scope="row">Self-Upgrade &amp; Rollback</th>
+<td data-label="Interactive Agents / CLIs">Manual CLI/IDE updates; no unattended self-hosting</td>
+<td data-label="Cloud Issue-to-PR Bots">Vendor-managed SaaS; no self-hosted pin upgrade loop</td>
+<td data-label="Multi-Agent Frameworks">Library dependency; no launchd or pin rollback</td>
+<td data-label="v1 Daemon / CI Cron">In-place edits or manual deploy risk bricking runner</td>
 <td data-label="Roundtable v2"><strong>Immutable releases/&lt;sha&gt; pins, exit 75 restart, start-burst rollback</strong></td>
 </tr>
 <tr>
 <th scope="row">Human Unblocking</th>
-<td data-label="Stateless CI / Cron">Fails build or stalls until manual rerun</td>
-<td data-label="v1 Single-Queue Daemon">Parks on GitHub label until next poll</td>
-<td data-label="Roundtable v2"><strong>In-session unblocking + roundtable chat + 24h default rt:ask</strong></td>
+<td data-label="Interactive Agents / CLIs">Blocks immediately on interactive user prompts</td>
+<td data-label="Cloud Issue-to-PR Bots">Async PR comments; no local multi-channel Inbox/Outbox</td>
+<td data-label="Multi-Agent Frameworks">Custom callbacks; no built-in IM or chat unblocking</td>
+<td data-label="v1 Daemon / CI Cron">Stalls on label or fails build until manual rerun</td>
+<td data-label="Roundtable v2"><strong>Decoupled Inbox/Outbox + roundtable chat + 24h default rt:ask</strong></td>
+</tr>
+<tr>
+<th scope="row">Autonomy Measurement</th>
+<td data-label="Interactive Agents / CLIs">No continuous autonomy or regression ledger</td>
+<td data-label="Cloud Issue-to-PR Bots">Task-level pass rates; no U/L/I/D self-iteration</td>
+<td data-label="Multi-Agent Frameworks">Task benchmarks only; no 72h zero-intervention scoring</td>
+<td data-label="v1 Daemon / CI Cron">Basic pass/fail logs; no bottleneck or veto scoring</td>
+<td data-label="Roundtable v2"><strong>Closed-loop U/L/I/D scoring, 72h exit criteria, 7-day safety veto</strong></td>
 </tr>
 </tbody>
 </table>

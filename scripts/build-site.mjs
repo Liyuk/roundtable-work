@@ -380,29 +380,79 @@ ${rows}
 }
 
 function renderMatrix() {
+  const cols = [
+    'Interactive Coding Agents / CLIs (Claude Code, Cursor, Codex CLI)',
+    'Cloud Issue-to-PR Bots (Devin, Copilot Coding Agent, Sweep)',
+    'Multi-Agent Frameworks (OpenHands, AutoGen, CrewAI, LangGraph)',
+    'v1 Single-Queue Daemon / Stateless CI Cron',
+    'Roundtable v2 (Chief + Parallel Lanes)',
+  ];
   const rows = [
-    ['State Continuity', 'Stateless per run; loses cross-cycle failure context', 'Local TSV / file state; single daemon loop', 'Persistent Chief session resumes across ticks and inbox events'],
-    ['Execution Parallelism', 'Ad-hoc CI triggers; no shared concurrency budget', 'Single serialized queue per host', '3–4 parallel git worktree lanes per project with quota gating'],
-    ['Review Isolation', 'Author or same agent often self-approves', 'Basic gate checks; single-process coupling', 'Typed RoleResult requires distinct runId on same head'],
-    ['Self-Upgrade Safety', 'Manual deploy; self-edits risk breaking runner', 'In-place host script edits risk bricking daemon', 'Immutable releases/<sha> pins, exit 75 restart, start-burst rollback'],
-    ['Human Unblocking', 'Fails build or stalls until manual rerun', 'Parks on GitHub label until next poll', 'In-session unblocking + roundtable chat + 24h default rt:ask'],
-  ].map(([dim, ci, v1, v2]) => `<tr>
+    [
+      'State Continuity',
+      'Single-session; resets when terminal or IDE closes',
+      'Stateless per-ticket sandbox; no cross-issue Chief memory',
+      'Developer-managed state; no built-in cross-cycle daemon',
+      'Local TSV or stateless cron; loses cross-cycle judgment',
+      'Persistent Chief session resumes across ticks and inbox events',
+    ],
+    [
+      'Execution Parallelism',
+      'Human-driven single task; manual worktree switching',
+      'Isolated per-ticket cloud VMs; no shared local repo budget',
+      'Generic graph/crew runtime; no GitHub + worktree lane state machine',
+      'Single serialized queue or ad-hoc CI triggers',
+      '3–4 parallel git worktree lanes per project with quota gating',
+    ],
+    [
+      'Review Isolation',
+      'Human reviews diffs interactively; same session edits',
+      'PR output only; relies on external CI or human review',
+      'Prompt-level role hints; no structural runId enforcement',
+      'Single-process coupling or author self-approval risk',
+      'Typed RoleResult requires distinct runId on same head',
+    ],
+    [
+      'Self-Upgrade & Rollback',
+      'Manual CLI/IDE updates; no unattended self-hosting',
+      'Vendor-managed SaaS; no self-hosted pin upgrade loop',
+      'Library dependency; no launchd or pin rollback',
+      'In-place edits or manual deploy risk bricking runner',
+      'Immutable releases/<sha> pins, exit 75 restart, start-burst rollback',
+    ],
+    [
+      'Human Unblocking',
+      'Blocks immediately on interactive user prompts',
+      'Async PR comments; no local multi-channel Inbox/Outbox',
+      'Custom callbacks; no built-in IM or chat unblocking',
+      'Stalls on label or fails build until manual rerun',
+      'Decoupled Inbox/Outbox + roundtable chat + 24h default rt:ask',
+    ],
+    [
+      'Autonomy Measurement',
+      'No continuous autonomy or regression ledger',
+      'Task-level pass rates; no U/L/I/D self-iteration',
+      'Task benchmarks only; no 72h zero-intervention scoring',
+      'Basic pass/fail logs; no bottleneck or veto scoring',
+      'Closed-loop U/L/I/D scoring, 72h exit criteria, 7-day safety veto',
+    ],
+  ].map(([dim, interactive, cloud, framework, v1, v2]) => `<tr>
 <th scope="row">${esc(dim)}</th>
-<td data-label="Stateless CI / Cron">${esc(ci)}</td>
-<td data-label="v1 Single-Queue Daemon">${esc(v1)}</td>
+<td data-label="Interactive Agents / CLIs">${esc(interactive)}</td>
+<td data-label="Cloud Issue-to-PR Bots">${esc(cloud)}</td>
+<td data-label="Multi-Agent Frameworks">${esc(framework)}</td>
+<td data-label="v1 Daemon / CI Cron">${esc(v1)}</td>
 <td data-label="Roundtable v2"><strong>${esc(v2)}</strong></td>
 </tr>`).join('\n');
   return `<section id="matrix" aria-labelledby="matrix-h">
 <h2 id="matrix-h"><span class="sec-num" aria-hidden="true">§3</span> Comparative Architecture Matrix</h2>
 <div class="table-wrap">
 <table>
-<caption>Architectural comparison across autonomous engineering models</caption>
+<caption>Architectural comparison across 4 industry categories and Roundtable v2</caption>
 <thead>
 <tr>
 <th scope="col">Dimension</th>
-<th scope="col">Stateless CI / Cron Bots</th>
-<th scope="col">v1 Single-Queue Daemon</th>
-<th scope="col">Roundtable v2 (Chief + Parallel Lanes)</th>
+${cols.map((c) => `<th scope="col">${esc(c)}</th>`).join('\n')}
 </tr>
 </thead>
 <tbody>
