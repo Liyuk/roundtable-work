@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openOutbox, dispatch } from '../../runtime/lib/outbox.mjs';
-import { createGitHubOutboxProvider } from '../../runtime/lib/outbox-github.mjs';
 import { createWebhookProvider, createSlackProvider, createTelegramProvider, createImRouter, loadRoutes, loadImRouter, withIm, SENT_PATH } from '../../runtime/lib/outbox-im.mjs';
 
 const env = { RT_HOOK_URL: 'https://hooks.example.test/in', RT_SLACK_URL: 'https://slack.example.test/in', RT_TG_TOKEN: '123:FAKE-TOKEN', RT_TG_CHAT: '-4242' };
@@ -116,29 +114,6 @@ test('token-like strings, absolute paths and raw logs never reach the sent body'
   });
 });
 
-test('a non-2xx response throws without the URL or token, and dispatch records a failure then delivers on the next run', async () => {
-  await withRoot(async (root) => {
-    const outbox = openOutbox(root);
-    outbox.enqueue(notice());
-    let status = 500;
-    const calls = [];
-    const flaky = async (url) => { calls.push(url); return { ok: status < 300, status }; };
-    const provider = createTelegramProvider({ root, name: 'tg', tokenEnv: 'RT_TG_TOKEN', chatEnv: 'RT_TG_CHAT', env, send: flaky });
-    await assert.rejects(provider.deliver(notice()), (error) => {
-      assert.match(error.message, /HTTP 500/);
-      assert.ok(!error.message.includes('FAKE-TOKEN') && !error.message.includes('api.telegram'));
-      return true;
-    });
-    const first = await dispatch({ outbox, provider, maxAttempts: 1 });
-    assert.deepEqual(first, { delivered: [], failed: [notice().id] });
-    assert.equal(outbox.failures(notice().id).length, 1);
-    status = 200;
-    const second = await dispatch({ outbox, provider });
-    assert.deepEqual(second, { delivered: [notice().id], failed: [] });
-    assert.equal(calls.length, 3);
-  });
-});
-
 test('the router fans a notification out to every channel routed for its subtype', async () => {
   await withRoot(async (root) => {
     const hook = fakeSend();
@@ -206,26 +181,6 @@ test('a repeated item id is not sent again, including by a router loaded on a la
     await router.deliver(notice());
     await loadImRouter({ root, send, env }).deliver(notice());
     assert.equal(calls.length, 1);
-  });
-});
-
-test('a failed IM send fails the item; the next dispatch delivers it to IM once and posts the GitHub comment once', async () => {
-  await withRoot(async (root) => {
-    writeRoutes(root, { channels: { slack: SLACK }, routes: { 'stall-alert': ['slack'] } });
-    const outbox = openOutbox(root);
-    const item = stallAlert();
-    outbox.enqueue(item);
-    const sent = [];
-    let status = 500;
-    const send = async (url) => { if (status < 300) sent.push(url); return { ok: status < 300, status }; };
-    const comments = [];
-    const writer = { listComments: async () => comments, createComment: (issue, body) => { comments.push({ body }); } };
-    const provider = withIm(createGitHubOutboxProvider({ writer }), loadImRouter({ root, send, env }));
-    assert.deepEqual(await dispatch({ outbox, provider, maxAttempts: 1 }), { delivered: [], failed: [item.id] });
-    status = 200;
-    assert.deepEqual(await dispatch({ outbox, provider }), { delivered: [item.id], failed: [] });
-    assert.deepEqual(sent, [env.RT_SLACK_URL]);
-    assert.equal(comments.length, 1);
   });
 });
 

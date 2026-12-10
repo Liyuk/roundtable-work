@@ -1,11 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { doctorReport } from '../../runtime/lib/doctor.mjs';
 import { HARNESSES, HARNESS_CONFIG, dispatchTarget, familyOverridesOf, loadHarnessConfig, validateModes } from '../../runtime/lib/harness.mjs';
 
 const withDir = (fn) => async () => {
@@ -106,14 +104,3 @@ test('modelSelect is declared for pi and codex only', () => {
   assert.equal(HARNESSES['host-agent'].capabilities.modelSelect, undefined);
   assert.equal(HARNESSES['claude-code'].capabilities.modelSelect, undefined);
 });
-
-test('doctor prints OVERRIDE role=<r> family=<f> for a role whose family is overridden', withDir(async (dir) => {
-  const repo = join(dir, 'repo');
-  await mkdir(repo);
-  execFileSync('git', ['init', '-q'], { cwd: repo });
-  const env = { RTW_CONFIG_DIR: join(dir, 'cfg') };
-  await mkdir(env.RTW_CONFIG_DIR);
-  await writeFile(join(env.RTW_CONFIG_DIR, 'harness.json'), JSON.stringify(base({ chief: { mode: 'dispatch', harness: 'codex', model: 'model-chief', familyOverride: 'test: chief on codex' } })));
-  const { lines } = await doctorReport({ repo, env, home: dir });
-  assert.ok(lines.includes('OVERRIDE role=chief family=codex'), lines.join('\n'));
-}));

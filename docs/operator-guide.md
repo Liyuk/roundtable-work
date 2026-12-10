@@ -20,7 +20,7 @@ See [supervisor-session.md](supervisor-session.md) for session binding (`~/.roun
 
 ## Shadow run
 
-A GitHub run is in shadow mode unless `--live` is given. `rtd.mjs` sets `shadow = args.github && !args.live`. In shadow mode, [shadow.mjs](../runtime/lib/shadow.mjs) wraps the GitHub client so that only read methods are forwarded. Every other method is a no-op that resolves without writing to GitHub.
+A GitHub run is in shadow mode unless `--live` is given. `rtd.mjs` sets `shadow = args.github && !args.live`. In shadow mode, `shadow.mjs` (removed in v2) wraps the GitHub client so that only read methods are forwarded. Every other method is a no-op that resolves without writing to GitHub.
 
 ```sh
 node runtime/rtd.mjs --work-root <work-root> --github --repo <owner/repo> --repo-root <repo> \
@@ -59,10 +59,10 @@ Run the steps in order. Steps 3 and 5 and every host unit edit are owner-only; s
    - `inbox-timers-outbox`: `event-inbox.jsonl`, `timers.json` and `outbox.jsonl` in `.roundtable/state/` are non-empty.
    - `inventory`: every row of [host-patch-inventory.md](host-patch-inventory.md) is `superseded by ...`, a ported rule with an existing test, or `not needed after cutover: <reason>`. Rows marked `not ported` fail this check. The checker does not edit the inventory.
 3. **Live with one worker** (owner-only). Add `--live --workers 1 --exclusive-with <pidfile>` to `ExecStart`, then reload and restart the unit. `<pidfile>` is the host loop's pid file. `rtd` exits `2` before any side effect when that file names a live process, or when it does not hold a positive integer pid. A missing file means no holder.
-4. **Ramp.** Raise the base `--workers` (default `2`) from `1` toward the host value of 6 to 8 over days. During freeze clusters the loop lowers the effective cap (`effectiveCap` in [liveness.mjs](../runtime/lib/liveness.mjs)).
+4. **Ramp.** Raise the base `--workers` (default `2`) from `1` toward the host value of 6 to 8 over days. During freeze clusters the loop lowers the effective cap (`effectiveCap` in `liveness.mjs`, removed in v2).
 5. **Rollback** (owner-only). Remove `--live` from `ExecStart` (or stop the unit), then reload and restart it. Then:
    - List the issues still labelled `rt:running` with `node runtime/rtd.mjs status`.
-   - Requeue them with `/rt requeue`. [rt-commands.mjs](../runtime/lib/rt-commands.mjs) accepts that word, but no code in this repository acts on it, so the requeue is done by hand on GitHub.
+   - Requeue them with `/rt requeue`. `rt-commands.mjs` (removed in v2) accepts that word, but no code in this repository acts on it, so the requeue is done by hand on GitHub.
    - Restart the host scheduler.
 
    Local state under the work root is kept for diagnosis and is not read by the host.
@@ -94,7 +94,7 @@ The code has two operator mechanisms. Nothing else is available.
 
 ### 1. Hold an issue with `rt:hold`
 
-- Effect: the queue reader in [intake.mjs](../runtime/lib/intake.mjs) excludes any open issue labelled `rt:hold`. The check is applied when the queue is read, so the issue is not picked up by a later pass.
+- Effect: the queue reader in `intake.mjs` (removed in v2) excludes any open issue labelled `rt:hold`. The check is applied when the queue is read, so the issue is not picked up by a later pass.
 - To pause: add the label on GitHub.
 - To resume: remove the label on GitHub.
 - The runtime removes this label by itself only when a decomposition has released its child issues. It does not check or use the label otherwise.
@@ -146,7 +146,7 @@ Owner-only: `--apply` (with or without `--point-current`) changes the host. Dry 
 
 An issue labelled `rt:proposed` is not picked up while it lacks `rt:approved`.
 
-- In [intake.mjs](../runtime/lib/intake.mjs), a `rt:proposed` issue without `rt:approved` is skipped. The exception is an issue that is already recovering (labelled `rt:running`, `rt:ask` or `rt:blocked`).
+- In `intake.mjs` (removed in v2), a `rt:proposed` issue without `rt:approved` is skipped. The exception is an issue that is already recovering (labelled `rt:running`, `rt:ask` or `rt:blocked`).
 - Adding `rt:approved` makes the issue eligible again, subject to the other queue rules (for example, `type:bug` or `type:feature`, or `rt:go` for loop-created issues).
 - [machine.mjs](../runtime/lib/machine.mjs) `pickQueue` drops every `rt:proposed` issue, approved or not. Nothing in the production queue path calls it (its header says so).
 
@@ -154,7 +154,7 @@ So the behaviour that holds in the code is: `rt:proposed` alone keeps an issue o
 
 ## Merge-risk labels
 
-[merge-risk.mjs](../runtime/lib/merge-risk.mjs) `mergeRisk({ paths, changedLines, ci, reviewDisagreement })` returns `{ label, reasons }`:
+`merge-risk.mjs` (removed in v2) `mergeRisk({ paths, changedLines, ci, reviewDisagreement })` returns `{ label, reasons }`:
 
 | Label | When |
 | --- | --- |

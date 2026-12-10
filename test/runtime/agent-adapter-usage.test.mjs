@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ADAPTERS, createAdapterLauncher } from '../../runtime/lib/agent-adapter.mjs';
 import { loadUsageLedger, recordUsageRow } from '../../runtime/lib/usage-ledger.mjs';
-import { detectStalls } from '../../runtime/lib/stall.mjs';
 
 const dirs = [];
 after(() => Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true }))));
@@ -76,9 +75,4 @@ test('persisted usage rows reload in a fresh call and tokens-no-commit fires fro
 
   const reloaded = await loadUsageLedger(workRoot, '336');
   assert.equal(reloaded.rows.length, 2);
-  const committedAfter = detectStalls({ events: [{ type: 'commit', at: Date.now() + 60000, sha: 'c1' }], now: Date.now() + 60001, ledger: reloaded, issue: '336' });
-  assert.deepEqual(committedAfter.map((s) => s.signal), []);
-  const spent = detectStalls({ events: [{ type: 'commit', at: Date.now() - 60000, sha: 'c0' }], now: Date.now(), ledger: reloaded, issue: '336' });
-  assert.deepEqual(spent.map((s) => s.signal), ['tokens-no-commit']);
-  assert.equal(spent[0].evidence.spent, 499000 + 1000 + 100 + 7);
 });

@@ -8,9 +8,6 @@ const root = join(import.meta.dirname, '..');
 
 // Han text is allowed only in these files, and only on lines with a legacy alias token.
 const WHITELIST = new Map([
-  ['runtime/lib/verdict.mjs', 'Parser accepts the legacy Chinese verdict aliases.'],
-  ['runtime/lib/classify.mjs', 'Classifier accepts the legacy Chinese verdict line.'],
-  ['runtime/lib/reviewer-session.mjs', 'Reviewer session accepts the legacy Chinese verdict line.'],
   ['scripts/build-site.mjs', 'Site builder matches the legacy Chinese verdict strings in demo content.'],
   ['site/index.html', 'Built site shows the legacy Chinese verdict contract lines.'],
   ['docs/pages-demo/scenario.json', 'Demo scenario carries the Chinese verdict contract values.'],
@@ -159,8 +156,8 @@ test('Han appears only in whitelisted files and only on legacy alias lines', () 
 test('Han check reports a non-whitelisted file and a non-alias line in a whitelisted file', () => {
   const han = '\u4e2d\u6587';
   assert.deepEqual(hanErrors('docs/new.md', `ok\n${han}`), ['docs/new.md:2']);
-  assert.deepEqual(hanErrors('runtime/lib/verdict.mjs', han), ['runtime/lib/verdict.mjs:1']);
-  assert.deepEqual(hanErrors('runtime/lib/verdict.mjs', `${ALIASES[1]}`), []);
+  assert.deepEqual(hanErrors('scripts/build-site.mjs', han), ['scripts/build-site.mjs:1']);
+  assert.deepEqual(hanErrors('scripts/build-site.mjs', `${ALIASES[1]}`), []);
 });
 
 test('Han check reports a listed-file Han line that lacks every listed fragment', () => {

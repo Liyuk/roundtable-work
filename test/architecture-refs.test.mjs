@@ -22,7 +22,7 @@ test('a valid catalog has no problems', async () => {
 });
 
 test('a code path that is not in the tree is reported with its module', async () => {
-  const stale = replaceOnce(doc, '"code": ["runtime/lib/outbox.mjs", ', '"code": ["runtime/lib/no-such-module.mjs", ');
+  const stale = replaceOnce(doc, '"code": ["runtime/outbox.ts", ', '"code": ["runtime/lib/no-such-module.mjs", ');
   const problems = await checkArchitectureRefs({ doc: stale, root, issueExists: allIssuesExist });
   assert.deepEqual(problems, ['outbox: missing file runtime/lib/no-such-module.mjs']);
 });

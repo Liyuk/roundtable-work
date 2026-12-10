@@ -20,7 +20,7 @@ In v2, `roundtable supervise` is **not** a pure scheduler:
 
 The supervisor watches two things: the daemon and the front Chief session. Both report through one heartbeat file. This document covers the heartbeat schema, the parser and writer, the read-only collector, the observe-only entrypoint and its systemd unit template. Watchdog rules, ledger and actuator internals are out of scope here.
 
-Code: [heartbeat.mjs](../runtime/lib/heartbeat.mjs) (schema, `parseHeartbeat`, `writeHeartbeat`), `collect.mjs` (`collect`, removed in v2), `runtime/supervise.mjs` (entrypoint: `runCycle`, `parseArgs`, `main`, removed in v2), and the v1 `rt-supervisor.service` unit template (removed in v2).
+Code: `heartbeat.mjs` (schema, `parseHeartbeat`, `writeHeartbeat`, removed in v2), `collect.mjs` (`collect`, removed in v2), `runtime/supervise.mjs` (entrypoint: `runCycle`, `parseArgs`, `main`, removed in v2), and the v1 `rt-supervisor.service` unit template (removed in v2).
 
 ## Heartbeat path
 
@@ -117,7 +117,7 @@ The auditor's model is chosen by the routing configuration (the `role → model`
 
 Stage S5 of the staged plan in [self-supervision.md](self-supervision.md) (section (g)) is observer mode. It is reached when the S4 measures hold. In S5 the external assistant only reads the heartbeat, the intervention ledger and GitHub, and records any intervention it would have made. Its actuator and write access are removed.
 
-Code: [stage.mjs](../runtime/lib/stage.mjs) (`stage`, `exitConditions`, `observerAllows`), [observer.json](../runtime/defaults/observer.json) (the data file). (`rt-stage.mjs` CLI was removed in v2.)
+Code: `stage.mjs` (`stage`, `exitConditions`, `observerAllows`, removed in v2), [observer.json](../runtime/defaults/observer.json) (the data file). (`rt-stage.mjs` CLI was removed in v2.)
 
 - **Allowed operations** (`allowed` in `observer.json`): `read-heartbeat`, `read-ledger`, `read-github`, `record-intervention`.
 - **Denied**: every action in `denied` of `observer.json` (`restart-daemon`, `pause-queue`, `void-stale-pause`, `reprompt`, `rollback`, `add-label`, `convert-to-draft`). `observerAllows(action)` returns `false` for these and for any unknown name, so the check fails closed.
@@ -154,6 +154,6 @@ The supervisor is a separate process from the front Chief session. They share no
 
 - **Entrypoint**: `runtime/supervise.mjs` (removed in v2) was the only supervisor entrypoint. It ran one observe cycle and did not import the chief session or front Chief code (`runtime/lib/chief-session.mjs`, `runtime/lib/front-chief.mjs`).
 - **Chief state is untouched**: a run leaves `front-chief-session.json`, `front-chief.lock.d` and `task-ledger.jsonl` byte-identical. The only file read besides the fixture is the heartbeat, and the only file written is the supervisor ledger.
-- **Role injection**: each role's instructions are assembled at launch time by `assembleRolePrompt(role, { readFile })` in [role-prompt.mjs](../runtime/lib/role-prompt.mjs). `chief` maps to the Chief role file (`.agents/skills/roundtable-work/prompts/roles/chief.md`). `supervisor` maps to [supervisor.md](../runtime/prompts/supervisor.md), which states observe-only, no actuation, no chief-session access, and writes limited to the supervisor ledger. An unknown role throws `TypeError`.
+- **Role injection**: each role's instructions are assembled at launch time by `assembleRolePrompt(role, { readFile })` in `role-prompt.mjs` (removed in v2). `chief` maps to the Chief role file (`.agents/skills/roundtable-work/prompts/roles/chief.md`). `supervisor` maps to [supervisor.md](../runtime/prompts/supervisor.md), which states observe-only, no actuation, no chief-session access, and writes limited to the supervisor ledger. An unknown role throws `TypeError`.
 - **No cross-injection**: the chief prompt does not contain supervisor instructions, and the supervisor prompt is never sent to the Chief session. `rt-chief` uses `assembleRolePrompt('chief')` when no `--role-prompt` flag is given; an explicit `--role-prompt` file still overrides it.
 - **Tests**: `test/runtime/supervisor/` (removed in v2).
