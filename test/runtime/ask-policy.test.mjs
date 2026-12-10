@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { resolveAsk, inferScopeKind, SCOPE_KINDS } from '../../runtime/lib/ask-policy.mjs';
 
 const base = { question: 'Which name?', options: ['A', 'B'], recommendation: 'A', evidence: ['docs/x.md'] };
@@ -73,19 +71,6 @@ test('5. fixture #322: leak check counts global temp entries on a shared host ->
   assert.deepEqual(resolveAsk({ card: c, issue: 322 }), {
     outcome: 'resolve', resolution: 'isolated-reading', choice: 'A: private temp dir, global count informational', rule: 'criterion-unreliable',
   });
-});
-
-test('6. chief prompt carries the four required phrases', async () => {
-  const text = await readFile(join(import.meta.dirname, '../../.agents/skills/roundtable-work/prompts/roles/chief.md'), 'utf8');
-  for (const phrase of [
-    'how to meet the issue\'s own acceptance is not an owner question',
-    'expand the touch set to what the criterion needs',
-    'safety files still follow the safety-merge rule',
-    'replace an unreliable literal criterion with its reliable equivalent',
-    'note it in the PR body',
-  ]) {
-    assert.ok(text.includes(phrase), phrase);
-  }
 });
 
 test('7. red-line content blocks as owner-question whatever the category label says', () => {

@@ -12,16 +12,16 @@ Default to point-to-point handoff and project important results into the task vi
 
 ## The Ticket Object
 
-A ticket has a stable ID, a parent goal and version, the user's own words and the organized goal, acceptance criteria, scope and prohibitions, a single owner, risks, a permission snapshot, budget, dependencies, workspace, status, artifacts, and evidence. See [ticket.md](../.agents/skills/roundtable-work/templates/ticket.md) for the template. When a person changes the goal, record a new version and deliver the revision to active assignments; **delivery, claiming, and actual application** are each recorded as events. Keep results from the old version, mark the version they are based on, and judge whether they are still valid.
+A ticket has a stable ID, a parent goal and version, the user's own words and the organized goal, acceptance criteria, scope and prohibitions, a single owner, risks, a permission snapshot, budget, dependencies, workspace, status, artifacts, and evidence. When a person changes the goal, record a new version and deliver the revision to active assignments; **delivery, claiming, and actual application** are each recorded as events. Keep results from the old version, mark the version they are based on, and judge whether they are still valid.
 
-Status expresses "what is being waited on". The unified vocabulary for ticket status, delegation events, delivery status, and continuation decisions is governed by [Shared behavior](../.agents/skills/roundtable-work/prompts/shared.md#status-vocabulary-unified-across-the-team), and this document does not redefine it. Status is only a projected view; the reason, owner, next action, and wait condition must each be listed separately. `ready` means submitted and awaiting confirmation, and `done` must have the defined acceptance evidence; how PR closure, merging, and goal completion map is made explicit by deployment rules.
+Status expresses "what is being waited on". The unified vocabulary for ticket status, delegation events, delivery status, and continuation decisions is shared across the team, and this document does not redefine it. Status is only a projected view; the reason, owner, next action, and wait condition must each be listed separately. `ready` means submitted and awaiting confirmation, and `done` must have the defined acceptance evidence; how PR closure, merging, and goal completion map is made explicit by deployment rules.
 
 ## Delegation, Relay, and Reclaiming
 
 1. The Chief or an authorized lead first checks dependencies, the writable file scope, budget, risk, candidate roles, and workspace conflicts.
 2. Transactionally create the assignment and the message to be sent, assigning a stable ID, target version, and idempotency key; delegate to one primary executor at a time.
 3. Record `sent → delivered → acknowledged → started` separately; when no receipt arrives before the timeout, re-deliver, reassign, or prompt according to host capabilities; a message being picked up does not mean it is complete.
-4. When starting, the executor checks the assignment card and submits [delivery.md](../.agents/skills/roundtable-work/templates/delivery.md); mark uncertain external actions `unknown`, to be verified by the coordinator, and do not blindly rerun them.
+4. When starting, the executor checks the assignment card and submits a delivery card; mark uncertain external actions `unknown`, to be verified by the coordinator, and do not blindly rerun them.
 5. Output goes to independent review; when review sends it back, the original author still fixes it, and anything beyond the round limit or with major disagreement goes to the superior. The verdict records which version/HEAD it is based on, the execution evidence, and what was not done.
 6. After passing, deliver according to permissions and write the result back to the ticket and the sender; if code changes after review, the validity of the review must be re-judged.
 

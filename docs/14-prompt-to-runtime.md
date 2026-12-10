@@ -12,7 +12,7 @@ A working session gets its context in the following order:
 
 1. The host's system rules, the tools actually open, and safety constraints (provided by the host; this project cannot override them).
 2. The Skill entry point: determine the mode (Chief / executor / setup) and load only the files that mode needs.
-3. [Shared behavior](../.agents/skills/roundtable-work/prompts/shared.md): collaboration, the status vocabulary, evidence levels, and closing discipline.
+3. Shared behavior: collaboration, the status vocabulary, evidence levels, and closing discipline.
 4. The selected role description `prompts/roles/<role>.md` (`<role>` is the role name placeholder); the Claude Code sub-agent definition points directly to it.
 5. The active role-to-model facts block: `renderRolePrompt` appends the window's harness, model, and tier for every role (see [17 Model Routing](17-model-routing.md)). This block is the only source for the run's models; a routed model is expected and allowed, and an unlisted model is a configuration error to record.
 6. The deployment configuration `.roundtable/team.md` and `policy.md`: roles, authorization, budget, routing, triggers. Historical authorization cannot be carried over as new authorization.

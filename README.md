@@ -61,9 +61,9 @@ Then start the harness in the workspace:
 
 - **Claude Code**: run `claude` in the workspace and confirm that `roundtable-work` is in the skill list. Then say "Use roundtable-work to drive this: <goal and acceptance>". The Chief will use the `Agent` tool to assign work to the `rt-*` subagents and use another subagent for independent review.
 - **Codex**: run `codex` in the workspace; the skill is discovered from `.agents/skills/`. You can also say directly "Read `.agents/skills/roundtable-work/SKILL.md` and follow it to drive this: <goal>".
-- **Other harnesses**: have the agent read `SKILL.md`. Without a sub-session tool, it degrades to a single session and labels the review as a self-check (see the [harness mapping](.agents/skills/roundtable-work/references/harnesses.md)).
+- **Other harnesses**: have the agent read `SKILL.md`. Without a sub-session tool, it degrades to a single session and labels the review as a self-check.
 
-For first use, we suggest saying "Use roundtable-work to configure the team" so the agent follows the [setup flow](.agents/skills/roundtable-work/references/setup.md) to check the harness's capabilities and fill in `policy.md`. For the full installation, configuration, and acceptance instructions, see [SETUP](SETUP.md).
+For first use, we suggest saying "Use roundtable-work to configure the team" so the agent checks the harness's capabilities and fills in `policy.md`. For the full installation, configuration, and acceptance instructions, see [SETUP](SETUP.md).
 
 To try it inside this repository: run `npm run setup -- --target .` (the generated `.claude/`, `.agents/`, and `.roundtable/` files are not under version control).
 

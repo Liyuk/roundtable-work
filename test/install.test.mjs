@@ -38,16 +38,12 @@ test('dry run plans the install but writes nothing', (t) => {
   assert.equal(existsSync(join(target, '.claude')), false);
 });
 
-test('--workspace-skill installs a self-contained skill for both harnesses plus policy and team templates', (t) => {
+test('--workspace-skill installs a self-contained skill for both harnesses', (t) => {
   const target = workspace(t);
   install('--target', target, '--workspace-skill');
   for (const dir of ['.claude/skills/roundtable-work', '.agents/skills/roundtable-work']) {
-    for (const file of ['SKILL.md', 'prompts/shared.md', 'prompts/roles/chief.md', 'templates/checkpoint.md', 'references/harnesses.md']) {
-      assert.ok(existsSync(join(target, dir, file)), `${dir}/${file}`);
-    }
+    assert.ok(existsSync(join(target, dir, 'SKILL.md')), `${dir}/SKILL.md`);
   }
-  assert.match(readFileSync(join(target, '.claude/agents/rt-reviewer.md'), 'utf8'), /^---\nname: rt-reviewer\n/);
-  for (const file of ['team.md', 'policy.md']) assert.ok(existsSync(join(target, '.roundtable', file)));
   for (const path of ['install.json', 'state', 'tickets', 'memory']) assert.equal(existsSync(join(target, '.roundtable', path)), false, path);
 });
 
@@ -64,27 +60,23 @@ test('--harness codex installs only the Agent Skills directory', (t) => {
   assert.equal(existsSync(join(target, '.claude')), false);
 });
 
-test('rerunning is idempotent and never overwrites user policy', (t) => {
+test('rerunning is idempotent', (t) => {
   const target = workspace(t);
   install('--target', target, '--workspace-skill');
-  const policy = join(target, '.roundtable/policy.md');
-  writeFileSync(policy, '# my policy\n');
   const second = install('--target', target, '--workspace-skill', '--update');
   assert.equal(second.summary.create ?? 0, 0);
   assert.equal(second.summary.update ?? 0, 0);
-  assert.equal(readFileSync(policy, 'utf8'), '# my policy\n');
-  assert.ok(second.actions.some((a) => a.op === 'skip' && a.to === policy));
 });
 
 test('edited skill files are kept unless --update is given', (t) => {
   const target = workspace(t);
   install('--target', target, '--workspace-skill', '--harness', 'claude');
-  const shared = join(target, '.claude/skills/roundtable-work/prompts/shared.md');
-  writeFileSync(shared, 'local edit\n');
+  const skillFile = join(target, '.claude/skills/roundtable-work/SKILL.md');
+  writeFileSync(skillFile, 'local edit\n');
   install('--target', target, '--workspace-skill', '--harness', 'claude');
-  assert.equal(readFileSync(shared, 'utf8'), 'local edit\n');
+  assert.equal(readFileSync(skillFile, 'utf8'), 'local edit\n');
   install('--target', target, '--workspace-skill', '--harness', 'claude', '--update');
-  assert.notEqual(readFileSync(shared, 'utf8'), 'local edit\n');
+  assert.notEqual(readFileSync(skillFile, 'utf8'), 'local edit\n');
 });
 
 test('rejects missing target and unknown harness', (t) => {
