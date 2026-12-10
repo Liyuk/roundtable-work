@@ -59,6 +59,10 @@ export interface ForgeCheckRun {
   status: 'queued' | 'in_progress' | 'completed';
   conclusion: 'success' | 'failure' | 'cancelled' | 'skipped' | 'timed_out' | null;
   runId?: string;
+  jobId?: string;
+  workflowRunId?: string;
+  runnerName?: string | null;
+  stepsCount?: number;
 }
 
 export interface CompletionForge extends ForgeClient {

@@ -42,6 +42,8 @@ export type LaneState = {
   writerRunId: string | null;
   reviewRunId: string | null;
   tokens: TokenUse[];
+  ciReruns?: number;
+  ciRerunHead?: string | null;
 };
 
 export type ProjectState = {

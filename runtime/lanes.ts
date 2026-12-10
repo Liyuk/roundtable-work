@@ -3,7 +3,7 @@ import { stripHtmlComments } from './intake.ts';
 import { createHarness, quotaDecision, runWithPolicy, type HarnessAdapter, type HarnessOutcome } from './harness.ts';
 import type { ProjectConfig } from './project-config.ts';
 import { writePendingPin, type LaneState, type ProjectState } from './registry.ts';
-import { diffHasSecret, oneLine, redactDiff } from './redact.ts';
+import { clipRedacted, diffHasSecret, oneLine, redactDiff } from './redact.ts';
 import { assertLanePush } from './git-github.ts';
 import { settleAsks } from './ask.ts';
 import { splitOpenRequirements } from './split.ts';
@@ -71,6 +71,10 @@ export type CheckCard = {
   status: 'queued' | 'in_progress' | 'completed';
   conclusion: 'success' | 'failure' | 'cancelled' | 'skipped' | 'timed_out' | null;
   runId?: string;
+  jobId?: string;
+  workflowRunId?: string;
+  runnerName?: string | null;
+  stepsCount?: number;
 };
 
 export type LaneForge = {
@@ -84,6 +88,7 @@ export type LaneForge = {
   openPull(input: { branch: string; title: string; body: string }): Promise<{ number: number }>;
   checks(sha: string): Promise<CheckCard[]>;
   failedLog(runId: string): Promise<string>;
+  rerunWorkflowRun?(runId: string): Promise<void>;
   merge(pr: number): Promise<void>;
   defaultBranch(): Promise<string>;
   defaultHead(): Promise<string>;
@@ -145,20 +150,70 @@ function byAge(a: IssueCard, b: IssueCard): number {
   return a.number - b.number;
 }
 
+export const MAX_CI_RERUNS = 3;
+
 /** Exact name, or GitHub Actions matrix suffix (`check` ↔ `check (ubuntu-latest)`). */
 export function matchesRequiredCheck(checkName: string, required: string): boolean {
   return checkName === required || checkName.startsWith(`${required} (`);
 }
 
+/** True when GitHub cancelled a job before a hosted runner picked it up (empty runner name / 0 steps). */
+export function isUnassignedCancelled(check: CheckCard): boolean {
+  if (check.status !== 'completed' || check.conclusion !== 'cancelled') return false;
+  if (check.runnerName && check.runnerName.length > 0) return false;
+  if (check.stepsCount != null && check.stepsCount > 0) return false;
+  return check.runnerName === '' || check.runnerName === null || check.stepsCount === 0;
+}
+
 export function checksPhase(checks: CheckCard[], required: readonly string[]): 'pending' | 'red' | 'green' {
   if (!required.length) return 'green';
+  let pending = false;
   for (const name of required) {
     const hits = checks.filter((check) => matchesRequiredCheck(check.name, name));
-    if (!hits.length) return 'pending';
-    if (hits.some((check) => check.status !== 'completed')) return 'pending';
-    if (hits.some((check) => check.conclusion !== 'success')) return 'red';
+    if (!hits.length) {
+      pending = true;
+      continue;
+    }
+    if (hits.some((check) => check.status === 'completed' && check.conclusion !== 'success' && !isUnassignedCancelled(check))) {
+      return 'red';
+    }
+    if (hits.some((check) => check.status !== 'completed' || isUnassignedCancelled(check))) {
+      pending = true;
+    }
   }
-  return 'green';
+  return pending ? 'pending' : 'green';
+}
+
+async function describeFailedChecks(
+  checks: CheckCard[],
+  required: readonly string[],
+  forge: LaneForge,
+): Promise<{ summary: string; brief: string }> {
+  const failing = checks.filter((check) =>
+    required.some((req) => matchesRequiredCheck(check.name, req))
+    && check.status === 'completed'
+    && check.conclusion !== 'success'
+    && !isUnassignedCancelled(check),
+  );
+  if (!failing.length) return { summary: 'required CI failed', brief: 'required CI failed' };
+  const entries: string[] = [];
+  let firstExcerpt = '';
+  for (const check of failing) {
+    let excerpt = '';
+    if (check.runId) {
+      try {
+        excerpt = clipRedacted(await forge.failedLog(check.runId));
+      } catch {
+        excerpt = '';
+      }
+    }
+    if (excerpt && !firstExcerpt) firstExcerpt = excerpt;
+    const label = `${check.name} (${check.conclusion ?? 'failed'})`;
+    entries.push(excerpt ? `Check ${label}:\n${excerpt}` : `Check ${label}`);
+  }
+  const names = failing.map((check) => check.name).join(', ');
+  const brief = firstExcerpt ? `${names}: ${oneLine(firstExcerpt, 160)}` : names;
+  return { summary: entries.join('\n\n'), brief };
 }
 
 function assign(lane: LaneState, issue: IssueCard, now: string): void {
@@ -176,6 +231,8 @@ function assign(lane: LaneState, issue: IssueCard, now: string): void {
   lane.writerRunId = null;
   lane.reviewRunId = null;
   lane.tokens = [];
+  lane.ciReruns = 0;
+  lane.ciRerunHead = null;
 }
 
 async function release(forge: LaneForge, lane: LaneState): Promise<void> {
@@ -188,6 +245,8 @@ async function release(forge: LaneForge, lane: LaneState): Promise<void> {
   lane.pr = null;
   lane.head = null;
   lane.alive = false;
+  lane.ciReruns = 0;
+  lane.ciRerunHead = null;
 }
 
 async function block(
@@ -389,11 +448,13 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     if (pr) {
       lane.pr = pr.number;
       lane.head = pr.headSha;
-      const phase = checksPhase(await forge.checks(pr.headSha), config.requiredChecks);
+      const checks = await forge.checks(pr.headSha);
+      const phase = checksPhase(checks, config.requiredChecks);
       if (phase === 'pending') { lane.stage = 'ci-wait'; return; }
       if (phase === 'red') {
         if (lane.fixRound >= config.maxFixRounds) {
-          await blockLane(lane, 'CI stayed red after 3 fixer rounds');
+          const failure = await describeFailedChecks(checks, config.requiredChecks, forge);
+          await blockLane(lane, `CI stayed red after ${config.maxFixRounds} fixer rounds (${failure.brief})`);
           return;
         }
         lane.stage = 'fix';
@@ -555,25 +616,49 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     const checks = await forge.checks(lane.head);
     const phase = checksPhase(checks, config.requiredChecks);
     if (phase === 'pending') {
+      const unassignedCancelled = checks.filter((check) =>
+        config.requiredChecks.some((req) => matchesRequiredCheck(check.name, req))
+        && isUnassignedCancelled(check),
+      );
+      if (unassignedCancelled.length) {
+        if (lane.ciRerunHead !== lane.head) {
+          lane.ciReruns = 0;
+          lane.ciRerunHead = lane.head;
+        }
+        const names = unassignedCancelled.map((check) => check.name).join(', ');
+        const used = lane.ciReruns ?? 0;
+        if (used < MAX_CI_RERUNS && forge.rerunWorkflowRun) {
+          const rerunIds = [...new Set(
+            unassignedCancelled
+              .map((check) => check.workflowRunId ?? check.runId)
+              .filter((id): id is string => Boolean(id)),
+          )];
+          for (const id of rerunIds) {
+            try { await forge.rerunWorkflowRun(id); } catch { /* stay in ci-wait */ }
+          }
+          lane.ciReruns = used + 1;
+          lane.stage = 'ci-wait';
+          lane.lastLog = oneLine(`reran unassigned cancelled CI (${lane.ciReruns}/${MAX_CI_RERUNS}): ${names}`);
+          return 'pause';
+        }
+        lane.stage = 'ci-wait';
+        lane.lastLog = oneLine(`waiting for unassigned cancelled CI (rerun cap ${used}/${MAX_CI_RERUNS}): ${names}`);
+        return 'pause';
+      }
       lane.stage = 'ci-wait';
       lane.lastLog = 'waiting for CI';
       return 'pause';
     }
     if (phase === 'red') {
-      const logs: string[] = [];
-      for (const check of checks) {
-        if (check.status === 'completed' && check.conclusion !== 'success' && check.runId) {
-          logs.push(await forge.failedLog(check.runId));
-        }
-      }
-      excerpts.set(lane.id, logs.join('\n') || 'required CI failed');
+      const failure = await describeFailedChecks(checks, config.requiredChecks, forge);
+      excerpts.set(lane.id, failure.summary);
       if (lane.fixRound >= config.maxFixRounds) {
-        return blockOrRecover(lane, 'CI stayed red after 3 fixer rounds');
+        return blockOrRecover(lane, `CI stayed red after ${config.maxFixRounds} fixer rounds (${failure.brief})`);
       }
       lane.fixRound += 1;
       lane.failedRounds = lane.fixRound - 1;
       lane.stage = 'fix';
-      lane.lastLog = `CI red, fixer round ${lane.fixRound}`;
+      lane.lastLog = oneLine(`CI red (${failure.brief}), fixer round ${lane.fixRound}`);
       return 'continue';
     }
     lane.stage = lane.reviewedHead === lane.head ? 'merge' : 'review';
