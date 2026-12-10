@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createWebhookSink, withWebhook } from '../../runtime/lib/outbox-webhook.mjs';
-import { fetchTransport } from '../../scripts/im-transport.mjs';
+
+async function fetchTransport(url, init) {
+  const res = await globalThis.fetch(url, init);
+  return { ok: res.ok, status: res.status };
+}
 
 const KEY = 'test-key-629-abc';
 

@@ -7,11 +7,9 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLL_MS, EXIT_CYCLE_DEADLINE, LEDGER_PATH, fileLedgerStore, loopWorkspace, runLoop, watchdogVerdict } from '../../runtime/lib/daemon-loop.mjs';
-import { check as watchdogCheck } from '../../scripts/rtd-watchdog.mjs';
 import { HEARTBEAT_PATH, parseHeartbeat } from '../../runtime/supervisor/heartbeat.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const WATCHDOG = join(ROOT, 'scripts/rtd-watchdog.mjs');
 const RTD = join(ROOT, 'runtime/rtd.mjs');
 const START = 1_700_000_000_000;
 
@@ -189,38 +187,6 @@ test('ledger load skips malformed and misshapen lines instead of throwing', asyn
   assert.deepEqual(fileLedgerStore(join(root, 'absent.jsonl')).load(), []);
 });
 
-test('watchdog CLI exits 0 when fresh, 0 for a covered host-freeze, 3 when stale or missing, 2 on bad input, and never writes', async (t) => {
-  const root = await tmp(t);
-  const run = (...args) => spawnSync(process.execPath, [WATCHDOG, '--workspace', root, ...args], { encoding: 'utf8' });
-  await mkdir(join(root, '.roundtable/state'), { recursive: true });
-
-  const missing = run('--poll-ms', '1000');
-  assert.equal(missing.status, 3);
-  assert.equal(JSON.parse(missing.stdout).reason, 'missing');
-
-  const hbFile = join(root, HEARTBEAT_PATH);
-  await writeFile(hbFile, JSON.stringify(hb(Date.now())));
-  const fresh = run('--poll-ms', '1000000');
-  assert.equal(fresh.status, 0);
-  assert.equal(JSON.parse(fresh.stdout).reason, 'fresh');
-
-  await writeFile(hbFile, JSON.stringify(hb(1000)));
-  await writeFile(join(root, LEDGER_PATH), `${JSON.stringify({ start: 500, end: 1000, class: 'host-freeze' })}\n`);
-  const before = readFileSync(hbFile, 'utf8');
-  const covered = run('--poll-ms', '1000');
-  assert.equal(covered.status, 0);
-  assert.equal(JSON.parse(covered.stdout).reason, 'host-freeze');
-  assert.equal(readFileSync(hbFile, 'utf8'), before);
-
-  await writeFile(hbFile, '{broken');
-  const malformed = run('--poll-ms', '1000');
-  assert.equal(malformed.status, 3);
-  assert.equal(JSON.parse(malformed.stdout).reason, 'malformed');
-
-  assert.equal(run('--poll-ms', '0').status, 2);
-  assert.equal(spawnSync(process.execPath, [WATCHDOG, '--poll-ms', '1000'], { encoding: 'utf8' }).status, 2);
-});
-
 test('the --loop default poll interval is 300 s', () => {
   assert.equal(DEFAULT_POLL_MS, 300_000);
 });
@@ -246,7 +212,6 @@ test('the deployed --work-root <ws>/.roundtable shape writes heartbeat and ledge
   assert.equal(heartbeatOf(ws).value.daemon.state, 'stopped');
   assert.equal(ledgerOf(ws).length, 1);
   assert.equal(existsSync(join(workRoot, '.roundtable')), false);
-  assert.deepEqual(watchdogCheck({ workspace: ws, pollMs: 60_000, now: clock.wall() }), { exit: 0, reason: 'fresh' });
 });
 
 test('loopWorkspace takes the parent of a .roundtable work root and nothing else', async (t) => {

@@ -3,13 +3,28 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { exists, harnessDirs, skillSource, skillVersion } from './install.mjs';
-import { classifyProbeResult } from './probe.mjs';
+import { isEntry } from './entry.mjs';
 import { askConsent, checkSkills, loadManifest, MANIFEST } from './skill-deps.mjs';
 import { CANDIDATES_FILE, HARNESS_CONFIG, HARNESSES, loadHarnessConfig, validateCandidates } from '../runtime/lib/harness.mjs';
 import { checkConfigFiles } from '../runtime/lib/init-config.mjs';
 import { loadRouting } from '../runtime/lib/routing.mjs';
 import { IN_REPO_DIR } from '../runtime/lib/project-paths.mjs';
 
+export function classifyProbeResult(run, timeoutMs = 5000) {
+  // A timed-out probe can still surface status 0 in sandboxes that report
+  // an error alongside a successful exit; timeout must win over that artifact.
+  if (run.error?.code === 'ETIMEDOUT') return { status: 'timeout', available: false, reason: `timed out after ${timeoutMs / 1000}s` };
+  if (run.status === 0) return { status: 'ok', available: true, reason: null };
+  if (run.error?.code === 'ENOENT') return { status: 'not-found', available: false, reason: 'not found on PATH' };
+  if (run.error) return { status: 'failed', available: false, reason: `could not run: ${run.error.code || run.error.message}` };
+  return {
+    status: 'failed',
+    available: false,
+    reason: run.signal ? `killed by ${run.signal}` : `exited with code ${run.status}`,
+  };
+}
+
+async function runDoctor() {
 const { values } = parseArgs({ options: { json: { type: 'boolean', default: false }, target: { type: 'string' }, routing: { type: 'string' }, 'runtime-dir': { type: 'string' }, 'autonomy-host': { type: 'string' } } });
 
 const commands = [
@@ -124,3 +139,6 @@ else {
   console.log('Background wake-up and persistent delegation: not verified.');
   console.log('Model authentication: not checked. This does not install or start a team.');
 }
+}
+
+if (isEntry(import.meta.url)) await runDoctor();
