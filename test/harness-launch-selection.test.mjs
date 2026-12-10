@@ -6,7 +6,6 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { main as chiefMain } from '../bin/rt-chief.mjs';
 import { reviewMain } from '../scripts/rt-entry.mjs';
 import { HARNESS_CONFIG } from '../runtime/lib/harness.mjs';
 import { IN_REPO_DIR } from '../runtime/lib/project-paths.mjs';
@@ -74,35 +73,4 @@ test('rt-entry: an in-repo .roundtable/harness.json is never read', async (t) =>
   await dispatchTable(join(s.repo, IN_REPO_DIR, 'harness.json'));
   const code = await reviewMain(['--workspace', s.repo], { env: s.env, stderr: silent(), spawnFn: fakeSpawn([]), git: async () => 'abc' });
   assert.equal(code, 1);
-});
-
-test('rt-chief: the global table is selected when deps.harnessConfig is not set', async (t) => {
-  const s = await fixture(t);
-  await mkdir(s.cfg, { recursive: true });
-  await dispatchTable(join(s.cfg, 'harness.json'));
-  const launched = [];
-  const launch = async ({ model }) => { launched.push(model); return 0; };
-  const code = await chiefMain(['start', '--workspace', s.repo], { env: s.env, stdout: silent(), stderr: silent(), launch, execute: async () => ({}) });
-  assert.equal(code, 0);
-  assert.deepEqual(launched, ['model-global']);
-});
-
-test('rt-chief: an in-repo .roundtable/harness.json is never read', async (t) => {
-  const s = await fixture(t);
-  await mkdir(join(s.repo, IN_REPO_DIR));
-  await dispatchTable(join(s.repo, IN_REPO_DIR, 'harness.json'));
-  const errors = [];
-  const code = await chiefMain(['start', '--workspace', s.repo], { env: s.env, stdout: silent(), stderr: { write: (m) => errors.push(m) }, launch: async () => 0, execute: async () => ({}) });
-  assert.equal(code, 1);
-  assert.match(errors.join(''), /is native/);
-});
-
-test('rt-chief: a workspace that is not a git repo falls back to the shipped table', async (t) => {
-  const s = await fixture(t);
-  const plain = join(s.cfg, '..', 'plain');
-  await mkdir(plain);
-  const errors = [];
-  const code = await chiefMain(['start', '--workspace', plain], { env: s.env, stdout: silent(), stderr: { write: (m) => errors.push(m) }, launch: async () => 0, execute: async () => ({}) });
-  assert.equal(code, 1);
-  assert.match(errors.join(''), /is native/);
 });

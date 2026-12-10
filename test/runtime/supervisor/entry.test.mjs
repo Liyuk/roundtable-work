@@ -164,17 +164,6 @@ test('main refuses --mode apply and a run without a GitHub fixture', async () =>
   await assert.rejects(main(['--workspace', '/w']), /no GitHub source configured/);
 });
 
-test('the systemd unit template is a placeholder-only, oneshot, not-installed template', () => {
-  const unit = readFileSync(new URL('../../../deploy/systemd/rt-supervisor.service', import.meta.url), 'utf8');
-  assert.match(unit, /^Type=oneshot$/m);
-  assert.match(unit, /^User=<supervisor-user>$/m);
-  assert.match(unit, /^EnvironmentFile=-<env-file>$/m);
-  assert.doesNotMatch(unit, /\/home\/|\/root\/|\/Users\//);
-  assert.doesNotMatch(unit, /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/);
-  assert.doesNotMatch(unit, /\[Install\]/);
-  for (const placeholder of unit.match(/<[^>]*>/g)) assert.match(placeholder, /^<[a-z-]+>$/);
-});
-
 test('docs/supervisor.md contains no IP addresses, host names or home paths', () => {
   const doc = readFileSync(new URL('../../../docs/supervisor.md', import.meta.url), 'utf8');
   assert.doesNotMatch(doc, /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/);

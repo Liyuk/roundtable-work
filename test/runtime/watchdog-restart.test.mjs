@@ -182,26 +182,6 @@ test('--require-tools with a missing tool exits 4 as tool-missing and enqueues o
   assert.deepEqual(openOutbox(ws).items().map((i) => i.id), [`notice:tool-missing:gh:${dayOf(WALL)}`, `notice:tool-missing:gh:${nextDay}`]);
 });
 
-test('user unit templates: placeholders only, restart policy, start limits, kill mode and timer cadence', () => {
-  const read = (name) => readFileSync(new URL(`../../deploy/systemd/user/${name}`, import.meta.url), 'utf8');
-  const names = ['rtd.service', 'rtd-watchdog.service', 'rtd-watchdog.timer'];
-  for (const name of names) {
-    const text = read(name);
-    assert.doesNotMatch(text, /\/home\/|\/root\/|\/Users\/|\/tmp\//, `${name} has a host path`);
-    assert.doesNotMatch(text, /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/, `${name} has an IPv4 literal`);
-    for (const placeholder of text.match(/<[^>]*>/g) ?? []) assert.match(placeholder, /^<[a-z-]+>$/, `${name}: ${placeholder}`);
-  }
-  const daemon = read('rtd.service');
-  const [unitSection, serviceSection] = daemon.split(/^\[Service\]$/m);
-  assert.match(unitSection, /^StartLimitIntervalSec=3600$/m);
-  assert.match(unitSection, /^StartLimitBurst=5$/m);
-  for (const line of ['Restart=always', 'RestartSec=30', 'KillMode=control-group']) assert.match(serviceSection, new RegExp(`^${line}$`, 'm'));
-  assert.match(read('rtd-watchdog.service'), /^ExecStart=.* --restart --unit rtd\.service/m);
-  const timer = read('rtd-watchdog.timer');
-  assert.match(timer, /^OnUnitActiveSec=5min$/m);
-  assert.match(timer, /^Persistent=true$/m);
-});
-
 test('restart-and-adopt: a lease left by an unclean stop is adopted after its TTL and resumes from the checkpoint with no second claim or worktree', async (t) => {
   const { mkdtemp: mk } = await import('node:fs/promises');
   const root = await mk(join(tmpdir(), 'rt-adopt-')); t.after(() => rm(root, { recursive: true, force: true }));

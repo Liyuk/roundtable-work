@@ -134,7 +134,7 @@ Window `W`: the rolling 7 days that end at `now` (`goals.json` `metrics.windowDa
 
 ## (b) External liveness that survives host freezes
 
-What exists (#377): `rtd.mjs --loop` writes the heartbeat each cycle, classifies the gap between cycles into the freeze ledger (`host-freeze` when wall time advanced and monotonic time did not, otherwise `scheduler-stall`), and exits with code 77 when a cycle misses its deadline. `scripts/rtd-watchdog.mjs` prints a verdict (`fresh`, `host-freeze`, `stale`) and never acts. `deploy/systemd/rtd.service` is a system-level template with `Restart=always` that nobody installs. The supervisor actuator has `restart-daemon` with exponential backoff and an auto-pause after 3 consecutive failures, but `runtime/supervise.mjs` does not wire `apply`.
+What exists (#377): `rtd.mjs --loop` writes the heartbeat each cycle, classifies the gap between cycles into the freeze ledger (`host-freeze` when wall time advanced and monotonic time did not, otherwise `scheduler-stall`), and exits with code 77 when a cycle misses its deadline. `scripts/rtd-watchdog.mjs` prints a verdict (`fresh`, `host-freeze`, `stale`) and never acts. The v1 system-level `rtd.service` template with `Restart=always` was removed in v2. The supervisor actuator has `restart-daemon` with exponential backoff and an auto-pause after 3 consecutive failures, but `runtime/supervise.mjs` does not wire `apply`.
 
 What RT-S4 adds:
 

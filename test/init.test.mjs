@@ -10,7 +10,6 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const init = join(root, 'scripts', 'init.mjs');
 const doctor = join(root, 'scripts', 'doctor.mjs');
-const rtd = join(root, 'bin', 'rtd');
 const SHIPPED = ['harness.config.json', 'e2e.config.json', 'defaults/autonomy.json'];
 
 function fixture(t) {
@@ -174,13 +173,6 @@ test('doctor reports a broken workspace intake table', (t) => {
   assert.equal(d.status, 1);
   const bad = JSON.parse(d.stdout).configFiles.find((c) => c.file === 'runtime/intake-sources.config.json');
   assert.equal(bad.ok, false);
-});
-
-test('bin/rtd init launches scripts/init.mjs with the given flags', (t) => {
-  const f = fixture(t);
-  const out = execFileSync(process.execPath, [rtd, 'init', '--yes', '--workspace', f.workspace, '--runtime-dir', f.runtimeDir, '--role', 'developer=native'], { encoding: 'utf8' });
-  assert.match(out, /harness\.config\.json/);
-  assert.deepEqual(json(join(f.runtimeDir, 'harness.config.json')).roles.developer, { mode: 'native' });
 });
 
 test('SETUP.md and docs/deploy.md document both init modes and the verification commands', () => {
