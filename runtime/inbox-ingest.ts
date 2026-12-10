@@ -233,6 +233,13 @@ export async function handleInboundWebhookRequest(
   res: ServerResponse,
   options: InboundWebhookHandlerOptions,
 ): Promise<void> {
+  const method = (req.method ?? 'GET').toUpperCase();
+  const pathname = (req.url ?? '/').split('?')[0];
+  if (method === 'GET' && (pathname === '/health' || pathname === '/healthz')) {
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
   if (req.method !== 'POST') {
     sendJson(res, 405, { ok: false, error: 'method not allowed' }, { allow: 'POST' });
     return;
