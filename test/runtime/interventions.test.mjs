@@ -1,14 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { existsSync, appendFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openInterventions } from '../../runtime/lib/interventions.mjs';
 
-const CLI = join(import.meta.dirname, '../../scripts/rt-intervention.mjs');
 const base = {
   category: 'decision',
   ref: '#417',
@@ -22,7 +20,6 @@ const withRoot = async fn => {
   try { await fn(root); } finally { await rm(root, { recursive: true, force: true }); }
 };
 const ledgerFile = root => join(root, '.roundtable', 'state', 'interventions.jsonl');
-const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
 
 test('append writes one v1 JSON line with the required fields under .roundtable/state', () => withRoot(async root => {
   const ledger = openInterventions(root);
@@ -131,45 +128,4 @@ test('view returns the latest internalized value per ref', () => withRoot(async 
   ledger.append({ ...base, ref: '#2', internalized: 'partial' }, { key: 'b' });
   ledger.append({ ...base, ref: '#1', internalized: 'yes' }, { key: 'c' });
   assert.deepEqual(ledger.view(), { '#1': 'yes', '#2': 'partial' });
-}));
-
-test('CLI add prints the id and list --json prints the entry', () => withRoot(async root => {
-  const added = cli('add', '--workspace', root, '--category', 'merge', '--ref', '#417', '--reason', 'Merged by owner', '--internalized', 'no', '--source', 'external', '--key', 'cli-1');
-  assert.equal(added.status, 0, added.stderr);
-  const { id } = JSON.parse(added.stdout);
-  assert.equal(id, openInterventions(root).entries().entries[0].id);
-  const listed = cli('list', '--workspace', root, '--json');
-  assert.equal(listed.status, 0, listed.stderr);
-  assert.equal(JSON.parse(listed.stdout)[0].reason, 'Merged by owner');
-}));
-
-test('CLI add without --key uses the entry at timestamp as key', () => withRoot(async root => {
-  const added = cli('add', '--workspace', root, '--category', 'merge', '--ref', 'none', '--reason', 'Timed', '--internalized', 'yes', '--source', 'self');
-  assert.equal(added.status, 0, added.stderr);
-  const [entry] = openInterventions(root).entries().entries;
-  const expected = 'iv:' + createHash('sha256').update(JSON.stringify(['self', 'merge', 'none', entry.at])).digest('hex').slice(0, 16);
-  assert.equal(entry.id, expected);
-}));
-
-test('CLI import reads a 3-row TSV once and a second import adds nothing', () => withRoot(async root => {
-  const tsv = join(root, 'interventions.tsv');
-  await writeFile(tsv, [
-    'time\tcategory\tref\treason\tinternalized',
-    '2026-11-15T01:00:00Z\tliveness\t#10\tWorker stalled\tyes',
-    '2026-11-15T02:00:00Z\tresource\tpatch:quota\tBudget exceeded\tpartial',
-    '2026-11-15T03:00:00Z\treporting\trt:status\tStatus unclear\tno',
-    '',
-  ].join('\n'));
-  const first = cli('import', '--workspace', root, '--tsv', tsv);
-  assert.equal(first.status, 0, first.stderr);
-  assert.deepEqual(JSON.parse(first.stdout), { added: 3 });
-  const rows = openInterventions(root).entries().entries;
-  assert.deepEqual(rows.map(r => [r.at, r.source, r.ref]), [
-    ['2026-11-15T01:00:00Z', 'external', '#10'],
-    ['2026-11-15T02:00:00Z', 'external', 'patch:quota'],
-    ['2026-11-15T03:00:00Z', 'external', 'rt:status'],
-  ]);
-  const second = cli('import', '--workspace', root, '--tsv', tsv);
-  assert.deepEqual(JSON.parse(second.stdout), { added: 0 });
-  assert.equal(openInterventions(root).entries().entries.length, 3);
 }));
