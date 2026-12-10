@@ -17,3 +17,11 @@ export {
   type OutboxStatus,
   type WebhookAdapterOptions,
 } from './outbox-queue.ts';
+
+export {
+  createDefaultOutboxSink,
+  loadWebhookAdapters,
+  type ChannelWebhookConfig,
+  type OutboxAdapterMap,
+  type WebhookFetch,
+} from './supervisor-outbox.ts';
