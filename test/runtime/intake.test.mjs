@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { selectIssues, createIntakeProvider } from '../../runtime/lib/intake.mjs';
 import { createGitHubReader } from '../../scripts/github-read.mjs';
 import { readQueue } from '../../runtime/lib/queue.mjs';
-import { runQueue } from './observation-fixture.mjs';
 import { mkdtemp, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -155,20 +154,6 @@ test('reader rejects incomplete tracker lists and invalid dependency IDs', async
   const reader = createGitHubReader({ run: async () => Array(1000).fill({}) });
   await assert.rejects(reader.listIssues(), /truncated/);
   await assert.rejects(reader.getIssue(0), /Invalid/);
-});
-
-test('runQueue selects tracker fixtures after dependencies close', async () => {
-  const base = new URL('../../.roundtable/scratch/50-dev/', import.meta.url);
-  await mkdir(base, { recursive: true });
-  const root = await mkdtemp(new URL('queue-', base).pathname);
-  try {
-    let dependency = 'OPEN';
-    const provider = createIntakeProvider({ getOwner: async () => 'owner', listIssues: async () => [issue(10, ['type:bug'], { body: 'Depends on #11' })], getIssue: async () => ({ state: dependency }) });
-    const handler = async ({ phase }) => ({ exitCode: 0, output: phase === 'reviewing' ? '审查结论：通过' : 'ok' });
-    assert.deepEqual((await runQueue({ workRoot: root, queue: provider, handler })).outcomes, []);
-    dependency = 'CLOSED';
-    assert.deepEqual((await runQueue({ workRoot: root, queue: provider, handler })).outcomes.map(({ id, status }) => [id, status]), [['10', 'done']]);
-  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test('tracker intake includes rt:ask and rt:blocked issues and carries owner identity for resumption', async () => {

@@ -20,7 +20,7 @@ See [supervisor-session.md](supervisor-session.md) for session binding (`~/.roun
 
 ## Shadow run
 
-A GitHub run is in shadow mode unless `--live` is given. [rtd.mjs](../runtime/rtd.mjs) sets `shadow = args.github && !args.live`. In shadow mode, [shadow.mjs](../runtime/lib/shadow.mjs) wraps the GitHub client so that only read methods are forwarded. Every other method is a no-op that resolves without writing to GitHub.
+A GitHub run is in shadow mode unless `--live` is given. `rtd.mjs` sets `shadow = args.github && !args.live`. In shadow mode, [shadow.mjs](../runtime/lib/shadow.mjs) wraps the GitHub client so that only read methods are forwarded. Every other method is a no-op that resolves without writing to GitHub.
 
 ```sh
 node runtime/rtd.mjs --work-root <work-root> --github --repo <owner/repo> --repo-root <repo> \

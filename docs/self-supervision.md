@@ -1,6 +1,6 @@
 # Self-supervision: roundtable runs unsupervised without the external assistant
 
-Status: design, 2026-11-15. Parent issue: #414 [RT-S]. Nothing in this document is live yet. Production still runs the host loop scripts (`rt-sched.py`, `rt-work.sh`, `bin/rt-*`), which are not in this repository, until the runtime cutover (#391). Where this document says a module "exists", it means a tested library or entry point on `main`. "Wired" means `runtime/rtd.mjs --loop` calls it. It does not mean that anything runs in production.
+Status: design, 2026-11-15. Parent issue: #414 [RT-S]. Nothing in this document is live yet. Production still runs the host loop scripts (`rt-sched.py`, `rt-work.sh`, `bin/rt-*`), which are not in this repository, until the runtime cutover (#391). Where this document says a module "exists", it means a tested library or entry point on `main`. "Wired" means the v1 daemon loop (removed in v2) called it. It does not mean that anything runs in production.
 
 ## Why this layer
 
@@ -294,7 +294,7 @@ On main today, the patrol runs as an in-daemon timer and the watchdog is a repor
 | P8 | an open PR with passed gates, green CI, and a policy that allows merge | `merge_candidate` |
 | P9 | a lock or temp file not touched for more than 30 min | `prune_candidate` |
 
-**Routing** (`runPatrol` in `runtime/lib/patrol-timer.mjs`). `observe` writes to the event log only. `pause_claims` and `pause_claims_file_self_issue` go to the `pause-queue` actuator only when an actuator is injected. Every other action becomes an owner-only outbox notice and an `owner-only` ledger entry. No action merges, closes or reverts. `runtime/rtd.mjs` injects no actuator, so every non-observe finding is an owner-only notice. The detector inputs are empty (`EMPTY_PATROL_INPUTS`), so the running daemon produces no finding yet.
+**Routing** (`runPatrol` in `runtime/lib/patrol-timer.mjs`). `observe` writes to the event log only. `pause_claims` and `pause_claims_file_self_issue` go to the `pause-queue` actuator only when an actuator is injected. Every other action becomes an owner-only outbox notice and an `owner-only` ledger entry. No action merges, closes or reverts. The v1 daemon (removed in v2) injected no actuator, so every non-observe finding is an owner-only notice. The detector inputs are empty (`EMPTY_PATROL_INPUTS`), so the running daemon produces no finding yet.
 
 **Patrol timer.** `patrol:periodic` is a recurring timer that `ensurePatrolTimer` registers once in `--loop` mode. It is an in-daemon timer, not a systemd or cron unit, so it needs no install. The default cadence is 30 min. `RT_PATROL_MS` overrides it with a positive integer in milliseconds; any other value is an error.
 

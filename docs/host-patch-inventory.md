@@ -14,7 +14,7 @@ reference or reason, on a `not ported:` row that names no issue, a missing refer
 | Tag class | Behavior | Mapping |
 |---|---|---|
 | codex | Model routing was pinned per harness and tag class. | superseded by config.env single routing source (#303) |
-| escalate | A disputed decision escalates to a route, and a persisted attempt is retried on a later run. | `runtime/lib/decisions.mjs` + `test/runtime/escalation.test.mjs` :: daemon retries a persisted disputed decision on a later invocation |
+| escalate | A disputed decision escalates to a route, and a persisted attempt is retried on a later run. | `runtime/lib/decisions.mjs` + `test/runtime/decisions.test.mjs` :: escalation retries null, throwing, and invalid answers and uses the first valid one with attempt 1 |
 | limit | During a usage-limit wait the loop waits and then probes again. | `runtime/lib/fallback.mjs` + `test/runtime/fallback.test.mjs` :: a 402 on the primary model re-runs once on the fallback, then returns to primary after the TTL |
 | limitmain | Main health and revert checks keep running during a usage-limit wait. | `runtime/lib/fallback.mjs` + `test/runtime/fallback.test.mjs` :: usage-limit wait still checks main CI once when the limit has already passed |
 | budget | Budget exhaustion (budget_exhausted, 402) counts as a quota limit, not a block. | superseded by #288 rule 10 |
