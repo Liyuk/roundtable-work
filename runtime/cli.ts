@@ -45,7 +45,7 @@ import {
   type UpgradeHooks,
 } from './upgrade.ts';
 
-const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'add', 'supervise', 'chat', 'supervisor']);
+const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'add', 'supervise', 'chat', 'supervisor', 'inbox']);
 
 const USAGE = `usage: roundtable <command> [--workspace <path>]
   init [--workspace <path>] [--e2e-command <cmd>] [--required-check <name>]...
@@ -63,6 +63,10 @@ const USAGE = `usage: roundtable <command> [--workspace <path>]
   chat [<message>] [--workspace <path>] [--harness <name>] [--model <name>] [--effort <level>] [--reset] [--stop] [--history]
                                   open, resume, or message the persistent supervisor session
   supervisor                      alias of chat
+  inbox send --text <msg> [--channel <ch>] [--sender <id>] [--external-id <id>] [--issue <n>] [--slug <name>] [--json]
+                                  record a deduplicated inbound message in the supervisor inbox
+  inbox list [--pending] [--json]
+                                  list supervisor inbox notices
   rollback [--workspace <path>]   restore the previous pin after a failed upgrade (oneshot)
   status                          list every project and lane
   status [--workspace <path>]     print the pinned version, the last journal record, and counters (starts no role)
@@ -612,6 +616,14 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         reset: { type: 'boolean', default: false },
         stop: { type: 'boolean', default: false },
         history: { type: 'boolean', default: false },
+        text: { type: 'string' },
+        channel: { type: 'string' },
+        sender: { type: 'string' },
+        'external-id': { type: 'string' },
+        issue: { type: 'string' },
+        slug: { type: 'string' },
+        pending: { type: 'boolean', default: false },
+        json: { type: 'boolean', default: false },
       },
       allowPositionals: true,
       strict: true,
@@ -746,6 +758,68 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     },
     async supervisor() {
       return commands.chat();
+    },
+    async inbox() {
+      const sub = parsed.positionals[1];
+      if (sub === 'send') {
+        const text = parsed.values.text?.trim() ?? '';
+        if (!text) {
+          stderr.write('roundtable inbox send: --text is required\n');
+          return 2;
+        }
+        let issue: number | undefined;
+        if (parsed.values.issue !== undefined) {
+          if (!/^\d+$/.test(parsed.values.issue.trim())) {
+            stderr.write('roundtable inbox send: --issue must be a non-negative integer\n');
+            return 2;
+          }
+          issue = Number(parsed.values.issue.trim());
+        }
+        const { ingestInboundMessage } = await import('./inbox-ingest.ts');
+        const result = ingestInboundMessage(
+          home,
+          {
+            text,
+            channel: parsed.values.channel,
+            sender: parsed.values.sender,
+            externalId: parsed.values['external-id'],
+            issue,
+            slug: parsed.values.slug,
+          },
+          { now: deps.now },
+        );
+        if (parsed.values.json) {
+          stdout.write(`${JSON.stringify({ ...result.notice, deduplicated: result.deduplicated })}\n`);
+        } else {
+          const source = [result.notice.channel, result.notice.sender].filter(Boolean).join(':');
+          const sourceLabel = source ? ` [${source}]` : '';
+          const state = result.deduplicated ? 'deduplicated' : 'enqueued';
+          stdout.write(`${result.notice.id} (${state})${sourceLabel} ${result.notice.reason ?? ''}\n`);
+        }
+        return 0;
+      }
+      if (sub === 'list') {
+        const { openSupervisorInbox } = await import('./supervisor-inbox.ts');
+        const inbox = openSupervisorInbox(home, { now: deps.now });
+        const entries = inbox.list(parsed.values.pending ? { status: 'pending' } : {});
+        if (parsed.values.json) {
+          stdout.write(`${JSON.stringify(entries)}\n`);
+          return 0;
+        }
+        if (!entries.length) {
+          stdout.write('inbox: empty\n');
+          return 0;
+        }
+        for (const entry of entries) {
+          const source = [entry.channel, entry.sender].filter(Boolean).join(':');
+          const sourceLabel = source ? ` [${source}]` : '';
+          const body = entry.reason ?? entry.title ?? '';
+          stdout.write(`${entry.id} ${entry.status} ${entry.kind}${sourceLabel} #${entry.issue} ${body}`.trimEnd() + '\n');
+        }
+        return 0;
+      }
+      stderr.write('roundtable inbox: subcommand must be send or list\n');
+      return 2;
     },
     async 'launchd-plist'() {
       if (parsed.values.global) {
