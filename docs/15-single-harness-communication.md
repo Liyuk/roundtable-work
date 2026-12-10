@@ -1,6 +1,6 @@
 # Single harness first: dispatch, collection, and communication
 
-Status: design recommendation compared against public material, 2026-11-10; an install script that puts the skill into Claude Code / Codex workspaces exists, but no background service is implemented. For a comparison table of host tools see [host mapping](../.agents/skills/roundtable-work/references/harnesses.md). The goal is to first run the Chief and sub-tasks inside one real host such as Codex or Claude Code; cross-harness is a later optional capability.
+Status: design recommendation compared against public material, 2026-11-10; an install script that puts the skill into Claude Code / Codex workspaces exists, but no background service is implemented. The goal is to first run the Chief and sub-tasks inside one real host such as Codex or Claude Code; cross-harness is a later optional capability.
 
 ## Core choice
 

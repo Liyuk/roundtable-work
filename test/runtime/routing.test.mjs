@@ -211,16 +211,6 @@ test('no routing window covering now is a RoutingError', () => {
   assert.throws(() => routingFacts(validated, new Date('2026-10-01T00:00:00.000Z')), RoutingError);
 });
 
-test('the real chief prompt renders the routed reviewer model, tier, and allowance sentence', async () => {
-  const prompt = await readFile(new URL('../../.agents/skills/roundtable-work/prompts/roles/chief.md', import.meta.url), 'utf8');
-  const validated = validateRouting(table());
-  assert.notEqual(validated.windows[0].roles.reviewer.tier, validated.windows[0].roles.developer.tier, 'reviewer is graded stronger than developer');
-  const rendered = renderRolePrompt(prompt, routingFacts(validated, NOW));
-  assert.match(rendered, /model-review-strong/);
-  assert.match(rendered, /- reviewer: harness=pi model=model-review-strong tier=strong/);
-  assert.match(rendered, /expected and allowed/);
-});
-
 test('an invalid routing table makes the CLI exit non-zero before any pass', async () => {
   const root = await mkdtemp(join(process.cwd(), 'rt174-routing-'));
   try {

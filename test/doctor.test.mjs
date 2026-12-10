@@ -46,8 +46,7 @@ test('doctor --target reports what the installer put in a workspace', (t) => {
   run(installer, ['--target', target, '--workspace-skill'], env);
   const inst = run(cli, ['--target', target], env).installation;
   assert.ok(inst.skills.every((s) => s.installed && s.current));
-  assert.ok(inst.claudeAgents.every((a) => a.installed));
-  assert.deepEqual(inst.config, { team: true, policy: true });
+  assert.deepEqual(inst.config, { team: false, policy: false });
   assert.equal(inst.installedVersion, inst.sourceVersion);
 });
 

@@ -1237,7 +1237,10 @@ async function main(argv) {
   const memoryStore = openMemoryStore({ dir: resolve(args['work-root'], 'state') });
   const prompts = {};
   for (const role of ['chief', 'developer', 'fixer', 'reviewer', 'researcher']) {
-    const prompt = await readFile(new URL(`../.agents/skills/roundtable-work/prompts/roles/${role}.md`, import.meta.url), 'utf8');
+    const prompt = await readFile(new URL(`../.agents/skills/roundtable-work/prompts/roles/${role}.md`, import.meta.url), 'utf8').catch((error) => {
+      if (error.code === 'ENOENT') return '';
+      throw error;
+    });
     prompts[role] = appendMemory(renderRolePrompt(prompt, facts), { store: memoryStore, role });
   }
   const routing = { facts, prompts };

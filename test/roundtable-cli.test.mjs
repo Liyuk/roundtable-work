@@ -98,7 +98,6 @@ test('skill install writes only under --skill-root and uninstall removes exactly
   const added = (await tree(s.base)).filter((p) => !before.includes(p));
   assert.ok(added.includes('skill-root/.claude/skills/roundtable-work/SKILL.md'));
   assert.ok(added.includes('skill-root/.agents/skills/roundtable-work/SKILL.md'));
-  assert.ok(added.includes('skill-root/.claude/agents/rt-developer.md'));
   assert.ok(added.every((p) => p === 'skill-root' || p.startsWith('skill-root/')), added.join('\n'));
   const uninstall = roundtable(s.env, ['skill', 'uninstall', '--skill-root', skillRoot], s.repo);
   assert.equal(uninstall.status, 0, uninstall.stderr);

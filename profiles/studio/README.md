@@ -12,4 +12,4 @@ This preset abstracts roles and behavior from existing working conventions and c
 - Role scaling within the configured authorization is allowed; temporarily expanding sessions is separate from creating long-lived Bots, and workflow changes are recorded, verified, and reversible.
 - Some historical addenda contain overlapping old and new rules, for example the migration numbering policy; at installation, check the original context and the latest valid decision, and do not blindly load them in paragraph order.
 
-Optional roles: Chief, developer (1–N), fixer, reviewer, researcher. Each role should receive its tasks through an [assignment card](../../.agents/skills/roundtable-work/templates/assignment.md) and not infer permissions from its name.
+Optional roles: Chief, developer (1–N), fixer, reviewer, researcher. Each role should receive its tasks through an assignment card and not infer permissions from its name.
