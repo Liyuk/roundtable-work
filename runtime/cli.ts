@@ -584,24 +584,10 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
   const runLoopFn = deps.runLoop ?? runLoop;
 
   const cmd = argv[0];
-  if (!cmd) {
+  if (!cmd || !V2_COMMANDS.has(cmd)) {
+    if (cmd) stderr.write(`roundtable: unknown command: ${cmd}\n`);
     stderr.write(USAGE);
     return 2;
-  }
-
-  if (!V2_COMMANDS.has(cmd)) {
-    const { main: legacy } = await import('./lib/cli.mjs');
-    const launch = (launchArgv: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; wrap?: string[] }) =>
-      new Promise<number>((resolveLaunch) => {
-        const [command, launchArgs] = opts.wrap
-          ? [opts.wrap[0], [...opts.wrap.slice(1), process.execPath, ...launchArgv]]
-          : [process.execPath, launchArgv];
-        spawn(command, launchArgs, { cwd: opts.cwd, env: opts.env ?? env, stdio: 'inherit' }).on(
-          'exit',
-          (code) => resolveLaunch(code ?? 1),
-        );
-      });
-    return legacy(argv, { env, home, cwd, stdout, stderr, platform: process.platform, launch });
   }
 
   let parsed;

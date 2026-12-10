@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { acquireLock } from '../runtime/lib/lock.mjs';
 import { IN_REPO_DIR, resolveProjectPaths } from '../runtime/lib/project-paths.mjs';
 
-const BIN = fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
+const LEGACY_CLI = fileURLToPath(new URL('../runtime/lib/cli.mjs', import.meta.url));
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
 
 async function sandbox(t) {
@@ -40,7 +40,7 @@ async function tree(dir) {
   }
 }
 
-const migrate = (env, repo) => spawnSync(process.execPath, [BIN, 'migrate', '--repo', repo], { env, encoding: 'utf8' });
+const migrate = (env, repo) => spawnSync(process.execPath, [LEGACY_CLI, 'migrate', '--repo', repo], { env, encoding: 'utf8' });
 
 async function legacyFixture(s) {
   const { inRepo } = s;

@@ -42,7 +42,7 @@ test('install, paths, doctor and ensureProjectRoots leave the repo clean', (t) =
   assert.ok(existsSync(join(skillRoot, '.claude/skills/roundtable-work/SKILL.md')));
   assert.ok(existsSync(join(skillRoot, '.agents/skills/roundtable-work/SKILL.md')));
 
-  const paths = JSON.parse(ok(spawnSync(process.execPath, [roundtable, 'paths', '--json', '--repo', repo], { encoding: 'utf8', env })).stdout);
+  const paths = JSON.parse(ok(spawnSync(process.execPath, [legacyCli, 'paths', '--json', '--repo', repo], { encoding: 'utf8', env })).stdout);
   assert.equal(paths.layout, 'external');
   ok(spawnSync(process.execPath, [legacyCli, 'doctor', '--repo', repo], { encoding: 'utf8', env }));
 
