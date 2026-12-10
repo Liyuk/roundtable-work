@@ -21,7 +21,6 @@ Each role loads its mapped practices through `role-practices`. `rt-delegate` cal
 For each practice, in the map's order:
 
 1. **Verified pinned upstream skill.** The worktree's `.agents/skills/<id>/SKILL.md`, then `.claude/skills/<id>/SKILL.md`. The copy counts only if its `.rt-pin` equals the manifest pin and its tree checksum equals the manifest checksum (the same check as the doctor).
-2. **In-repo fallback.** For a required practice without a verified copy, the manifest's `fallbackFile` (`practice/fallback/<id>.md`).
 
 An optional practice is attached only through step 1. If it is absent or not verified, nothing is printed and no error is raised.
 

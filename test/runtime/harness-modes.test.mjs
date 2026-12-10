@@ -9,7 +9,6 @@ import { HARNESS_CONFIG, HARNESSES, MODES, buildCandidates, dispatchTarget, impl
 import { ROLES, validateRouting } from '../../runtime/lib/routing.mjs';
 import { fixMain } from '../../scripts/rt-entry.mjs';
 
-const EXAMPLE = fileURLToPath(new URL('../../examples/operator/harness.json', import.meta.url));
 const TASK = 'Fix the off-by-one in the pager';
 const ROUTING = fileURLToPath(new URL('./routing-fixture.json', import.meta.url));
 
@@ -146,15 +145,6 @@ test('candidates: a native role lists the main session, a dispatch role its decl
   assert.deepEqual(candidates.developer, [{ harness: 'pi', model: 'model-dev' }, { harness: 'host-agent', model: 'model-host' }]);
   assert.deepEqual(candidates.chief, [{ harness: 'host-agent', model: 'model-host' }]);
 }));
-
-test('the example host config declares every role as dispatch on pi, with placeholder model ids', async () => {
-  const config = await loadHarnessConfig(EXAMPLE);
-  for (const role of ROLES) {
-    assert.equal(roleMode(config, role).mode, 'dispatch');
-    assert.equal(roleMode(config, role).harness, 'pi');
-    assert.match(roleMode(config, role).model, /^model-/);
-  }
-});
 
 test('fixMain with the repo default refuses before spawning, naming the native role', withDir(async (dir) => {
   const bin = join(dir, 'bin');

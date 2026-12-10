@@ -46,4 +46,4 @@ Session initialization loads: identity and stable rules, the current ticket and 
 
 The standing role names and their legacy aliases are defined in [17 Model Routing](17-model-routing.md#roles-and-tiers).
 
-These are example roles; whether a deployment uses these names and models is configured by the operator. For the role implementation, see the [studio preset](../profiles/studio/README.md).
+These are example roles; whether a deployment uses these names and models is configured by the operator.

@@ -87,4 +87,4 @@ These are adaptation examples, not ready-made features; each domain needs its ow
 5. When a task has remaining items, verify whether Chief will continue; judge by actual events rather than model promises. If background wake-up is not supported, one can only continue manually or add host capability.
 6. Run an observation period, assess adding/pausing roles and adjusting the workflow based on real needs; any automatic configuration change should be traceable and reversible.
 
-This repository currently provides the approach for these operations, an installable skill (prompts and templates) and an in-session walkthrough, but does not yet provide a durable runtime. See the [practice record](../practice/2026-11-10-session-trial.md).
+This repository currently provides the approach for these operations, an installable skill (prompts and templates) and an in-session walkthrough, but does not yet provide a durable runtime.
