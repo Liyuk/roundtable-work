@@ -105,10 +105,13 @@ test('runtime code has no absolute home directories', async () => {
   for (const { file, text } of await scanned()) assert.doesNotMatch(text, /\/home\/[a-z_][\w-]*|\/Users\/\w+/i, file);
 });
 
-test('runtime reuses lib/verdict.mjs instead of forking a verdict parser', async () => {
+test('runtime reuses runtime/lib/verdict.mjs instead of forking a verdict parser', async () => {
   const classify = (await runtimeOnly()).find((s) => s.file.endsWith('classify.mjs'));
-  assert.match(classify.text, /from '\.\.\/\.\.\/lib\/verdict\.mjs'/);
-  for (const { file, text } of await runtimeOnly()) assert.doesNotMatch(text, /===\s*'通过'|===\s*'打回'/, file);
+  assert.match(classify.text, /from '\.\/verdict\.mjs'/);
+  for (const { file, text } of await runtimeOnly()) {
+    if (file === 'runtime/lib/verdict.mjs') continue;
+    assert.doesNotMatch(text, /===\s*'通过'|===\s*'打回'/, file);
+  }
 });
 
 async function withRawDenylist(names, callback) {

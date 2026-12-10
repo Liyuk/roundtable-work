@@ -1,4 +1,4 @@
-import { parseVerdict } from '../../lib/verdict.mjs';
+import { parseVerdict } from './verdict.mjs';
 import { unavailableReason } from './fallback.mjs';
 
 /** Continuation decision words (machine contract, kept verbatim). */
@@ -18,7 +18,7 @@ export const CLASSES = Object.freeze([
 ]);
 
 // First-line verdict contract: `Verdict: pass | reject | block` (the legacy Chinese label is an alias).
-// The regex only captures the word; parseVerdict (lib/verdict.mjs) does the actual interpretation.
+// The regex only captures the word; parseVerdict (runtime/lib/verdict.mjs) does the actual interpretation.
 const VERDICT_LINE = /^(?:Verdict|审查结论)\s*[:：]\s*(\S+)\s*$/i;
 
 function result(cls, decision, extra = {}) {
