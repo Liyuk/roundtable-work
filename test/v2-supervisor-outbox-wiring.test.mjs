@@ -1,0 +1,339 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { main } from '../runtime/cli.ts';
+import { openOutbox, outboxPath } from '../runtime/outbox.ts';
+import { addProject, dataRoot, emptyState, saveState } from '../runtime/registry.ts';
+import { supervise } from '../runtime/supervisor.ts';
+import { openSupervisorInbox } from '../runtime/supervisor-inbox.ts';
+
+function fakeBinding(decide = () => 'Noted.\n```roundtable-directives\n{"actions":[{"type":"hold","reason":"ok"}]}\n```\n') {
+  const calls = [];
+  const adapter = {
+    name: 'fake',
+    supportsJsonSchema: false,
+    async run() {
+      throw new Error('lane harness should not run inside supervisor');
+    },
+    async runSession(request) {
+      calls.push(request);
+      return {
+        ok: true,
+        sessionId: request.sessionId,
+        text: decide(request, calls.length),
+        retryable: false,
+        timedOut: false,
+        tokens: { input: 1, output: 1, thinking: 0, cacheRead: 0, total: 2 },
+      };
+    },
+  };
+  return { calls, binding: { adapter, model: 'fake-model', worktree: tmpdir() } };
+}
+
+async function startWebhookServer(handler) {
+  const received = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    const body = raw ? JSON.parse(raw) : null;
+    received.push({ url: req.url, method: req.method, headers: req.headers, body });
+    if (handler) {
+      await handler(req, res, body);
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  return {
+    baseUrl,
+    received,
+    close: () => new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+  };
+}
+
+function captureStream() {
+  let text = '';
+  return {
+    stream: {
+      write(chunk) {
+        text += String(chunk);
+        return true;
+      },
+    },
+    text: () => text,
+  };
+}
+
+test('openOutbox persists idempotently and flush leaves unconfigured channels queued', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-outbox-unit-'));
+  try {
+    let now = 1_700_000_000_000;
+    const outbox = openOutbox(outboxPath(home), { now: () => now });
+    assert.equal(outbox.enqueue({ id: 'n1', channel: 'slack', kind: 'ask', payload: { issue: 1 } }), true);
+    assert.equal(outbox.enqueue({ id: 'n1', channel: 'slack', kind: 'ask', payload: { issue: 1 } }), false);
+    assert.equal(outbox.enqueue({ id: 'n2', channel: 'telegram', kind: 'block', payload: { issue: 2 } }), true);
+
+    const reopened = openOutbox(outboxPath(home), { now: () => now + 1000 });
+    assert.equal(reopened.entries().length, 2);
+    assert.equal(reopened.pending().length, 2);
+
+    const deliveredIds = [];
+    const flushRes = await reopened.flush({
+      slack: {
+        deliver(entry) {
+          deliveredIds.push(entry.id);
+        },
+      },
+    });
+    assert.deepEqual(deliveredIds, ['n1']);
+    assert.deepEqual(flushRes.delivered, ['n1']);
+    assert.deepEqual(flushRes.skipped, ['n2']);
+    assert.deepEqual(flushRes.failed, []);
+
+    const afterReopen = openOutbox(outboxPath(home));
+    assert.equal(afterReopen.delivered('n1'), true);
+    assert.equal(afterReopen.delivered('n2'), false);
+    assert.deepEqual(afterReopen.pending().map((e) => e.id), ['n2']);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('supervise wires default openOutbox and flushes via ROUNDTABLE_WEBHOOK_URL idempotently', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-outbox-env-'));
+  const webhook = await startWebhookServer();
+  try {
+    await addProject(home, { slug: 'acme__app', owner: 'acme', repo: 'app', checkout: home });
+    const inbox = openSupervisorInbox(home, { now: () => 1_700_000_000_000 });
+    const ask = inbox.enqueue({
+      kind: 'ask',
+      issue: 12,
+      slug: 'acme__app',
+      channel: 'slack',
+      ask: { question: 'Deploy?', options: ['yes', 'no'], defaultOption: 'yes', reason: 'gate' },
+    });
+    const block = inbox.enqueue({
+      kind: 'block',
+      issue: 13,
+      slug: 'acme__app',
+      reason: 'conflict',
+    });
+
+    const harness = fakeBinding();
+    const code = await supervise({
+      home,
+      once: true,
+      env: { ROUNDTABLE_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
+      now: () => 1_700_000_001_000,
+      supervisorBinding: harness.binding,
+    });
+    assert.equal(code, 0);
+    assert.equal(webhook.received.length, 2);
+    assert.deepEqual(
+      webhook.received.map((r) => r.body.id),
+      [`notice:${ask.id}`, `notice:${block.id}`],
+    );
+
+    const stored = openOutbox(outboxPath(home));
+    assert.equal(stored.entries().length, 2);
+    assert.equal(stored.pending().length, 0);
+
+    // Second wake with same pending notices must not re-send to webhook
+    const code2 = await supervise({
+      home,
+      once: true,
+      env: { ROUNDTABLE_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
+      now: () => 1_700_000_002_000,
+      supervisorBinding: harness.binding,
+    });
+    assert.equal(code2, 0);
+    assert.equal(webhook.received.length, 2);
+  } finally {
+    await webhook.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('supervise routes channel webhooks from supervisor.json and leaves unconfigured channels queued', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-outbox-cfg-'));
+  const slackHook = await startWebhookServer();
+  try {
+    await addProject(home, { slug: 'acme__app', owner: 'acme', repo: 'app', checkout: home });
+    writeFileSync(
+      join(dataRoot(home), 'supervisor.json'),
+      JSON.stringify({
+        channels: {
+          slack: {
+            url: `${slackHook.baseUrl}/slack`,
+            headers: { 'x-rt-token': 'secret-1' },
+          },
+        },
+      }),
+    );
+
+    const inbox = openSupervisorInbox(home, { now: () => 1_700_000_000_000 });
+    const slackNotice = inbox.enqueue({
+      kind: 'ask',
+      issue: 21,
+      slug: 'acme__app',
+      channel: 'slack',
+      ask: { question: 'Merge?', options: ['yes', 'no'], defaultOption: 'yes', reason: 'review' },
+    });
+    const defaultNotice = inbox.enqueue({
+      kind: 'block',
+      issue: 22,
+      slug: 'acme__app',
+      reason: 'ci failed',
+    });
+
+    const harness = fakeBinding();
+    const code = await supervise({
+      home,
+      once: true,
+      env: {},
+      now: () => 1_700_000_001_000,
+      supervisorBinding: harness.binding,
+    });
+    assert.equal(code, 0);
+    assert.equal(slackHook.received.length, 1);
+    assert.equal(slackHook.received[0].body.id, `notice:${slackNotice.id}`);
+    assert.equal(slackHook.received[0].headers['x-rt-token'], 'secret-1');
+
+    const stored = openOutbox(outboxPath(home));
+    assert.equal(stored.delivered(`notice:${slackNotice.id}`), true);
+    assert.equal(stored.delivered(`notice:${defaultNotice.id}`), false);
+    assert.deepEqual(stored.pending().map((e) => e.id), [`notice:${defaultNotice.id}`]);
+  } finally {
+    await slackHook.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('supervise flush is best-effort on webhook errors and retries on next wake', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-outbox-retry-'));
+  let failMode = true;
+  const webhook = await startWebhookServer((_req, res) => {
+    if (failMode) {
+      res.writeHead(502);
+      res.end('bad gateway');
+      return;
+    }
+    res.writeHead(200);
+    res.end('ok');
+  });
+  try {
+    await addProject(home, { slug: 'acme__app', owner: 'acme', repo: 'app', checkout: home });
+    const inbox = openSupervisorInbox(home, { now: () => 1_700_000_000_000 });
+    const block = inbox.enqueue({
+      kind: 'block',
+      issue: 31,
+      slug: 'acme__app',
+      reason: 'stuck',
+    });
+
+    const notes = [];
+    const harness = fakeBinding();
+    const code1 = await supervise({
+      home,
+      once: true,
+      env: { ROUNDTABLE_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
+      now: () => 1_700_000_001_000,
+      supervisorBinding: harness.binding,
+      onNote: (line) => { notes.push(line); },
+    });
+    assert.equal(code1, 0);
+    assert.equal(webhook.received.length, 1);
+    assert.ok(notes.some((n) => n.includes('outbox delivery failed') && n.includes('HTTP 502')));
+    assert.equal(openOutbox(outboxPath(home)).pending().length, 1);
+
+    // Network error via injected fetch also never throws
+    const codeNetErr = await supervise({
+      home,
+      once: true,
+      env: { ROUNDTABLE_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
+      now: () => 1_700_000_002_000,
+      supervisorBinding: harness.binding,
+      fetch: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      onNote: (line) => { notes.push(line); },
+    });
+    assert.equal(codeNetErr, 0);
+    assert.ok(notes.some((n) => n.includes('ECONNREFUSED')));
+    assert.equal(openOutbox(outboxPath(home)).pending().length, 1);
+
+    // Recovery on next wake delivers the pending entry
+    failMode = false;
+    const code2 = await supervise({
+      home,
+      once: true,
+      env: { ROUNDTABLE_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
+      now: () => 1_700_000_003_000,
+      supervisorBinding: harness.binding,
+    });
+    assert.equal(code2, 0);
+    assert.equal(webhook.received.length, 2);
+    assert.equal(webhook.received[1].body.id, `notice:${block.id}`);
+    assert.equal(openOutbox(outboxPath(home)).pending().length, 0);
+  } finally {
+    await webhook.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('cli supervise and status work cleanly with no webhook configured', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-cli-outbox-nowebhook-'));
+  try {
+    const project = await addProject(home, { slug: 'acme__app', owner: 'acme', repo: 'app', checkout: home });
+    await saveState(home, project.slug, emptyState(1));
+    const inbox = openSupervisorInbox(home, { now: () => 1_700_000_000_000 });
+    const notice = inbox.enqueue({
+      kind: 'block',
+      issue: 41,
+      slug: project.slug,
+      reason: 'waiting on owner',
+    });
+
+    const harness = fakeBinding();
+    const stdout = captureStream();
+    const stderr = captureStream();
+    const superviseCode = await main(['supervise'], {
+      home,
+      cwd: home,
+      env: {},
+      runOnce: true,
+      now: () => 1_700_000_001_000,
+      supervisorBinding: harness.binding,
+      stdout: stdout.stream,
+      stderr: stderr.stream,
+    });
+    assert.equal(superviseCode, 0);
+    assert.equal(stderr.text(), '');
+
+    const outbox = openOutbox(outboxPath(home));
+    assert.deepEqual(outbox.pending().map((e) => e.id), [`notice:${notice.id}`]);
+
+    const statusOut = captureStream();
+    const statusErr = captureStream();
+    const statusCode = await main(['status'], {
+      home,
+      cwd: home,
+      env: {},
+      stdout: statusOut.stream,
+      stderr: statusErr.stream,
+    });
+    assert.equal(statusCode, 0);
+    assert.equal(statusErr.text(), '');
+    assert.match(statusOut.text(), /acme\/app/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
