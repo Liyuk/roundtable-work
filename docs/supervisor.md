@@ -117,7 +117,7 @@ The auditor's model is chosen by the routing configuration (the `role → model`
 
 Stage S5 of the staged plan in [self-supervision.md](self-supervision.md) (section (g)) is observer mode. It is reached when the S4 measures hold. In S5 the external assistant only reads the heartbeat, the intervention ledger and GitHub, and records any intervention it would have made. Its actuator and write access are removed.
 
-Code: [stage.mjs](../runtime/lib/stage.mjs) (`stage`, `exitConditions`, `observerAllows`), [rt-stage.mjs](../scripts/rt-stage.mjs) (CLI), [observer.json](../runtime/defaults/observer.json) (the data file).
+Code: [stage.mjs](../runtime/lib/stage.mjs) (`stage`, `exitConditions`, `observerAllows`), [observer.json](../runtime/defaults/observer.json) (the data file). (`rt-stage.mjs` CLI was removed in v2.)
 
 - **Allowed operations** (`allowed` in `observer.json`): `read-heartbeat`, `read-ledger`, `read-github`, `record-intervention`.
 - **Denied**: every action in `denied` of `observer.json` (`restart-daemon`, `pause-queue`, `void-stale-pause`, `reprompt`, `rollback`, `add-label`, `convert-to-draft`). `observerAllows(action)` returns `false` for these and for any unknown name, so the check fails closed.
