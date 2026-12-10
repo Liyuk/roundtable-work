@@ -1,0 +1,52 @@
+{
+  "id": "54",
+  "version": 1,
+  "status": "working",
+  "phase": "finalizing",
+  "checkpoint": {
+    "phase": "reviewing",
+    "at": 1796864827953
+  },
+  "heartbeatAt": 1796864828142,
+  "lease": {
+    "owner": "rtd-97763-fcc7d796-0023-4a91-9837-db72942519c6",
+    "expiresAt": 1796864886682
+  },
+  "attempts": {
+    "developer": 0,
+    "reviewerUnavailable": 0,
+    "wakes": 1
+  },
+  "lastEvent": {
+    "type": "phase_started",
+    "at": 1796864828142,
+    "detail": "finalizing"
+  },
+  "changedFiles": 0,
+  "artifacts": {},
+  "artifactHistory": [],
+  "lockEpoch": 2,
+  "recovery": null,
+  "ledger": [
+    {
+      "id": "e2e",
+      "type": "skipped",
+      "detail": "e2e:not-configured",
+      "at": 1796864827916
+    }
+  ],
+  "gateRecord": {
+    "issue": "54",
+    "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "tree": "tree",
+    "passed": [
+      "gate0",
+      "gate1"
+    ],
+    "roundMeta": {},
+    "gate2Reasons": [],
+    "safetyFiles": [],
+    "safetyApproved": false,
+    "rulesFingerprint": "66b6a1d127691ad715cdc01212154b296da7011f60faf0e903ed9544963cbf80"
+  }
+}
