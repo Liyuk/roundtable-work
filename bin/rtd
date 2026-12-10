@@ -31,8 +31,7 @@ const PROJECT_PATHS_URL = new URL('../runtime/lib/project-paths.mjs', import.met
 // The shared doctor core (same report as `roundtable doctor`), launched as a child process and its lines appended.
 const CORE_CLI = fileURLToPath(new URL('../runtime/lib/cli.mjs', import.meta.url));
 const CONFIG_FILES = fileURLToPath(new URL('../runtime/lib/init-config.mjs', import.meta.url));
-const INIT = fileURLToPath(new URL('../scripts/init.mjs', import.meta.url));
-const USAGE = 'usage: rtd install|uninstall|doctor|init [options]\n';
+const USAGE = 'usage: rtd install|uninstall|doctor [options]\n';
 const HINTS = {
   DOCTOR_GH_AUTH: 'Run `gh auth login` and grant the repo scope.',
   DOCTOR_HARNESS_MISSING: 'Install the harness CLI on PATH and log in to it.',
@@ -307,7 +306,6 @@ async function doctor(args, { platform, probes, now, cwd, env, stdout, stderr })
 export async function main(argv, { platform, env, stdout, stderr, probes = {}, now = Date.now(), cwd = process.cwd() }) {
   const [sub, ...rest] = argv;
   if (sub === 'doctor') return doctor(rest, { platform, probes, now, cwd, env, stdout, stderr });
-  if (sub === 'init') return spawnSync(process.execPath, [INIT, ...rest], { stdio: 'inherit' }).status ?? 1;
   if (sub !== 'install' && sub !== 'uninstall') {
     stderr.write(USAGE);
     return 2;

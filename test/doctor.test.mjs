@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { cpSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { classifyProbeResult } from '../scripts/probe.mjs';
+import { classifyProbeResult } from '../scripts/doctor.mjs';
 import { HARNESSES } from '../runtime/lib/harness.mjs';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
 
 const cli = fileURLToPath(new URL('../scripts/doctor.mjs', import.meta.url));
 const installer = fileURLToPath(new URL('../scripts/install.mjs', import.meta.url));
@@ -93,4 +95,42 @@ test('doctor adapters mirror HARNESSES, reusing the host probe (fake binaries on
   assert.match(text, /^ {2}adapter pi: available$/m);
   assert.match(text, /^ {2}adapter codex: not available$/m);
   assert.match(text, /^ {2}adapter host-agent: not available/m);
+});
+
+test('doctor reports a broken settings table with a specific failure and no paths', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rtw-doctor-cfg-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const runtimeDir = join(dir, 'runtime');
+  for (const file of ['harness.config.json', 'e2e.config.json', 'defaults/autonomy.json']) {
+    mkdirSync(join(runtimeDir, file, '..'), { recursive: true });
+    cpSync(join(root, 'runtime', file), join(runtimeDir, file));
+  }
+  const table = JSON.parse(readFileSync(join(runtimeDir, 'harness.config.json'), 'utf8'));
+  table.roles.developer = { mode: 'dispatch', harness: 'host-agent', model: 'm' };
+  writeFileSync(join(runtimeDir, 'harness.config.json'), JSON.stringify(table));
+  const d = spawnSync(process.execPath, [cli, '--json', '--runtime-dir', runtimeDir], { encoding: 'utf8' });
+  assert.equal(d.status, 1);
+  const bad = JSON.parse(d.stdout).configFiles.find((c) => c.file === 'runtime/harness.config.json');
+  assert.equal(bad.ok, false);
+  assert.match(bad.message, /host-agent/);
+  assert.doesNotMatch(d.stdout, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  const text = spawnSync(process.execPath, [cli, '--runtime-dir', runtimeDir], { encoding: 'utf8' });
+  assert.match(text.stdout, /^ {2}config runtime\/harness\.config\.json: INVALID/m);
+});
+
+test('doctor reports a broken workspace intake table', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rtw-doctor-intake-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const runtimeDir = join(dir, 'runtime');
+  for (const file of ['harness.config.json', 'e2e.config.json', 'defaults/autonomy.json']) {
+    mkdirSync(join(runtimeDir, file, '..'), { recursive: true });
+    cpSync(join(root, 'runtime', file), join(runtimeDir, file));
+  }
+  const workspace = join(dir, 'workspace');
+  mkdirSync(join(workspace, 'runtime'), { recursive: true });
+  writeFileSync(join(workspace, 'runtime', 'intake-sources.config.json'), JSON.stringify({ sources: [{ name: 'news' }] }));
+  const d = spawnSync(process.execPath, [cli, '--json', '--target', workspace, '--runtime-dir', runtimeDir], { encoding: 'utf8' });
+  assert.equal(d.status, 1);
+  const bad = JSON.parse(d.stdout).configFiles.find((c) => c.file === 'runtime/intake-sources.config.json');
+  assert.equal(bad.ok, false);
 });
