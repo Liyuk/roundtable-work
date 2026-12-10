@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,9 +13,11 @@ export function testArgv(env) {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const root = await mkdtemp(join(tmpdir(), 'rt-test-'));
+  const stateDir = join(root, 'state');
+  await mkdir(stateDir, { mode: 0o700 });
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('RT_NOTIFY_WEBHOOK_'))),
-    RTW_STATE_DIR: join(root, 'state'),
+    RTW_STATE_DIR: stateDir,
     XDG_STATE_HOME: join(root, 'xdg'),
     TMPDIR: root,
   };

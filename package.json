@@ -19,7 +19,6 @@
     "node": ">=24 <25"
   },
   "bin": {
-    "rtd": "bin/rtd",
     "roundtable": "bin/roundtable.ts"
   },
   "scripts": {
