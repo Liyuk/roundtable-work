@@ -191,7 +191,7 @@ test('supervisor-inbox allows multiple messages without externalId while keeping
   assert.equal(b1.id, b2.id);
 });
 
-test('deliverSupervisorWake emits idempotent ask/block outbox entries and ignores inbound messages', async () => {
+test('deliverSupervisorWake emits idempotent ask/block outbox entries and routes inbound message replies', async () => {
   const home = mkdtempSync(join(tmpdir(), 'rt-outbox-wake-'));
   try {
     await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
@@ -211,7 +211,7 @@ test('deliverSupervisorWake emits idempotent ask/block outbox entries and ignore
       slug: 'acme__widget',
       reason: 'merge conflict',
     });
-    inbox.enqueue({
+    const imMessage = inbox.enqueue({
       kind: 'message',
       issue: 0,
       channel: 'slack',
@@ -229,6 +229,10 @@ test('deliverSupervisorWake emits idempotent ask/block outbox entries and ignore
       mode: 'wake',
     });
     assert.match(prompt, /\[slack:alice\]/);
+    const blocksSection = prompt.split('Pending blocks and asks:')[1]?.split('Inbound IM messages:')[0] ?? '';
+    const imSection = prompt.split('Inbound IM messages:')[1]?.split('Recent session transcript:')[0] ?? '';
+    assert.doesNotMatch(blocksSection, /Checking in/);
+    assert.match(imSection, /\[slack:alice\] Checking in/);
 
     const outbox = createRecordingOutbox();
     const harness = fakeBinding(() => fence([{ type: 'hold', reason: 'waiting' }]));
@@ -239,8 +243,8 @@ test('deliverSupervisorWake emits idempotent ask/block outbox entries and ignore
       deps: { binding: harness.binding, outbox: outbox.sink, now: () => 1_700_000_000_000 },
     });
 
-    assert.equal(outbox.entries.size, 2);
-    assert.equal(outbox.flushes, 1);
+    assert.equal(outbox.entries.size, 3);
+    assert.equal(outbox.flushes, 2);
     const askOut = outbox.entries.get(`notice:${askNotice.id}`);
     assert.equal(askOut?.channel, 'slack');
     assert.equal(askOut?.kind, 'ask');
@@ -251,15 +255,19 @@ test('deliverSupervisorWake emits idempotent ask/block outbox entries and ignore
     assert.equal(blockOut?.kind, 'block');
     assert.equal(blockOut?.payload.issue, 13);
 
-    // Second wake with same pending notices emits identical deterministic ids
+    const replyOut = [...outbox.entries.values()].find((entry) => entry.kind === 'reply');
+    assert.equal(replyOut?.channel, 'slack');
+    assert.deepEqual(replyOut?.payload.messageIds, [imMessage.id]);
+
+    // Second wake with same pending notices emits identical deterministic ids and does not re-deliver resolved IM message
     await deliverSupervisorWake({
       home,
       events: [{ id: 'tick:2', kind: 'tick', body: {} }],
       status: 'idle',
       deps: { binding: harness.binding, outbox: outbox.sink, now: () => 1_700_000_001_000 },
     });
-    assert.equal(outbox.entries.size, 2);
-    assert.equal(outbox.flushes, 2);
+    assert.equal(outbox.entries.size, 3);
+    assert.equal(outbox.flushes, 3);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -373,6 +381,179 @@ test('default behavior is unchanged when no outbox sink is configured', async ()
       deps: { binding: harness.binding },
     });
     assert.deepEqual(wake, {});
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('buildSupervisorPrompt formats inbound IM messages separately from Pending blocks and asks', () => {
+  const inbox = createInMemorySupervisorInbox({ now: () => 1_700_000_000_000 });
+  const msg1 = inbox.enqueue({
+    kind: 'message',
+    issue: 0,
+    channel: 'telegram',
+    sender: 'bob',
+    reason: 'Any update on the release?',
+  });
+  const msg2 = inbox.enqueue({
+    kind: 'message',
+    issue: 42,
+    reason: 'Check #42',
+  });
+
+  const prompt = buildSupervisorPrompt({
+    role: 'Supervisor',
+    status: 'idle',
+    events: [],
+    pending: inbox.pending(),
+    transcript: [],
+    mode: 'wake',
+  });
+
+  const blocksSection = prompt.split('Pending blocks and asks:')[1]?.split('Inbound IM messages:')[0] ?? '';
+  const imSection = prompt.split('Inbound IM messages:')[1]?.split('Recent session transcript:')[0] ?? '';
+  assert.match(blocksSection, /\(none\)/);
+  assert.doesNotMatch(blocksSection, /Any update on the release\?/);
+  assert.match(imSection, new RegExp(`${msg1.id} \\[telegram:bob\\] Any update on the release\\?`));
+  assert.match(imSection, new RegExp(`${msg2.id} \\[default\\] \\(#42\\) Check #42`));
+});
+
+test('deliverSupervisorWake delivers inbound messages once, marks them resolved/applied, and routes replies per channel', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-im-loop-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    let now = 1_700_000_000_000;
+    const inbox = openSupervisorInbox(home, { now: () => now });
+    const slackMsg = inbox.enqueue({
+      kind: 'message',
+      issue: 0,
+      channel: 'slack',
+      sender: 'alice',
+      externalId: 's-1',
+      reason: 'Status?',
+    });
+    const telegramMsg = inbox.enqueue({
+      kind: 'message',
+      issue: 0,
+      channel: 'telegram',
+      sender: 'bob',
+      externalId: 't-1',
+      reason: 'Ready to ship?',
+    });
+    const defaultMsg = inbox.enqueue({
+      kind: 'message',
+      issue: 0,
+      externalId: 'd-1',
+      reason: 'Ping',
+    });
+
+    const outbox = createRecordingOutbox();
+    const harness = fakeBinding(() => 'All lanes healthy and ready.');
+
+    await deliverSupervisorWake({
+      home,
+      events: [{ id: 'tick:1', kind: 'tick', body: {} }],
+      status: 'idle',
+      deps: { binding: harness.binding, outbox: outbox.sink, now: () => now },
+    });
+
+    assert.equal(harness.calls.length, 1);
+    assert.match(harness.calls[0].prompt, /Inbound IM messages:/);
+    assert.match(harness.calls[0].prompt, /\[slack:alice\] Status\?/);
+    assert.match(harness.calls[0].prompt, /\[telegram:bob\] Ready to ship\?/);
+    assert.match(harness.calls[0].prompt, /\[default\] Ping/);
+
+    const reopened = openSupervisorInbox(home, { now: () => now });
+    assert.equal(reopened.pending().length, 0);
+    for (const id of [slackMsg.id, telegramMsg.id, defaultMsg.id]) {
+      const entry = reopened.get(id);
+      assert.equal(entry?.status, 'resolved');
+      assert.equal(entry?.resolution?.by, 'supervisor');
+      assert.equal(entry?.resolution?.reply, 'All lanes healthy and ready.');
+      assert.ok(entry?.appliedAt);
+    }
+
+    const replies = [...outbox.entries.values()];
+    assert.equal(replies.length, 3);
+    assert.deepEqual(replies.map((r) => r.channel).sort(), ['default', 'slack', 'telegram']);
+    for (const reply of replies) {
+      assert.equal(reply.kind, 'reply');
+      assert.equal(reply.payload.text, 'All lanes healthy and ready.');
+    }
+    assert.deepEqual(replies.find((r) => r.channel === 'slack')?.payload.messageIds, [slackMsg.id]);
+    assert.deepEqual(replies.find((r) => r.channel === 'telegram')?.payload.messageIds, [telegramMsg.id]);
+    assert.deepEqual(replies.find((r) => r.channel === 'default')?.payload.messageIds, [defaultMsg.id]);
+
+    // Subsequent wake does not re-deliver resolved messages or emit new replies
+    now += 5000;
+    await deliverSupervisorWake({
+      home,
+      events: [{ id: 'tick:2', kind: 'tick', body: {} }],
+      status: 'idle',
+      deps: { binding: harness.binding, outbox: outbox.sink, now: () => now },
+    });
+    assert.equal(harness.calls.length, 2);
+    assert.doesNotMatch(harness.calls[1].prompt, /Inbound IM messages:/);
+    assert.equal(outbox.entries.size, 3);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('deliverSupervisorWake leaves inbound messages pending on turn failure and skips outbox reply on empty text', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-im-edge-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const inbox = openSupervisorInbox(home, { now: () => 1_700_000_000_000 });
+    const msg = inbox.enqueue({
+      kind: 'message',
+      issue: 0,
+      channel: 'slack',
+      sender: 'alice',
+      reason: 'Hello?',
+    });
+
+    const failingAdapter = {
+      name: 'fake-fail',
+      supportsJsonSchema: false,
+      async run() {
+        throw new Error('unused');
+      },
+      async runSession(request) {
+        return {
+          ok: false,
+          sessionId: request.sessionId,
+          text: '',
+          error: 'provider unavailable',
+          retryable: true,
+          timedOut: false,
+          tokens: { input: 0, output: 0, thinking: 0, cacheRead: 0, total: 0 },
+        };
+      },
+    };
+    const outbox = createRecordingOutbox();
+    await assert.rejects(
+      () => deliverSupervisorWake({
+        home,
+        events: [{ id: 'tick:1', kind: 'tick', body: {} }],
+        status: 'idle',
+        deps: { binding: { adapter: failingAdapter, model: 'fake', worktree: home }, outbox: outbox.sink },
+      }),
+      /provider unavailable/,
+    );
+    assert.equal(openSupervisorInbox(home).get(msg.id)?.status, 'pending');
+    assert.equal(outbox.entries.size, 0);
+
+    // Empty/whitespace response resolves the message without emitting an empty reply
+    const emptyHarness = fakeBinding(() => '   ');
+    await deliverSupervisorWake({
+      home,
+      events: [{ id: 'tick:2', kind: 'tick', body: {} }],
+      status: 'idle',
+      deps: { binding: emptyHarness.binding, outbox: outbox.sink, now: () => 1_700_000_001_000 },
+    });
+    assert.equal(openSupervisorInbox(home).get(msg.id)?.status, 'resolved');
+    assert.equal(outbox.entries.size, 0);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
