@@ -330,7 +330,7 @@ test('createWebhookAdapter sends JSON POST, supports custom headers/formatBody, 
   });
 
   const okWithId = createWebhookAdapter('https://example.test/ok-id', {
-    headers: { authorization: 'Bearer tok' },
+    headers: { 'x-custom-header': 'custom-value' },
     formatBody: (entry) => ({ msg_type: 'text', content: entry.payload }),
     fetch: mockFetch,
   });
@@ -338,7 +338,7 @@ test('createWebhookAdapter sends JSON POST, supports custom headers/formatBody, 
   assert.deepEqual(r1, { ok: true, externalId: 'ext-123' });
   assert.equal(calls[0].init.method, 'POST');
   assert.equal(calls[0].init.headers['content-type'], 'application/json');
-  assert.equal(calls[0].init.headers.authorization, 'Bearer tok');
+  assert.equal(calls[0].init.headers['x-custom-header'], 'custom-value');
   assert.deepEqual(JSON.parse(calls[0].init.body), {
     msg_type: 'text',
     content: { text: 'hello' },
