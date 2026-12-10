@@ -14,7 +14,7 @@ import { readLine } from './decision-cards.mjs';
 import { DEFAULT_POLL_MS } from './daemon-loop.mjs';
 import { GAP_FACTOR } from './liveness.mjs';
 import { IN_REPO_DIR } from './project-paths.mjs';
-import { HEARTBEAT_PATH, parseHeartbeat } from '../supervisor/heartbeat.mjs';
+import { HEARTBEAT_PATH, parseHeartbeat } from './heartbeat.mjs';
 
 const LINES_DIR = `${IN_REPO_DIR}/state/lines`;
 

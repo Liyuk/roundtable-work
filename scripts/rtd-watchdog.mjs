@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { parseHeartbeat, HEARTBEAT_PATH } from '../runtime/supervisor/heartbeat.mjs';
+import { parseHeartbeat, HEARTBEAT_PATH } from '../runtime/lib/heartbeat.mjs';
 import { LEDGER_PATH, fileLedgerStore, watchdogVerdict } from '../runtime/lib/daemon-loop.mjs';
 import { openInterventions } from '../runtime/lib/interventions.mjs';
 import { dispatch, openOutbox } from '../runtime/lib/outbox.mjs';

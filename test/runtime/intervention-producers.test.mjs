@@ -9,8 +9,6 @@ import { produceEvents } from '../../runtime/lib/daemon-events.mjs';
 import { cycleSteps } from '../../runtime/lib/daemon-loop.mjs';
 import { openInbox } from '../../runtime/lib/event-inbox.mjs';
 import { openTimers } from '../../runtime/lib/event-timers.mjs';
-import { createActuator } from '../../runtime/supervisor/actuator.mjs';
-import { createLedger } from '../../runtime/supervisor/ledger.mjs';
 
 const owner = 'owner-user';
 const comment = (body, author = owner) => ({ kind: 'owner_comment', payload: { body, author } });
@@ -105,56 +103,4 @@ test('recordOwnerEvent keys the entry by the comment source id, so recording it 
     recordOwnerEvent({ ledger, event, state: { status: 'done', pause: null }, owner });
     assert.equal(ledger.entries().entries.length, 1);
   });
-});
-
-const allowed = [
-  ['restart-daemon', {}, [['restart']]],
-  ['pause-queue', {}, [['pause', 'test']]],
-  ['void-stale-pause', { ref: 'abc' }, [['requeue', 'abc']]],
-  ['reprompt', { variantId: 'p1' }, [['apply', 'p1']]],
-  ['rollback', { target: 'config' }, [['restore', 'config', 'v1']]],
-  ['add-label', { number: 7 }, [['addLabel', 7, 'needs-owner']]],
-  ['convert-to-draft', { number: 9 }, [['convertToDraft', 9]]],
-];
-
-const counter = () => { let n = 0; return () => `id-${++n}`; };
-const req = (action, args = {}) => ({ action, reason: 'test', findingSignature: 'sig:1', args });
-
-const CATEGORY = { 'restart-daemon': 'liveness', 'pause-queue': 'liveness', 'void-stale-pause': 'merge', 'add-label': 'merge', 'convert-to-draft': 'merge', reprompt: 'self-repair', rollback: 'self-repair' };
-
-// A full actuator (as in setup) whose ledger and interventions are both recorded, so keys can be checked.
-const withLedger = ({ restartFails = false, approved = ['p1'] } = {}) => {
-  const entries = [];
-  const appended = [];
-  const ledger = createLedger({ append: (line) => entries.push(JSON.parse(line)), newId: counter(), now: () => 1 });
-  const interventions = { append: (entry, { key }) => appended.push({ entry, key }) };
-  const act = createActuator({
-    ledger, now: () => 1000, notify: () => {}, interventions,
-    daemon: { restart: async () => { if (restartFails) throw new Error('boom'); } },
-    queue: { pause: () => {}, requeue: () => {} },
-    github: { addLabel: async () => {}, convertToDraft: async () => {} },
-    prompts: { isApproved: (v) => approved.includes(v), apply: async () => {} },
-    releases: { lastKnownGood: () => 'v1', restore: async () => {} },
-  }).act;
-  return { act, entries, appended };
-};
-
-for (const [action, args] of allowed) {
-  test(`${action} that ends done appends one external ${CATEGORY[action]} intervention keyed by its decision id`, async () => {
-    const { act, entries, appended } = withLedger();
-    const result = await act(req(action, args));
-    assert.equal(result.status, 'done');
-    assert.equal(appended.length, 1);
-    assert.equal(appended[0].entry.category, CATEGORY[action]);
-    assert.equal(appended[0].entry.source, 'external');
-    assert.equal(appended[0].key, entries[0].id);
-  });
-}
-
-test('rejected and failed actions append no intervention', async () => {
-  const rejected = withLedger({ approved: [] });
-  assert.equal((await rejected.act(req('reprompt', { variantId: 'p9' }))).status, 'rejected');
-  const failed = withLedger({ restartFails: true });
-  assert.equal((await failed.act(req('restart-daemon'))).status, 'failed');
-  assert.equal(rejected.appended.length + failed.appended.length, 0);
 });

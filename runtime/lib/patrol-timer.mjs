@@ -4,7 +4,6 @@
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { detectP2, detectP3, detectP4, detectP5, detectP6, detectP7, detectP8, detectP9 } from './patrol.mjs';
-import { ALLOWED_ACTIONS } from '../supervisor/actuator.mjs';
 import { openInterventions } from './interventions.mjs';
 import { legacyStateDir } from './state-dir.mjs';
 
@@ -51,7 +50,7 @@ export async function runPatrol({ root, now, inputs = EMPTY_PATROL_INPUTS, outbo
   const ledger = openInterventions(root, { stateDir });
   for (const f of findings) {
     const target = ACTUATOR_FOR[f.action];
-    const route = f.action === 'observe' ? 'observe' : target && actuator && ALLOWED_ACTIONS.includes(target) ? 'actuator' : 'owner-only';
+    const route = f.action === 'observe' ? 'observe' : target && actuator ? 'actuator' : 'owner-only';
     log({ kind: 'finding', row: f.row, signature: f.signature, action: f.action, route });
     if (route === 'observe') continue;
     let outcome = 'owner-only';

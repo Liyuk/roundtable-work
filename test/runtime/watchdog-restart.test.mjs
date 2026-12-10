@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { watchdog } from '../../scripts/rtd-watchdog.mjs';
-import { HEARTBEAT_PATH } from '../../runtime/supervisor/heartbeat.mjs';
+import { HEARTBEAT_PATH } from '../../runtime/lib/heartbeat.mjs';
 import { openOutbox } from '../../runtime/lib/outbox.mjs';
 import { openInterventions } from '../../runtime/lib/interventions.mjs';
 import { runQueue } from './observation-fixture.mjs';

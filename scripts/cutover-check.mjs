@@ -6,7 +6,7 @@ import { realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { HEARTBEAT_PATH, parseHeartbeat } from '../runtime/supervisor/heartbeat.mjs';
+import { HEARTBEAT_PATH, parseHeartbeat } from '../runtime/lib/heartbeat.mjs';
 import { LEDGER_PATH, fileLedgerStore, loopWorkspace } from '../runtime/lib/daemon-loop.mjs';
 import { INBOX_PATH } from '../runtime/lib/event-inbox.mjs';
 import { TIMERS_PATH } from '../runtime/lib/event-timers.mjs';

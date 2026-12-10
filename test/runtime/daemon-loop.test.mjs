@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLL_MS, EXIT_CYCLE_DEADLINE, LEDGER_PATH, fileLedgerStore, loopWorkspace, runLoop, watchdogVerdict } from '../../runtime/lib/daemon-loop.mjs';
 import { check as watchdogCheck } from '../../scripts/rtd-watchdog.mjs';
-import { HEARTBEAT_PATH, parseHeartbeat } from '../../runtime/supervisor/heartbeat.mjs';
+import { HEARTBEAT_PATH, parseHeartbeat } from '../../runtime/lib/heartbeat.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const WATCHDOG = join(ROOT, 'scripts/rtd-watchdog.mjs');

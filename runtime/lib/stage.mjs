@@ -1,7 +1,6 @@
 // Stage checker and observer mode (#430, RT-S12). `stage` and `exitConditions` are pure: entries, freezes, merges and
 // closures are data, and `now` is the only clock. Times in entries are ISO strings; freeze times are epoch ms.
 import { selfMetrics } from './self-metrics.mjs';
-import { ALLOWED_ACTIONS } from '../supervisor/actuator.mjs';
 import { DEFAULT_POLL_MS, watchdogVerdict } from './daemon-loop.mjs';
 import observer from '../defaults/observer.json' with { type: 'json' };
 
@@ -98,5 +97,5 @@ export function stage(input) {
 
 /** Observer mode: true only for names in observer.json `allowed`; every actuator action and unknown name is false. */
 export function observerAllows(action) {
-  return observer.allowed.includes(action) && !observer.denied.includes(action) && !ALLOWED_ACTIONS.includes(action);
+  return observer.allowed.includes(action) && !observer.denied.includes(action);
 }
