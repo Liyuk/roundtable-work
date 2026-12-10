@@ -40,7 +40,7 @@ The supervisor has its own observe-only mode, described in [supervisor.md](super
 
 Run the steps in order. Steps 3 and 5 and every host unit edit are owner-only; see [Owner-only steps](#owner-only-steps).
 
-1. **Shadow run.** Run the unit with `--loop` and without `--live`, with its own work root `<workspace>/.roundtable`, as in the template [rtd.service](../deploy/systemd/rtd.service). Shadow mode is described in [Shadow run](#shadow-run). Each cycle writes state under the work root and one `shadow/cycle-<n>.jsonl` with the decisions that differ from `--live-decisions FILE`. To build that file from a copy of the host status table, run `node scripts/host-decisions-export.mjs --status-tsv FILE --out FILE`. It keeps the last status of each issue, mapped to decision words: `done`, `out-of-scope` and `stop` unchanged, `held` and `running` to `wait`, `error` to `ask`; rows with other statuses are skipped.
+1. **Shadow run.** Run the unit with `--loop` and without `--live`, with its own work root `<workspace>/.roundtable`, as in the v1 `rtd.service` template. Shadow mode is described in [Shadow run](#shadow-run). Each cycle writes state under the work root and one `shadow/cycle-<n>.jsonl` with the decisions that differ from `--live-decisions FILE`. To build that file from a copy of the host status table, run `node scripts/host-decisions-export.mjs --status-tsv FILE --out FILE`. It keeps the last status of each issue, mapped to decision words: `done`, `out-of-scope` and `stop` unchanged, `held` and `running` to `wait`, `error` to `ask`; rows with other statuses are skipped.
 2. **Readiness.** Run the check and act on its output:
 
    ```sh

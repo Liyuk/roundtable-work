@@ -86,7 +86,7 @@ export async function ensureProjectRoots(paths, { inRepo = false, limits } = {})
   };
   if (paths.layout === 'external') {
     for (const dir of [paths.stateDir, paths.logsDir, paths.ticketsDir, paths.memoryDir, paths.sessionsDir, paths.worktreesDir]) {
-      if (!existsSync(dir)) { await mkdir(dir, { recursive: true }); written.push(dir); }
+      if (!existsSync(dir)) { await mkdir(dir, { recursive: true, mode: 0o700 }); written.push(dir); }
     }
     const meta = join(paths.projectConfigDir, 'project.json');
     if (!existsSync(meta)) await write(meta, JSON.stringify({ version: 1, projectId: paths.projectId, inRepo }, null, 2));

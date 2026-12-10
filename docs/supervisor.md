@@ -20,7 +20,7 @@ In v2, `roundtable supervise` is **not** a pure scheduler:
 
 The supervisor watches two things: the daemon and the front Chief session. Both report through one heartbeat file. This document covers the heartbeat schema, the parser and writer, the read-only collector, the observe-only entrypoint and its systemd unit template. Watchdog rules, ledger and actuator internals are out of scope here.
 
-Code: [heartbeat.mjs](../runtime/lib/heartbeat.mjs) (schema, `parseHeartbeat`, `writeHeartbeat`), `collect.mjs` (`collect`, removed in v2), `runtime/supervise.mjs` (entrypoint: `runCycle`, `parseArgs`, `main`, removed in v2) and [rt-supervisor.service](../deploy/systemd/rt-supervisor.service) (unit template).
+Code: [heartbeat.mjs](../runtime/lib/heartbeat.mjs) (schema, `parseHeartbeat`, `writeHeartbeat`), `collect.mjs` (`collect`, removed in v2), `runtime/supervise.mjs` (entrypoint: `runCycle`, `parseArgs`, `main`, removed in v2), and the v1 `rt-supervisor.service` unit template (removed in v2).
 
 ## Heartbeat path
 
@@ -99,9 +99,9 @@ The daemon and the supervisor run as separate OS users, each with its own token.
 
 ## Unit template
 
-[rt-supervisor.service](../deploy/systemd/rt-supervisor.service) is a `Type=oneshot` template that runs the observe-mode entrypoint. It is a template only: it is not enabled, installed, or referenced by any script. Before installing, replace every `<placeholder>` (`<supervisor-user>`, `<workspace>`, `<env-file>`). The unit contains no host paths, addresses or secrets.
+`rt-supervisor.service` was a `Type=oneshot` v1 template that ran the observe-mode entrypoint. It was a template only: not enabled, installed, or referenced by any script.
 
-The daemon has a matching template, [rtd.service](../deploy/systemd/rtd.service) (`Type=simple`, `Restart=on-failure`, its own `<daemon-user>`, same `<env-file>` convention). It is also template only, has no `[Install]` section, and is not enabled or installed.
+The v1 daemon had a matching template, `rtd.service` (`Type=simple`, `Restart=on-failure`, its own `<daemon-user>`, same `<env-file>` convention). In v2, the user unit templates are [roundtable.service](../deploy/systemd/user/roundtable.service) and [roundtable-rollback.service](../deploy/systemd/user/roundtable-rollback.service).
 
 ## Grok Bot heartbeat liveness
 
