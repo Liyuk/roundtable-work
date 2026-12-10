@@ -352,7 +352,17 @@ export type CandidateIssue = {
   number: number;
   title: string;
   labels: string[];
+  files?: string[];
   dependencies?: string;
+};
+
+export type ActiveLaneInfo = {
+  slug: string;
+  repo: string;
+  laneId: string;
+  issue: number;
+  title?: string;
+  files: string[];
 };
 
 export const DEFAULT_STALL_MS = 30 * 60 * 1000;
@@ -444,8 +454,11 @@ export function evaluateLaneStall(
 export type SupervisorSnapshot = {
   fingerprint: string;
   allLanesIdle: boolean;
+  idleLanes: number;
   goCount: number;
+  queuedRtGoCount: number;
   queueEmpty: boolean;
+  activeLanes: ActiveLaneInfo[];
   candidates: CandidateIssue[];
   stalledLanes: StalledLane[];
 };
@@ -463,7 +476,10 @@ export async function collectSupervisorSnapshot(
   let stageMapDirty = false;
   const activeStageKeys = new Set<string>();
   let allLanesIdle = true;
+  let idleLanes = 0;
   let goCount = 0;
+  let queuedRtGoCount = 0;
+  const activeLanes: ActiveLaneInfo[] = [];
   const candidates: CandidateIssue[] = [];
   const stalledLanes: StalledLane[] = [];
   const projectFingerprints: unknown[] = [];
@@ -487,7 +503,11 @@ export async function collectSupervisorSnapshot(
     const requiredChecks = config?.requiredChecks ?? [];
     const laneStates = await Promise.all(
       state.lanes.map(async (lane) => {
-        if (lane.issue != null) allLanesIdle = false;
+        if (lane.issue == null) {
+          idleLanes += 1;
+        } else {
+          allLanesIdle = false;
+        }
         const stageKey = `${project.slug}:${lane.id}`;
         activeStageKeys.add(stageKey);
         const stall = evaluateLaneStall(lane, stageMap[stageKey], nowMs, stallMs);
@@ -542,20 +562,46 @@ export async function collectSupervisorSnapshot(
       }
     }
 
+    const issueByNumber = new Map(issues.map((row) => [row.number, row]));
+    const heldIssues = new Set<number>();
+    for (const lane of state.lanes) {
+      if (lane.issue == null) continue;
+      heldIssues.add(lane.issue);
+      const issue = issueByNumber.get(lane.issue);
+      activeLanes.push({
+        slug: project.slug,
+        repo: `${project.owner}/${project.repo}`,
+        laneId: lane.id,
+        issue: lane.issue,
+        ...(issue?.title ? { title: issue.title } : {}),
+        files: issue ? listedPaths(issue.body) : [],
+      });
+    }
+
     const openIssues = issues
       .filter((row) => row.state === 'open')
       .sort((a, b) => a.number - b.number);
     for (const issue of openIssues) {
       if (issue.labels.includes('rt:go')) {
         goCount += 1;
+        const blockedFromClaim = heldIssues.has(issue.number)
+          || issue.labels.includes('rt:wip')
+          || issue.labels.includes('rt:blocked')
+          || issue.labels.includes('rt:ask')
+          || issue.labels.includes('rt:requirement');
+        if (!blockedFromClaim) {
+          queuedRtGoCount += 1;
+        }
       } else if (!issue.labels.some((label) => PROMOTE_BLOCKED_LABELS.has(label))) {
         const dependencies = extractDependenciesSection(issue.body);
+        const files = listedPaths(issue.body);
         candidates.push({
           slug: project.slug,
           repo: `${project.owner}/${project.repo}`,
           number: issue.number,
           title: issue.title,
           labels: [...issue.labels].sort(),
+          ...(files.length ? { files } : {}),
           ...(dependencies ? { dependencies } : {}),
         });
       }
@@ -589,25 +635,48 @@ export async function collectSupervisorSnapshot(
   return {
     fingerprint,
     allLanesIdle,
+    idleLanes,
     goCount,
+    queuedRtGoCount,
     queueEmpty: allLanesIdle && goCount === 0,
+    activeLanes,
     candidates,
     stalledLanes,
   };
 }
 
 export function formatQueueStatus(snapshot: SupervisorSnapshot): string | undefined {
-  if (!snapshot.queueEmpty) return undefined;
-  const lines = [
-    'The rt:go queue is empty and all lanes are idle. Source work with `split` or `promote` instead of `hold` if candidate open issues exist.',
-    'Candidate open issues:',
-  ];
+  const idleLanes = snapshot.idleLanes ?? (snapshot.allLanesIdle ? 1 : 0);
+  const queuedRtGoCount = snapshot.queuedRtGoCount ?? snapshot.goCount;
+  if (idleLanes <= queuedRtGoCount) return undefined;
+
+  const deficit = idleLanes - queuedRtGoCount;
+  const targetNew = Math.min(MAX_NEW_GO_PER_WAKE, deficit);
+  const activeLanes = snapshot.activeLanes ?? [];
+
+  const header = snapshot.allLanesIdle && queuedRtGoCount === 0
+    ? `The rt:go queue is empty and all ${idleLanes} lane(s) are idle. Top up with up to ${targetNew} new rt:go issue(s) (cap ${MAX_NEW_GO_PER_WAKE} per wake) using \`split\`, \`promote\`, or \`create\` instead of \`hold\`.`
+    : `${idleLanes} idle lane(s) outnumber ${queuedRtGoCount} queued rt:go issue(s). Top up with up to ${targetNew} new rt:go issue(s) (cap ${MAX_NEW_GO_PER_WAKE} per wake) using \`split\`, \`promote\`, or \`create\`, preferring issues whose Files: do not overlap with active lanes.`;
+
+  const lines = [header];
+  if (activeLanes.length) {
+    lines.push('Active lanes (avoid overlapping Files:):');
+    for (const lane of activeLanes) {
+      const title = lane.title ? ` ${oneLine(lane.title, 100)}` : '';
+      const files = lane.files.length ? lane.files.join(', ') : '(none listed)';
+      lines.push(`${lane.repo} ${lane.laneId}: #${lane.issue}${title} | Files: ${files}`);
+    }
+  }
+  lines.push('Candidate open issues:');
   if (!snapshot.candidates.length) {
     lines.push('(none)');
   } else {
     for (const item of snapshot.candidates.slice(0, 20)) {
       const labels = item.labels.length ? `[${item.labels.join(', ')}]` : '[unlabeled]';
       lines.push(`${item.repo} #${item.number} ${labels} ${oneLine(item.title, 140)}`);
+      if (item.files?.length) {
+        lines.push(`  Files: ${item.files.join(', ')}`);
+      }
       if (item.dependencies) {
         lines.push(`  Dependencies: ${oneLine(item.dependencies, 200)}`);
       }
