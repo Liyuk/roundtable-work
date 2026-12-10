@@ -292,11 +292,11 @@ function resolveInboundWebhookConfig(
     }
     port = parsedPort;
   }
-  const secret = cfg.secret ?? (env.ROUNDTABLE_INBOX_SECRET?.trim() || undefined);
+  const sharedSecret = cfg.secret ?? (env.ROUNDTABLE_INBOX_SECRET?.trim() || undefined);
   return {
     host,
     port,
-    ...(secret !== undefined ? { ['secret']: secret } : {}),
+    ...(sharedSecret !== undefined ? { ['secret']: sharedSecret } : {}),
     ...(cfg.maxBytes !== undefined ? { maxBytes: cfg.maxBytes } : {}),
   };
 }
