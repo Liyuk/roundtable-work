@@ -27,6 +27,7 @@ import {
   readLaneStages,
   resolveStallMs,
   runSupervisorChat,
+  type OutboxSink,
   type SupervisorBinding,
 } from './supervisor-control.ts';
 import {
@@ -148,6 +149,7 @@ export type SuperviseDeps = {
   /** Explicit supervisor harness. Production reads ~/.roundtable/supervisor.json. */
   supervisorBinding?: SupervisorBinding;
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
+  outbox?: OutboxSink;
 };
 
 const DEFAULT_CYCLE_MS = 300_000;
@@ -259,6 +261,7 @@ export function createDefaultSupervisorSession(deps: SuperviseDeps, home: string
       await appendSupervisorLog(home, line);
       await deps.onNote?.(line);
     },
+    outbox: deps.outbox,
   };
   const statusOptions = { now: deps.now, stallMs: deps.stallMs, env: deps.env };
   return {
