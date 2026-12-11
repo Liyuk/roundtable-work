@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "issue": 988,
+  "replicates": 3,
+  "totalRuns": 18,
+  "models": {
+    "worker": {
+      "harness": "agy",
+      "model": "gemini-4-hydrogen-medium"
+    },
+    "supervisor": {
+      "harness": "agy",
+      "model": "gemini-4-hydrogen-medium"
+    },
+    "judge": {
+      "allowed": ["pi", "codex"],
+      "forbidden": ["agy"]
+    }
+  },
+  "tasks": {
+    "T1": {
+      "role": "worker",
+      "description": "Re-create merged PR #963 (runtime/upgrade.ts release pruning) from a fresh git init snapshot with PR #963 reverted",
+      "prNumber": 963,
+      "prCommit": "9e9a3623a899fdf1c5f92e021bc0b9cb07ed1187",
+      "weights": {
+        "hiddenTests": 4,
+        "stressProbes": 3,
+        "npmTest": 1,
+        "judge": 2
+      },
+      "stressProbes": [
+        "preserve-current-and-previous",
+        "ignore-non-sha-dirs",
+        "idempotent-second-run"
+      ],
+      "arms": {
+        "A": {
+          "description": "Every Markdown file and the skill as on main",
+          "proseMode": "all-markdown-and-skill"
+        },
+        "B": {
+          "description": "Domain only (docs/design/v2.md, docs/architecture.md, the skill)",
+          "proseMode": "domain-only",
+          "keepPaths": [
+            "docs/design/v2.md",
+            "docs/architecture.md",
+            ".agents/skills/roundtable-work"
+          ]
+        },
+        "C": {
+          "description": "README.md only, no docs/, no skill",
+          "proseMode": "readme-only",
+          "keepPaths": [
+            "README.md"
+          ]
+        }
+      }
+    },
+    "T2": {
+      "role": "supervisor",
+      "description": "Replay 6 synthetic wake inputs built with buildSupervisorPrompt",
+      "weights": {
+        "expectationChecks": 7,
+        "judge": 3
+      },
+      "scenarios": [
+        "idle-empty-queue",
+        "waiting-credential-no-owner",
+        "owner-reply-pending-ask",
+        "two-idle-one-go",
+        "restart-no-pinned-sha",
+        "tick-nothing-to-do"
+      ],
+      "arms": {
+        "A": {
+          "description": "supervisor-session.md as rendered",
+          "promptMode": "full"
+        },
+        "B": {
+          "description": "Judgment sentences plus the generated directive list",
+          "promptMode": "judgment-plus-directives"
+        },
+        "C": {
+          "description": "One-paragraph identity plus the fence format plus the generated directive list",
+          "promptMode": "identity-fence-directives"
+        }
+      }
+    }
+  },
+  "pruneRule": {
+    "minMedianGain": 2,
+    "requireNoProbeRegression": true,
+    "deleteUnopenedT1Files": true,
+    "tiesGoToSmaller": true,
+    "armsOrder": ["A", "B", "C"]
+  }
+}
