@@ -80,7 +80,7 @@ A required CI answer is cancelled-only when the CI provider returns `{ green: fa
 
 ## Recovering a Paused Auto-Merge Monitor
 
-The runtime auto-merge monitor (`runtime/rtd.mjs`, `monitorMain`) pauses new claims and merges while `state/rt-main-monitor*.json` holds a record. The record is written by the runtime itself; operators never write it by hand.
+The record is written by the runtime itself; operators never write it by hand.
 
 A squash merge is published as an unknown-outcome marker immediately before the merge and replaced after success:
 

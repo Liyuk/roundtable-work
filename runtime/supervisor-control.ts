@@ -46,6 +46,58 @@ export type SupervisorAction =
   | { type: 'upgrade'; sha: string; checkout?: string }
   | { type: 'restart' };
 
+export type DirectiveMeta = {
+  shape: string;
+  summary: string;
+};
+
+export const DIRECTIVES = {
+  advance: {
+    shape: '{"type":"advance"}',
+    summary: 'run one lane cycle (claim, check, review, merge)',
+  },
+  hold: {
+    shape: '{"type":"hold","reason":"..."}',
+    summary: 'do not run a lane cycle this turn',
+  },
+  unblock: {
+    shape: '{"type":"unblock","issue":123,"reply":"...","by":"owner"}',
+    summary: 'resume lane with owner or owner-proxy reply',
+  },
+  block: {
+    shape: '{"type":"block","issue":123,"reply":"...","by":"owner"}',
+    summary: 'keep lane parked and mirror rt:blocked',
+  },
+  split: {
+    shape: '{"type":"split","issue":123,"children":[{"title":"...","body":"...","files":["path"],"acceptance":"..."}]}',
+    summary: 'split parent issue into rt:go child issues',
+  },
+  create: {
+    shape: '{"type":"create","title":"...","body":"...","files":["path"],"acceptance":"..."}',
+    summary: 'create standalone rt:go feature or bug issue',
+  },
+  promote: {
+    shape: '{"type":"promote","issue":123}',
+    summary: 'add rt:go to an existing open feature issue',
+  },
+  close: {
+    shape: '{"type":"close","issue":123,"reason":"..."}',
+    summary: 'comment reason and close superseded/completed open issue',
+  },
+  remember: {
+    shape: '{"type":"remember","note":"..."}',
+    summary: 'persist durable note to memory.md across sessions',
+  },
+  upgrade: {
+    shape: '{"type":"upgrade","sha":"<commit>","checkout":"<repo>"}',
+    summary: 'install pin after pinAfterMerge merge when idle',
+  },
+  restart: {
+    shape: '{"type":"restart"}',
+    summary: 'exit wrapper so launchd starts the new pin',
+  },
+} as const satisfies Record<SupervisorAction['type'], DirectiveMeta>;
+
 export type ControlEvent = {
   id: string;
   kind: string;
@@ -66,6 +118,7 @@ export type SupervisorBinding = {
   effort?: string;
   worktree: string;
   timeoutSec?: number;
+  contextThresholdTokens?: number;
 };
 
 export interface OutboxSink {
@@ -90,6 +143,7 @@ export type ControlDeps = {
   advance?: () => Promise<{ restart: boolean }>;
   onNote?: (line: string) => void | Promise<void>;
   outbox?: OutboxSink;
+  contextThresholdTokens?: number;
 };
 
 async function emitToOutbox(
@@ -172,6 +226,7 @@ export function parseSupervisorDirectives(text: string): SupervisorAction[] {
 function normalizeAction(item: unknown): SupervisorAction | null {
   if (!item || typeof item !== 'object') return null;
   const row = item as Record<string, unknown>;
+  if (typeof row.type !== 'string' || !Object.hasOwn(DIRECTIVES, row.type)) return null;
   if (row.type === 'advance') return { type: 'advance' };
   if (row.type === 'restart') return { type: 'restart' };
   if (row.type === 'hold') {
@@ -274,7 +329,13 @@ function positiveInt(value: unknown): number | null {
 }
 
 export async function loadSupervisorRolePrompt(): Promise<string> {
-  return readFile(ROLE_URL, 'utf8');
+  const template = await readFile(ROLE_URL, 'utf8');
+  const directives = Object.values(DIRECTIVES)
+    .map((entry) => `- \`${entry.shape}\` — ${entry.summary}.`)
+    .join('\n');
+  return template
+    .replaceAll('{{DIRECTIVES}}', directives)
+    .replaceAll('{{MAX_NEW_GO}}', String(MAX_NEW_GO_PER_WAKE));
 }
 
 export function buildSupervisorPrompt(input: {
@@ -458,6 +519,7 @@ export type SupervisorSnapshot = {
   goCount: number;
   queuedRtGoCount: number;
   queueEmpty: boolean;
+  hasCiWaitLanes: boolean;
   activeLanes: ActiveLaneInfo[];
   candidates: CandidateIssue[];
   stalledLanes: StalledLane[];
@@ -479,6 +541,7 @@ export async function collectSupervisorSnapshot(
   let idleLanes = 0;
   let goCount = 0;
   let queuedRtGoCount = 0;
+  let hasCiWaitLanes = false;
   const activeLanes: ActiveLaneInfo[] = [];
   const candidates: CandidateIssue[] = [];
   const stalledLanes: StalledLane[] = [];
@@ -507,6 +570,9 @@ export async function collectSupervisorSnapshot(
           idleLanes += 1;
         } else {
           allLanesIdle = false;
+          if (lane.stage === 'ci-wait') {
+            hasCiWaitLanes = true;
+          }
         }
         const stageKey = `${project.slug}:${lane.id}`;
         activeStageKeys.add(stageKey);
@@ -531,10 +597,11 @@ export async function collectSupervisorSnapshot(
             stalledMs: stall.stalledMs,
           });
         }
+        let headSha: string | null = lane.head ?? null;
         let ciPhase: 'pending' | 'red' | 'green' | null = null;
         if (lane.issue != null && lane.pr != null && forge) {
           try {
-            const headSha = lane.head ?? (await forge.findPull(laneBranch(lane.issue)))?.headSha ?? null;
+            headSha = lane.head ?? (await forge.findPull(laneBranch(lane.issue)))?.headSha ?? null;
             if (headSha) {
               ciPhase = checksPhase(await forge.checks(headSha), requiredChecks);
             }
@@ -547,6 +614,7 @@ export async function collectSupervisorSnapshot(
           issue: lane.issue ?? null,
           stage: lane.stage ?? null,
           pr: lane.pr ?? null,
+          headSha,
           ciPhase,
           stalled: stall.stalled,
         };
@@ -639,6 +707,7 @@ export async function collectSupervisorSnapshot(
     goCount,
     queuedRtGoCount,
     queueEmpty: allLanesIdle && goCount === 0,
+    hasCiWaitLanes,
     activeLanes,
     candidates,
     stalledLanes,
@@ -722,7 +791,11 @@ async function bindingFromFile(home: string, deps: ControlDeps): Promise<Supervi
   if (typeof row.effort === 'string' && row.effort.trim()) role.effort = row.effort.trim();
   if (typeof row.command === 'string' && row.command.trim()) role.command = row.command.trim();
   if (row.jsonSchema === true) role.jsonSchema = true;
-  return bindingFromRole(role, worktree, deps, typeof row.timeoutSec === 'number' ? row.timeoutSec : undefined);
+  const binding = bindingFromRole(role, worktree, deps, typeof row.timeoutSec === 'number' ? row.timeoutSec : undefined);
+  if (typeof row.contextThresholdTokens === 'number' && Number.isFinite(row.contextThresholdTokens) && row.contextThresholdTokens > 0) {
+    binding.contextThresholdTokens = row.contextThresholdTokens;
+  }
+  return binding;
 }
 
 async function bindingFromProjects(home: string, deps: ControlDeps): Promise<SupervisorBinding | null> {
@@ -1344,6 +1417,9 @@ export async function runSupervisorChat(input: {
     model: binding.model,
     effort: binding.effort,
     timeoutSec: binding.timeoutSec,
+    contextThresholdTokens: deps.contextThresholdTokens ?? binding.contextThresholdTokens,
+    env: deps.env,
+    onNote: deps.onNote,
     now,
     write: true,
   });
@@ -1397,6 +1473,9 @@ export async function deliverSupervisorWake(input: {
     model: binding.model,
     effort: binding.effort,
     timeoutSec: binding.timeoutSec,
+    contextThresholdTokens: deps.contextThresholdTokens ?? binding.contextThresholdTokens,
+    env: deps.env,
+    onNote: deps.onNote,
     now,
     write: true,
   });
