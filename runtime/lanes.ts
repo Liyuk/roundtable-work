@@ -299,6 +299,72 @@ function promptFor(role: string, issue: IssueCard, extra: string): string {
   ].filter(Boolean).join('\n\n');
 }
 
+export const MAX_REVIEW_DIFF_BYTES = 100 * 1024;
+
+function isDeletedFileBlock(block: string): boolean {
+  return /^deleted file mode /m.test(block) || /^\+\+\+ \/dev\/null$/m.test(block);
+}
+
+function summarizeDeletedFileBlock(block: string): string {
+  const lines = block.split('\n');
+  const header = lines[0] ?? '';
+  const deletedLines = lines.filter((line) => line.startsWith('-') && !line.startsWith('--- ')).length;
+  return `${header}\n[deleted file hunk collapsed (${deletedLines} deleted lines); inspect in worktree via \`git diff\`]\n`;
+}
+
+/**
+ * Bound a PR diff for inline inclusion in the reviewer prompt so the spawned
+ * harness CLI stays well below ARG_MAX. Collapses deleted-file hunks first and
+ * truncates any remaining excess with a clear note pointing to `git diff`.
+ */
+export function boundReviewDiff(diff: string, maxBytes = MAX_REVIEW_DIFF_BYTES): string {
+  const originalBytes = Buffer.byteLength(diff, 'utf8');
+  if (originalBytes <= maxBytes) return diff;
+
+  const blocks = diff.split(/(?=^diff --git )/m);
+  let collapsed = false;
+  const processed = blocks.map((block) => {
+    if (block && isDeletedFileBlock(block)) {
+      collapsed = true;
+      return summarizeDeletedFileBlock(block);
+    }
+    return block;
+  }).join('');
+
+  if (Buffer.byteLength(processed, 'utf8') <= maxBytes) {
+    if (!collapsed) return processed;
+    const note = `\n[note: deleted-file hunks were collapsed to keep the prompt bounded; inspect the full diff in the worktree via \`git diff\`]\n`;
+    if (Buffer.byteLength(processed + note, 'utf8') <= maxBytes) {
+      return processed + note;
+    }
+    return processed;
+  }
+
+  const note = `\n\n[diff truncated: ${originalBytes} bytes exceeded ${maxBytes} byte inline limit. Inspect the full diff in the worktree via \`git diff\`.]\n`;
+  const noteBytes = Buffer.byteLength(note, 'utf8');
+  const budget = Math.max(0, maxBytes - noteBytes);
+  if (budget === 0) {
+    return note.slice(0, maxBytes);
+  }
+
+  let lo = 0;
+  let hi = Math.min(processed.length, budget);
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (Buffer.byteLength(processed.slice(0, mid), 'utf8') <= budget) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  let head = processed.slice(0, lo);
+  const lastNewline = head.lastIndexOf('\n');
+  if (lastNewline > 0) {
+    head = head.slice(0, lastNewline);
+  }
+  return head + note;
+}
+
 async function remember(lane: LaneState, stage: string, outcome: HarnessOutcome): Promise<void> {
   lane.tokens.push({ step: stage, ...outcome.tokens });
   if (roleWrites(stage)) lane.writerRunId = outcome.result.runId;
@@ -697,7 +763,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
   async function review(lane: LaneState): Promise<Step> {
     const issue = await needIssue(lane);
     if (!issue || lane.pr == null) return 'stop';
-    const diff = redactDiff(await forge.diff(lane.pr), config.sensitivePaths);
+    const diff = boundReviewDiff(redactDiff(await forge.diff(lane.pr), config.sensitivePaths));
     const worktree = await worktreeFor(lane);
     const runReviewer = async () => {
       const outcome = await runWithPolicy(harnessFor('reviewer'), {
