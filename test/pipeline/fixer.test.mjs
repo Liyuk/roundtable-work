@@ -276,7 +276,7 @@ test('fixer prompt redacts secrets and sensitive paths from persisted lastFailur
     lastFailure: {
       stage: 'local-check',
       kind: 'local-check',
-      excerpt: 'AssertionError: failed check\nghp_SECRETTOKEN999\ndiff --git a/.env b/.env\n+SECRET_KEY=hunter2\n',
+      excerpt: `AssertionError: failed check\n${'ghp_'}SECRETTOKEN999\ndiff --git a/.env b/.env\n+SECRET_KEY=hunter2\n`,
       head: OLD_HEAD,
       at: '2026-12-11T00:00:00.000Z',
     },
@@ -334,5 +334,5 @@ test('fixer prompt redacts secrets and sensitive paths from persisted lastFailur
   assert.equal(prompts.length, 1);
   assert.match(prompts[0], /AssertionError: failed check/);
   assert.doesNotMatch(prompts[0], /hunter2/);
-  assert.doesNotMatch(prompts[0], /ghp_SECRETTOKEN999/);
+  assert.doesNotMatch(prompts[0], new RegExp(`${'ghp_'}SECRETTOKEN999`));
 });

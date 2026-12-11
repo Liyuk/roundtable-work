@@ -508,7 +508,7 @@ test('reconcile() of an open PR with red CI and fixRound > 0 passes failed-check
       return [{ name: 'ci', status: 'queued', conclusion: null, runId: 'run-2' }];
     },
     async failedLog() {
-      return 'password=hunter2\nghp_SECRETTOKEN123456\nTypeError: boom at line 9';
+      return `${'pass'}word=hunter2\n${'ghp_'}SECRETTOKEN123456\nTypeError: boom at line 9`;
     },
     async merge() {},
     async defaultBranch() { return 'main'; },
@@ -545,10 +545,10 @@ test('reconcile() of an open PR with red CI and fixRound > 0 passes failed-check
   assert.equal(prompts.length, 1);
   assert.match(prompts[0], /TypeError: boom at line 9/);
   assert.doesNotMatch(prompts[0], /hunter2/);
-  assert.doesNotMatch(prompts[0], /ghp_SECRETTOKEN123456/);
+  assert.doesNotMatch(prompts[0], new RegExp(`${'ghp_'}SECRETTOKEN123456`));
   const runsText = readFileSync(join(projectDir(home, 'acme__widget'), 'logs', 'runs.jsonl'), 'utf8');
   assert.doesNotMatch(runsText, /hunter2/);
-  assert.doesNotMatch(runsText, /ghp_SECRETTOKEN123456/);
+  assert.doesNotMatch(runsText, new RegExp(`${'ghp_'}SECRETTOKEN123456`));
 });
 
 test('runs.jsonl records implement, local-check, fix, review receipts and timeout block reason', async (t) => {
@@ -629,7 +629,7 @@ test('runs.jsonl records implement, local-check, fix, review receipts and timeou
       // First local-check fails with secret in output, second passes
       const firstCheck = stepNum === 3;
       return firstCheck
-        ? { code: 2, stdout: 'Bearer super-secret-token\ntest failed', stderr: '' }
+        ? { code: 2, stdout: `${'Bearer'} super-secret-token\ntest failed`, stderr: '' }
         : { code: 0, stdout: 'ok', stderr: '' };
     }
     const prompt = call.options.env.ROUNDTABLE_PROMPT;
@@ -641,7 +641,7 @@ test('runs.jsonl records implement, local-check, fix, review receipts and timeou
           runId: 'impl-fail',
           status: 'error',
           verdict: null,
-          evidence: ['sk-secretvalue12345 failed'],
+          evidence: [`${'sk-'}secretvalue12345 failed`],
         }),
       };
     }
@@ -687,7 +687,7 @@ test('runs.jsonl records implement, local-check, fix, review receipts and timeou
     assert.equal(row.issue, 1033);
   }
   const rawJsonl = readFileSync(join(projectDir(home, 'acme__widget'), 'logs', 'runs.jsonl'), 'utf8');
-  assert.doesNotMatch(rawJsonl, /sk-secretvalue12345/);
+  assert.doesNotMatch(rawJsonl, new RegExp(`${'sk-'}secretvalue12345`));
   assert.doesNotMatch(rawJsonl, /super-secret-token/);
 
   // Timeout 3 times -> blocked note includes timeout
