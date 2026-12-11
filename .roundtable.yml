@@ -6,6 +6,7 @@ sensitivePaths:
 requiredChecks:
   - check (ubuntu-latest)
 pinAfterMerge: true
+implementTimeoutSec: 1800
 fallbackModel: gemini-4-neon-medium
 escalationModel: gemini-4-neon-high
 roles:

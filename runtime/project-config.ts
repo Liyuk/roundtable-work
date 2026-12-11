@@ -26,6 +26,9 @@ export type RoleConfig = {
 export type ProjectConfig = {
   checkCommand: string;
   checkTimeoutSec: number;
+  implementTimeoutSec?: number;
+  fixTimeoutSec?: number;
+  reviewTimeoutSec?: number;
   lanes: number;
   sensitivePaths: string[];
   requiredChecks: string[];
@@ -190,7 +193,11 @@ export function projectConfigFromDocument(value: Yaml): ProjectConfig {
   const config = defaultProjectConfig();
   config.checkCommand = asString(root.checkCommand);
   const timeout = root.checkTimeoutSec;
-  if (typeof timeout === 'number' && timeout > 0) config.checkTimeoutSec = timeout;
+  if (typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0) config.checkTimeoutSec = timeout;
+  for (const key of ['implementTimeoutSec', 'fixTimeoutSec', 'reviewTimeoutSec'] as const) {
+    const val = root[key];
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) config[key] = val;
+  }
   config.lanes = clampLanes(root.lanes);
   config.sensitivePaths = asStringList(root.sensitivePaths);
   config.requiredChecks = asStringList(root.requiredChecks);
@@ -310,6 +317,10 @@ export function formatProjectConfig(config: ProjectConfig): string {
       : ['requiredChecks: []']),
     `pinAfterMerge: ${config.pinAfterMerge ? 'true' : 'false'}`,
   ];
+  for (const key of ['implementTimeoutSec', 'fixTimeoutSec', 'reviewTimeoutSec'] as const) {
+    const val = config[key];
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) lines.push(`${key}: ${val}`);
+  }
   if (config.fallbackModel) lines.push(`fallbackModel: ${yamlQuote(config.fallbackModel)}`);
   if (config.escalationModel) lines.push(`escalationModel: ${yamlQuote(config.escalationModel)}`);
   lines.push('roles:');
