@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { stripHtmlComments } from './intake.ts';
 import { createHarness, quotaDecision, runWithPolicy, type HarnessAdapter, type HarnessOutcome } from './harness.ts';
 import type { ProjectConfig } from './project-config.ts';
-import { resolveSupervisorForSlug, writePendingPin, type LaneState, type ProjectState } from './registry.ts';
+import { appendRunReceipt, resolveSupervisorForSlug, writePendingPin, type LaneState, type ProjectState, type RunReceipt } from './registry.ts';
 import { clipRedacted, diffHasSecret, oneLine, redactDiff } from './redact.ts';
 import { assertLanePush } from './git-github.ts';
 import { settleAsks } from './ask.ts';
@@ -236,6 +236,7 @@ function assign(lane: LaneState, issue: IssueCard, now: string): void {
   lane.tokens = [];
   lane.ciReruns = 0;
   lane.ciRerunHead = null;
+  delete lane.lastFailure;
 }
 
 async function release(forge: LaneForge, lane: LaneState): Promise<void> {
@@ -250,6 +251,7 @@ async function release(forge: LaneForge, lane: LaneState): Promise<void> {
   lane.alive = false;
   lane.ciReruns = 0;
   lane.ciRerunHead = null;
+  delete lane.lastFailure;
 }
 
 async function block(
@@ -284,6 +286,7 @@ async function block(
   lane.stage = 'idle';
   lane.alive = false;
   lane.pr = null;
+  delete lane.lastFailure;
 }
 
 function promptFor(role: string, issue: IssueCard, extra: string): string {
@@ -375,6 +378,13 @@ function roleWrites(stage: string): boolean {
   return stage === 'implement' || stage === 'fix';
 }
 
+function failureCause(outcome: HarnessOutcome, timeoutSec: number): string {
+  const status = outcome.result.status;
+  if (status === 'timeout') return `last: timeout after ${timeoutSec}s`;
+  const detail = oneLine(outcome.result.evidence.join('; '), 160);
+  return detail ? `last: ${status}: ${detail}` : `last: ${status}`;
+}
+
 type Collected = { code: number; stdout: string; stderr: string };
 
 function runSpawn(spawn: ProcessSpawn, command: string, args: string[], cwd: string, timeoutSec: number, env?: NodeJS.ProcessEnv): Promise<Collected> {
@@ -424,6 +434,42 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     return saving;
   };
   const excerpts = new Map<string, string>();
+  const safeHead = async (worktree: string, fallback: string | null): Promise<string | null> => {
+    try {
+      return await git.head(worktree);
+    } catch {
+      return fallback;
+    }
+  };
+  const recordFailure = (lane: LaneState, stage: string, kind: string, rawExcerpt: string): string => {
+    const excerpt = clipRedacted(redactDiff(rawExcerpt, config.sensitivePaths), 2000);
+    excerpts.set(lane.id, excerpt);
+    lane.lastFailure = {
+      stage,
+      kind,
+      excerpt,
+      head: lane.head,
+      at: new Date(nowMs()).toISOString(),
+    };
+    return excerpt;
+  };
+  const recordReceipt = async (
+    lane: LaneState,
+    entry: Omit<RunReceipt, 'at' | 'slug' | 'issue' | 'lane'>,
+  ): Promise<void> => {
+    if (!deps.home || !deps.slug) return;
+    await appendRunReceipt(deps.home, deps.slug, {
+      at: new Date(nowMs()).toISOString(),
+      slug: deps.slug,
+      issue: lane.issue,
+      lane: lane.id,
+      ...entry,
+      excerpt: clipRedacted(redactDiff(entry.excerpt, config.sensitivePaths), 500),
+    });
+  };
+  const effectiveModel = (role: keyof ProjectConfig['roles'], failedRounds: number): string => (
+    failedRounds >= 2 && config.escalationModel ? config.escalationModel : config.roles[role].model
+  );
 
   for (const lane of state.lanes) {
     if (lane.alive) {
@@ -528,15 +574,21 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       const phase = checksPhase(checks, config.requiredChecks);
       if (phase === 'pending') { lane.stage = 'ci-wait'; return; }
       if (phase === 'red') {
+        const failure = await describeFailedChecks(checks, config.requiredChecks, forge);
         if (lane.fixRound >= config.maxFixRounds) {
-          const failure = await describeFailedChecks(checks, config.requiredChecks, forge);
           await blockLane(lane, `CI stayed red after ${config.maxFixRounds} fixer rounds (${failure.brief})`);
           return;
         }
+        recordFailure(lane, 'ci-wait', 'ci-red', failure.summary);
         lane.stage = 'fix';
         return;
       }
-      lane.stage = lane.reviewedHead === pr.headSha ? 'merge' : 'review';
+      if (lane.reviewedHead === pr.headSha) {
+        lane.stage = 'merge';
+        delete lane.lastFailure;
+      } else {
+        lane.stage = 'review';
+      }
       return;
     }
     const base = await forge.defaultBranch();
@@ -569,7 +621,12 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     lane.head = pr.headSha;
     const phase = checksPhase(await forge.checks(pr.headSha), config.requiredChecks);
     if (phase !== 'green' || !isPullMergeable(pr)) return null;
-    lane.stage = lane.reviewedHead === pr.headSha ? 'merge' : 'review';
+    if (lane.reviewedHead === pr.headSha) {
+      lane.stage = 'merge';
+      delete lane.lastFailure;
+    } else {
+      lane.stage = 'review';
+    }
     lane.lastLog = `recovered green PR #${pr.number}`;
     return 'continue';
   }
@@ -589,6 +646,8 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     const issue = await needIssue(lane);
     if (!issue) return 'stop';
     const worktree = await worktreeFor(lane);
+    const headBefore = await safeHead(worktree, lane.head);
+    const started = nowMs();
     const outcome = await runWithPolicy(harnessFor('implementer'), {
       role: 'implementer',
       prompt: promptFor('implementer', issue, 'Implement the issue in this worktree. Commit on the current branch. Do not push.'),
@@ -598,20 +657,50 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       effort: config.roles.implementer.effort,
       timeoutSec: config.checkTimeoutSec,
     }, { fallbackModel: config.fallbackModel, escalationModel: config.escalationModel, failedRounds: lane.failedRounds });
+    const durationMs = Math.max(0, nowMs() - started);
+    const model = effectiveModel('implementer', lane.failedRounds);
     await remember(lane, 'implement', outcome);
     if (outcome.result.status !== 'ok') {
+      const headAfter = await safeHead(worktree, headBefore);
+      const detail = outcome.result.evidence.join('\n') || `implementer ${outcome.result.status}`;
+      recordFailure(lane, 'implement', outcome.result.status, detail);
+      await recordReceipt(lane, {
+        stage: 'implement',
+        role: 'implementer',
+        model,
+        status: outcome.result.status,
+        durationMs,
+        tokens: outcome.tokens,
+        headBefore,
+        headAfter,
+        checkExit: null,
+        excerpt: detail,
+      });
       lane.failedRounds += 1;
       lane.lastLog = oneLine(`implementer ${outcome.result.status}`);
       if (lane.failedRounds >= config.maxFixRounds) {
-        return blockOrRecover(lane, 'implementer failed after the retry budget');
+        return blockOrRecover(lane, `implementer failed after the retry budget (${failureCause(outcome, config.checkTimeoutSec)})`);
       }
       return 'pause';
     }
     const base = await forge.defaultBranch();
     lane.head = await git.commitAll(worktree, `rt: ${issue.title}`.slice(0, 72));
+    await recordReceipt(lane, {
+      stage: 'implement',
+      role: 'implementer',
+      model,
+      status: outcome.result.status,
+      durationMs,
+      tokens: outcome.tokens,
+      headBefore,
+      headAfter: lane.head,
+      checkExit: null,
+      excerpt: outcome.result.evidence.join('\n'),
+    });
     lane.lastLog = `implemented #${issue.number}`;
     lane.stage = (await git.ahead(worktree, `origin/${base}`)) ? 'local-check' : 'implement';
     if (lane.stage === 'implement') {
+      recordFailure(lane, 'implement', 'no-commit', 'implementer produced no commit');
       return blockOrRecover(lane, 'implementer produced no commit');
     }
     return 'continue';
@@ -623,23 +712,70 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     const files = await git.changedFiles(worktree, `origin/${base}`);
     const tests = files.filter((file) => isTestPath(file) && existsSync(join(worktree, file)));
     const timeout = config.checkTimeoutSec;
+    const headBefore = await safeHead(worktree, lane.head);
+    const started = nowMs();
+    let lastExit = 0;
     if (tests.length) {
       const run = await runSpawn(deps.spawn, deps.execPath ?? process.execPath, ['--test', ...tests], worktree, timeout, deps.env);
-      if (run.code !== 0) return failCheck(lane, `local tests failed\n${run.stdout}\n${run.stderr}`);
+      lastExit = run.code;
+      if (run.code !== 0) {
+        const msg = `local tests failed\n${run.stdout}\n${run.stderr}`;
+        await recordReceipt(lane, {
+          stage: 'local-check',
+          role: 'local-check',
+          model: null,
+          status: run.code === 124 ? 'timeout' : 'error',
+          durationMs: Math.max(0, nowMs() - started),
+          tokens: null,
+          headBefore,
+          headAfter: headBefore,
+          checkExit: run.code,
+          excerpt: msg,
+        });
+        return failCheck(lane, msg);
+      }
     }
     if (config.checkCommand) {
       const run = await runSpawn(deps.spawn, 'sh', ['-c', config.checkCommand], worktree, timeout, deps.env);
-      if (run.code !== 0) return failCheck(lane, `check command failed\n${run.stdout}\n${run.stderr}`);
+      lastExit = run.code;
+      if (run.code !== 0) {
+        const msg = `check command failed\n${run.stdout}\n${run.stderr}`;
+        await recordReceipt(lane, {
+          stage: 'local-check',
+          role: 'local-check',
+          model: null,
+          status: run.code === 124 ? 'timeout' : 'error',
+          durationMs: Math.max(0, nowMs() - started),
+          tokens: null,
+          headBefore,
+          headAfter: headBefore,
+          checkExit: run.code,
+          excerpt: msg,
+        });
+        return failCheck(lane, msg);
+      }
     }
+    await recordReceipt(lane, {
+      stage: 'local-check',
+      role: 'local-check',
+      model: null,
+      status: 'ok',
+      durationMs: Math.max(0, nowMs() - started),
+      tokens: null,
+      headBefore,
+      headAfter: headBefore,
+      checkExit: lastExit,
+      excerpt: '',
+    });
     lane.lastLog = 'local check passed';
     lane.stage = 'pr';
     return 'continue';
   }
 
   async function failCheck(lane: LaneState, output: string): Promise<Step> {
-    excerpts.set(lane.id, output);
+    recordFailure(lane, 'local-check', 'local-check', output);
     if (lane.fixRound >= config.maxFixRounds) {
-      return blockOrRecover(lane, 'local check stayed red');
+      return blockOrRecover(lane, `local check stayed red (${oneLine(output, 160)})`);
     }
     lane.fixRound += 1;
     lane.failedRounds = lane.fixRound - 1;
@@ -657,7 +793,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     const worktree = await worktreeFor(lane);
     const diff = await git.diff(worktree, `origin/${base}`);
     if (diffHasSecret(diff)) {
-      excerpts.set(lane.id, 'secret scan refused the diff');
+      recordFailure(lane, 'pr', 'secret-scan', 'secret scan refused the diff');
       if (lane.fixRound >= config.maxFixRounds) {
         await blockLane(lane, 'secret scan refused the diff');
         return 'stop';
@@ -727,7 +863,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     }
     if (phase === 'red') {
       const failure = await describeFailedChecks(checks, config.requiredChecks, forge);
-      excerpts.set(lane.id, failure.summary);
+      recordFailure(lane, 'ci-wait', 'ci-red', failure.summary);
       if (lane.fixRound >= config.maxFixRounds) {
         return blockOrRecover(lane, `CI stayed red after ${config.maxFixRounds} fixer rounds (${failure.brief})`);
       }
@@ -737,7 +873,12 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       lane.lastLog = oneLine(`CI red (${failure.brief}), fixer round ${lane.fixRound}`);
       return 'continue';
     }
-    lane.stage = lane.reviewedHead === lane.head ? 'merge' : 'review';
+    if (lane.reviewedHead === lane.head) {
+      lane.stage = 'merge';
+      delete lane.lastFailure;
+    } else {
+      lane.stage = 'review';
+    }
     lane.lastLog = 'CI green';
     return 'continue';
   }
@@ -746,7 +887,10 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     const issue = await needIssue(lane);
     if (!issue) return 'stop';
     const worktree = await worktreeFor(lane);
-    const excerpt = redactDiff(excerpts.get(lane.id) ?? '', config.sensitivePaths);
+    const rawExcerpt = excerpts.get(lane.id) ?? lane.lastFailure?.excerpt ?? '';
+    const excerpt = clipRedacted(redactDiff(rawExcerpt, config.sensitivePaths), 2000);
+    const headBefore = await safeHead(worktree, lane.head);
+    const started = nowMs();
     const outcome = await runWithPolicy(harnessFor('fixer'), {
       role: 'fixer',
       prompt: promptFor('fixer', issue, `Fix the failure below. Commit on the current branch. Do not push.\n\n${excerpt}`),
@@ -756,11 +900,40 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       effort: config.roles.fixer.effort,
       timeoutSec: config.checkTimeoutSec,
     }, { fallbackModel: config.fallbackModel, escalationModel: config.escalationModel, failedRounds: lane.failedRounds });
+    const durationMs = Math.max(0, nowMs() - started);
+    const model = effectiveModel('fixer', lane.failedRounds);
     await remember(lane, 'fix', outcome);
     if (outcome.result.status !== 'ok') {
-      return blockOrRecover(lane, 'fixer failed');
+      const headAfter = await safeHead(worktree, headBefore);
+      const detail = outcome.result.evidence.join('\n') || `fixer ${outcome.result.status}`;
+      recordFailure(lane, 'fix', outcome.result.status, detail);
+      await recordReceipt(lane, {
+        stage: 'fix',
+        role: 'fixer',
+        model,
+        status: outcome.result.status,
+        durationMs,
+        tokens: outcome.tokens,
+        headBefore,
+        headAfter,
+        checkExit: null,
+        excerpt: detail,
+      });
+      return blockOrRecover(lane, `fixer failed (${failureCause(outcome, config.checkTimeoutSec)})`);
     }
     lane.head = await git.commitAll(worktree, `rt: fix #${issue.number} round ${lane.fixRound}`.slice(0, 72));
+    await recordReceipt(lane, {
+      stage: 'fix',
+      role: 'fixer',
+      model,
+      status: outcome.result.status,
+      durationMs,
+      tokens: outcome.tokens,
+      headBefore,
+      headAfter: lane.head,
+      checkExit: null,
+      excerpt: outcome.result.evidence.join('\n'),
+    });
     lane.reviewedHead = null;
     lane.stage = 'local-check';
     lane.lastLog = `fixer round ${lane.fixRound} committed`;
@@ -773,6 +946,8 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     const diff = boundReviewDiff(redactDiff(await forge.diff(lane.pr), config.sensitivePaths));
     const worktree = await worktreeFor(lane);
     const runReviewer = async () => {
+      const headBefore = await safeHead(worktree, lane.head);
+      const started = nowMs();
       const outcome = await runWithPolicy(harnessFor('reviewer'), {
         role: 'reviewer',
         prompt: promptFor('reviewer', issue, `Review this diff. Reply with verdict pass or reject.\n\n${diff}`),
@@ -782,7 +957,21 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
         effort: config.roles.reviewer.effort,
         timeoutSec: config.checkTimeoutSec,
       }, { fallbackModel: config.fallbackModel, escalationModel: config.escalationModel, failedRounds: lane.failedRounds });
+      const durationMs = Math.max(0, nowMs() - started);
+      const model = effectiveModel('reviewer', lane.failedRounds);
       await remember(lane, 'review', outcome);
+      await recordReceipt(lane, {
+        stage: 'review',
+        role: 'reviewer',
+        model,
+        status: outcome.result.status,
+        durationMs,
+        tokens: outcome.tokens,
+        headBefore,
+        headAfter: headBefore,
+        checkExit: null,
+        excerpt: outcome.result.evidence.join('\n'),
+      });
       return outcome;
     };
     const isEmptyReject = (outcome: HarnessOutcome): boolean =>
@@ -792,15 +981,25 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     let outcome = await runReviewer();
     if (isEmptyReject(outcome)) outcome = await runReviewer();
     if (outcome.result.status !== 'ok' || outcome.result.verdict === 'block') {
-      await blockLane(lane, outcome.result.verdict === 'block' ? 'reviewer blocked' : 'reviewer failed');
+      const reason = outcome.result.verdict === 'block'
+        ? 'reviewer blocked'
+        : `reviewer failed (${failureCause(outcome, config.checkTimeoutSec)})`;
+      recordFailure(
+        lane,
+        'review',
+        outcome.result.status !== 'ok' ? outcome.result.status : 'block',
+        outcome.result.evidence.join('\n') || reason,
+      );
+      await blockLane(lane, reason);
       return 'stop';
     }
     if (isEmptyReject(outcome)) {
+      recordFailure(lane, 'review', 'empty-reject', 'reviewer rejected without evidence');
       await blockLane(lane, 'reviewer rejected without evidence');
       return 'stop';
     }
     if (outcome.result.verdict !== 'pass' || (lane.writerRunId && outcome.result.runId === lane.writerRunId)) {
-      excerpts.set(lane.id, outcome.result.evidence.join('\n') || 'review rejected');
+      recordFailure(lane, 'review', 'review-reject', outcome.result.evidence.join('\n') || 'review rejected');
       if (lane.fixRound >= config.maxFixRounds) {
         await blockLane(lane, 'review rejected after 3 fixer rounds');
         return 'stop';
@@ -813,6 +1012,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     }
     lane.reviewedHead = lane.head;
     lane.stage = 'merge';
+    delete lane.lastFailure;
     lane.lastLog = 'review passed';
     return 'continue';
   }
@@ -826,7 +1026,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     const before = await git.head(worktree);
     const updated = await git.updateFromDefault(worktree);
     if (updated.status === 'conflict') {
-      excerpts.set(lane.id, 'merge from the default branch conflicted');
+      recordFailure(lane, 'merge', 'conflict', 'merge from the default branch conflicted');
       if (lane.fixRound >= config.maxFixRounds) {
         await blockLane(lane, 'update from the default branch conflicted');
         return 'stop';
