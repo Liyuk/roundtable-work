@@ -143,7 +143,6 @@ export async function formatRegistryStatus(
 ): Promise<string> {
   const nowMs = options.now?.() ?? Date.now();
   const stallMs = resolveStallMs(options);
-
   if (options.supervisor !== undefined) {
     const target = assertSafeSupervisorName(options.supervisor);
     const stageMap = await readLaneStages(home, target);
@@ -201,6 +200,7 @@ export async function formatRegistryStatus(
 
 export type SuperviseDeps = {
   home?: string;
+  supervisor?: string;
   env?: NodeJS.ProcessEnv;
   spawn?: ProcessSpawn;
   entryPath?: string;
