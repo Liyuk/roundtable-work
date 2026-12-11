@@ -1,10 +1,11 @@
 /** Persistent supervisor session runner backed by ~/.roundtable/supervisor-session.json. */
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, statSync } from 'node:fs';
+import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import type { HarnessAdapter, SessionTurnOutcome } from './harness.ts';
+import { contextTokensFromUsage, type HarnessAdapter, type SessionTurnOutcome } from './harness.ts';
 import {
   clearSupervisorSession,
   dataRoot,
@@ -14,6 +15,51 @@ import {
 } from './registry.ts';
 
 const TURN_LOCK_STALE_MS = 20 * 60 * 1000;
+export const DEFAULT_CONTEXT_THRESHOLD_TOKENS = 100_000;
+
+function positiveThreshold(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value.trim());
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  return undefined;
+}
+
+async function resolveContextThreshold(
+  home: string,
+  explicit?: number,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<number> {
+  const fromOption = positiveThreshold(explicit);
+  if (fromOption !== undefined) return fromOption;
+  const fromEnv = positiveThreshold(env.ROUNDTABLE_SUPERVISOR_CONTEXT_THRESHOLD);
+  if (fromEnv !== undefined) return fromEnv;
+  try {
+    const parsed = JSON.parse(await readFile(join(dataRoot(home), 'supervisor.json'), 'utf8')) as Record<string, unknown>;
+    const fromFile = positiveThreshold(parsed?.contextThresholdTokens);
+    if (fromFile !== undefined) return fromFile;
+  } catch { /* absent or invalid config falls back to default */ }
+  return DEFAULT_CONTEXT_THRESHOLD_TOKENS;
+}
+
+async function logRotation(
+  home: string,
+  line: string,
+  onNote?: (line: string) => void | Promise<void>,
+): Promise<void> {
+  if (onNote) {
+    await Promise.resolve(onNote(line)).catch(() => undefined);
+    return;
+  }
+  try {
+    const dir = dataRoot(home);
+    await mkdir(dir, { recursive: true });
+    await appendFile(join(dir, 'supervisor.log'), `${line.replace(/\s+/g, ' ').trim()}\n`);
+  } catch { /* best-effort audit logging */ }
+}
 
 function turnLockDir(home: string): string {
   return join(dataRoot(home), 'supervisor-session.lock');
@@ -53,6 +99,9 @@ export type SupervisorSessionOptions = {
   effort?: string;
   write?: boolean;
   timeoutSec?: number;
+  contextThresholdTokens?: number;
+  env?: NodeJS.ProcessEnv;
+  onNote?: (line: string) => void | Promise<void>;
   now?: () => number;
   newId?: () => string;
 };
@@ -68,6 +117,7 @@ export type SupervisorTurnResult = {
   session: SupervisorSession;
   outcome: SessionTurnOutcome;
   resumed: boolean;
+  rotated: boolean;
 };
 
 export type SupervisorSessionRunner = {
@@ -115,7 +165,29 @@ export function createSupervisorSessionRunner(options: SupervisorSessionOptions)
       try {
         acquireTurnLock(home);
         locked = true;
-        const { session, resumed } = await startOrResume();
+        const threshold = await resolveContextThreshold(home, options.contextThresholdTokens, options.env);
+        const loaded = await startOrResume();
+        let session = loaded.session;
+        let resumed = loaded.resumed;
+        let rotatedFrom: { sessionId: string; contextTokens: number } | null = null;
+        if (session.turnCount > 0 && (session.contextTokens ?? 0) > threshold) {
+          rotatedFrom = {
+            sessionId: session.sessionId,
+            contextTokens: session.contextTokens ?? 0,
+          };
+          session = {
+            sessionId: newId(),
+            lastTurnAt: null,
+            status: 'idle',
+            createdAt: nowIso(),
+            turnCount: 0,
+            harness: options.adapter.name,
+            model: overrides?.model ?? options.model,
+            lastError: null,
+            contextTokens: 0,
+          };
+          resumed = false;
+        }
         current = session;
         const shouldResume = session.turnCount > 0;
         const model = overrides?.model ?? options.model;
@@ -142,12 +214,20 @@ export function createSupervisorSessionRunner(options: SupervisorSessionOptions)
           session.status = 'idle';
           session.turnCount += 1;
           session.lastError = null;
+          session.contextTokens = contextTokensFromUsage(outcome.tokens);
         } else {
           session.status = 'error';
           session.lastError = outcome.error ?? 'supervisor turn failed';
         }
         await saveSupervisorSession(home, session);
-        return { session: { ...session }, outcome, resumed };
+        if (rotatedFrom) {
+          await logRotation(
+            home,
+            `supervisor session rotated: old=${rotatedFrom.sessionId} new=${session.sessionId} size=${rotatedFrom.contextTokens} threshold=${threshold}`,
+            options.onNote,
+          );
+        }
+        return { session: { ...session }, outcome, resumed, rotated: rotatedFrom !== null };
       } catch (err) {
         if (current) {
           current.status = 'error';

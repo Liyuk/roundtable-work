@@ -52,7 +52,7 @@ const legacyCli = (env, args, cwd) => spawnSync(process.execPath, [LEGACY_CLI, .
 
 test('a --repo that is not a git work tree is a usage error with no stack trace', async (t) => {
   const s = await sandbox(t);
-  const r = roundtable(s.env, ['paths', '--repo', s.plain]);
+  const r = legacyCli(s.env, ['paths', '--repo', s.plain]);
   assert.equal(r.status, 2);
   assert.match(r.stderr, /not a git work tree/);
   assert.doesNotMatch(r.stderr, /\n\s+at /);
@@ -60,7 +60,7 @@ test('a --repo that is not a git work tree is a usage error with no stack trace'
 
 test('paths --json prints one object with projectId and layout', async (t) => {
   const s = await sandbox(t);
-  const r = roundtable(s.env, ['paths', '--json', '--repo', s.repo]);
+  const r = legacyCli(s.env, ['paths', '--json', '--repo', s.repo]);
   assert.equal(r.status, 0, r.stderr);
   const paths = JSON.parse(r.stdout);
   assert.equal(typeof paths.projectId, 'string');
@@ -93,13 +93,13 @@ test('skill install writes only under --skill-root and uninstall removes exactly
   const s = await sandbox(t);
   const skillRoot = join(s.base, 'skill-root');
   const before = await tree(s.base);
-  const install = roundtable(s.env, ['skill', 'install', '--with-agents', '--skill-root', skillRoot], s.repo);
+  const install = legacyCli(s.env, ['skill', 'install', '--with-agents', '--skill-root', skillRoot], s.repo);
   assert.equal(install.status, 0, install.stderr);
   const added = (await tree(s.base)).filter((p) => !before.includes(p));
   assert.ok(added.includes('skill-root/.claude/skills/roundtable-work/SKILL.md'));
   assert.ok(added.includes('skill-root/.agents/skills/roundtable-work/SKILL.md'));
   assert.ok(added.every((p) => p === 'skill-root' || p.startsWith('skill-root/')), added.join('\n'));
-  const uninstall = roundtable(s.env, ['skill', 'uninstall', '--skill-root', skillRoot], s.repo);
+  const uninstall = legacyCli(s.env, ['skill', 'uninstall', '--skill-root', skillRoot], s.repo);
   assert.equal(uninstall.status, 0, uninstall.stderr);
   assert.deepEqual(stableTree(await tree(s.base)), stableTree(before));
 });

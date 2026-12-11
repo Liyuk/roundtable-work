@@ -42,6 +42,8 @@ export type LaneState = {
   writerRunId: string | null;
   reviewRunId: string | null;
   tokens: TokenUse[];
+  ciReruns?: number;
+  ciRerunHead?: string | null;
 };
 
 export type ProjectState = {
@@ -71,6 +73,7 @@ export type SupervisorSession = {
   harness?: string;
   model?: string;
   lastError?: string | null;
+  contextTokens?: number;
 };
 
 export function dataRoot(home: string): string {
@@ -260,6 +263,9 @@ export async function loadSupervisorSession(home: string): Promise<SupervisorSes
       ...(typeof parsed.harness === 'string' ? { harness: parsed.harness } : {}),
       ...(typeof parsed.model === 'string' ? { model: parsed.model } : {}),
       ...(parsed.lastError !== undefined ? { lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null } : {}),
+      ...(typeof parsed.contextTokens === 'number' && Number.isFinite(parsed.contextTokens)
+        ? { contextTokens: parsed.contextTokens }
+        : {}),
     };
   } catch {
     return null;
