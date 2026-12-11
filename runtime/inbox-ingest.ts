@@ -2,6 +2,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
+import { assertSafeSupervisorName, resolveSupervisorForSlugSync } from './registry.ts';
 import { openSupervisorInbox, type SupervisorInbox, type SupervisorNotice } from './supervisor-inbox.ts';
 
 export const DEFAULT_INBOUND_MAX_BYTES = 65536;
@@ -14,6 +15,7 @@ export type InboundMessageInput = {
   createdAt?: string;
   issue?: number;
   slug?: string;
+  supervisor?: string;
 };
 
 export type IngestMessageResult = {
@@ -29,6 +31,7 @@ export type InboundWebhookEvent = {
 
 export type InboundWebhookHandlerOptions = {
   home: string;
+  supervisor?: string;
   secret?: string;
   maxBytes?: number;
   now?: () => number;
@@ -94,6 +97,7 @@ export function parseInboundWebhookPayload(raw: unknown): InboundMessageInput {
   if (!text) {
     throw new Error('inbound message text is required');
   }
+  const supervisor = firstNonEmptyString(record, ['supervisor']);
   return {
     text,
     channel: firstNonEmptyString(record, ['channel', 'platform', 'source']),
@@ -102,6 +106,7 @@ export function parseInboundWebhookPayload(raw: unknown): InboundMessageInput {
     createdAt: firstNonEmptyString(record, ['createdAt', 'created_at', 'timestamp']),
     issue: optionalIssueNumber(record.issue),
     slug: firstNonEmptyString(record, ['slug']),
+    ...(supervisor ? { supervisor } : {}),
   };
 }
 
@@ -112,7 +117,7 @@ export function parseInboundWebhookPayload(raw: unknown): InboundMessageInput {
 export function ingestInboundMessage(
   home: string,
   input: InboundMessageInput,
-  options: { now?: () => number; inbox?: SupervisorInbox } = {},
+  options: { now?: () => number; inbox?: SupervisorInbox; supervisor?: string } = {},
 ): IngestMessageResult {
   const text = typeof input.text === 'string' ? input.text.trim() : '';
   if (!text) {
@@ -124,8 +129,12 @@ export function ingestInboundMessage(
   const externalId = input.externalId?.trim() || undefined;
   const createdAt = input.createdAt?.trim() || undefined;
   const slug = input.slug?.trim() || undefined;
+  const explicitSupervisor = input.supervisor?.trim() || options.supervisor?.trim();
+  const targetSupervisor = explicitSupervisor
+    ? assertSafeSupervisorName(explicitSupervisor)
+    : (slug ? resolveSupervisorForSlugSync(home, slug) : undefined);
 
-  const inbox = options.inbox ?? openSupervisorInbox(home, { now: options.now });
+  const inbox = options.inbox ?? openSupervisorInbox(home, { now: options.now, supervisor: targetSupervisor });
   const existingIds = new Set(inbox.list().map((entry) => entry.id));
   const notice = inbox.enqueue({
     kind: 'message',
@@ -234,7 +243,15 @@ export async function handleInboundWebhookRequest(
   options: InboundWebhookHandlerOptions,
 ): Promise<void> {
   const method = (req.method ?? 'GET').toUpperCase();
-  const pathname = (req.url ?? '/').split('?')[0];
+  let pathname = '/';
+  let querySupervisor: string | undefined;
+  try {
+    const parsedUrl = new URL(req.url ?? '/', 'http://localhost');
+    pathname = parsedUrl.pathname;
+    querySupervisor = parsedUrl.searchParams.get('supervisor')?.trim() || undefined;
+  } catch {
+    pathname = (req.url ?? '/').split('?')[0];
+  }
   if (method === 'GET' && (pathname === '/health' || pathname === '/healthz')) {
     sendJson(res, 200, { ok: true });
     return;
@@ -276,6 +293,12 @@ export async function handleInboundWebhookRequest(
   let message: InboundMessageInput;
   try {
     message = parseInboundWebhookPayload(parsed);
+    if (querySupervisor && !message.supervisor) {
+      message = { ...message, supervisor: querySupervisor };
+    }
+    if (message.supervisor) {
+      assertSafeSupervisorName(message.supervisor);
+    }
   } catch (err) {
     sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
     return;
@@ -285,6 +308,7 @@ export async function handleInboundWebhookRequest(
     const { notice, deduplicated } = ingestInboundMessage(options.home, message, {
       now: options.now,
       inbox: options.inbox,
+      supervisor: options.supervisor,
     });
     await options.onMessage?.({ notice, deduplicated, message });
     sendJson(res, 200, { ok: true, id: notice.id, deduplicated });
