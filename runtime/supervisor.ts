@@ -18,13 +18,17 @@ import {
   dataRoot,
   DEFAULT_SUPERVISOR,
   groupProjectsBySupervisor,
+  listSupervisors,
   loadRegistry,
   loadState,
   loadSupervisorSession,
   projectDir,
   projectsForSupervisor,
   readPendingPin,
+  resolveProjectSupervisor,
+  resolveSupervisorForSlug,
   saveState,
+  supervisorDir,
   type ProjectRecord,
   type ProjectState,
 } from './registry.ts';
@@ -37,9 +41,15 @@ import {
   readLaneStages,
   resolveStallMs,
   runSupervisorChat,
+  type LaneStageMap,
   type OutboxSink,
   type SupervisorBinding,
 } from './supervisor-control.ts';
+import {
+  loadSupervisorInboxCursor,
+  openSupervisorInbox,
+  saveSupervisorInboxCursor,
+} from './supervisor-inbox.ts';
 import {
   activateInstalledPin,
   candidateInstallDir,
@@ -100,15 +110,14 @@ export function formatProjectStatus(
   return `${lines.join('\n')}\n`;
 }
 
-async function formatProjectsBlock(
+async function formatProjectsStatusBlocks(
   home: string,
   projects: ProjectRecord[],
   nowMs: number,
   stallMs: number,
-  supervisor?: string,
+  stageMap: LaneStageMap,
 ): Promise<string[]> {
   if (!projects.length) return ['projects: none'];
-  const stageMap = await readLaneStages(home, supervisor);
   const blocks: string[] = [];
   for (const project of projects) {
     let config;
@@ -135,10 +144,11 @@ export async function formatRegistryStatus(
   const nowMs = options.now?.() ?? Date.now();
   const stallMs = resolveStallMs(options);
   if (options.supervisor !== undefined) {
-    const supervisor = assertSafeSupervisorName(options.supervisor);
-    const projects = await projectsForSupervisor(home, supervisor);
-    const blocks = await formatProjectsBlock(home, projects, nowMs, stallMs, supervisor);
-    const session = await loadSupervisorSession(home, supervisor);
+    const target = assertSafeSupervisorName(options.supervisor);
+    const stageMap = await readLaneStages(home, target);
+    const projects = await projectsForSupervisor(home, target);
+    const blocks = await formatProjectsStatusBlocks(home, projects, nowMs, stallMs, stageMap);
+    const session = await loadSupervisorSession(home, target);
     if (session) {
       blocks.push(`supervisor  ${session.status}  ${session.sessionId}  turns=${session.turnCount}`);
     }
@@ -146,32 +156,46 @@ export async function formatRegistryStatus(
   }
 
   const registry = await loadRegistry(home);
-  if (!(registry.supervisors?.length)) {
-    const blocks = await formatProjectsBlock(home, registry.projects, nowMs, stallMs);
-    const session = await loadSupervisorSession(home);
+  const grouped = await groupProjectsBySupervisor(home);
+  const hasNamed = (registry.supervisors ?? []).length > 0
+    || [...grouped.keys()].some((name) => name !== DEFAULT_SUPERVISOR);
+
+  if (!hasNamed) {
+    const stageMap = await readLaneStages(home, DEFAULT_SUPERVISOR);
+    const blocks = await formatProjectsStatusBlocks(home, registry.projects, nowMs, stallMs, stageMap);
+    const session = await loadSupervisorSession(home, DEFAULT_SUPERVISOR);
     if (session) {
       blocks.push(`supervisor  ${session.status}  ${session.sessionId}  turns=${session.turnCount}`);
     }
     return `${blocks.join('\n')}\n`;
   }
 
-  const grouped = await groupProjectsBySupervisor(home);
+  const defaultProjects = grouped.get(DEFAULT_SUPERVISOR) ?? [];
   const defaultSession = await loadSupervisorSession(home, DEFAULT_SUPERVISOR);
-  if (defaultSession && !grouped.has(DEFAULT_SUPERVISOR)) {
-    grouped.set(DEFAULT_SUPERVISOR, []);
+  const orderedSupervisors: string[] = [];
+  if (defaultProjects.length > 0 || defaultSession !== null) {
+    orderedSupervisors.push(DEFAULT_SUPERVISOR);
   }
-  const blocks: string[] = [];
-  for (const [supName, projects] of grouped) {
-    blocks.push(`supervisor: ${supName}`);
-    blocks.push(...(await formatProjectsBlock(home, projects, nowMs, stallMs, supName)));
-    const session = supName === DEFAULT_SUPERVISOR
+  for (const sup of grouped.keys()) {
+    if (sup !== DEFAULT_SUPERVISOR && !orderedSupervisors.includes(sup)) {
+      orderedSupervisors.push(sup);
+    }
+  }
+
+  const groups: string[] = [];
+  for (const sup of orderedSupervisors) {
+    const stageMap = await readLaneStages(home, sup);
+    const blocks = [`supervisor: ${sup}`];
+    blocks.push(...await formatProjectsStatusBlocks(home, grouped.get(sup) ?? [], nowMs, stallMs, stageMap));
+    const session = sup === DEFAULT_SUPERVISOR
       ? defaultSession
-      : await loadSupervisorSession(home, supName);
+      : await loadSupervisorSession(home, sup);
     if (session) {
       blocks.push(`supervisor  ${session.status}  ${session.sessionId}  turns=${session.turnCount}`);
     }
+    groups.push(blocks.join('\n'));
   }
-  return `${blocks.join('\n')}\n`;
+  return `${groups.join('\n\n')}\n`;
 }
 
 export type SuperviseDeps = {
@@ -192,6 +216,8 @@ export type SuperviseDeps = {
   upgradeForge?: UpgradeForge;
   onRollback?: (pending: { sha: string; slug: string; issue: number } | null) => Promise<void>;
   session?: SupervisorSession;
+  sessions?: Record<string, SupervisorSession>;
+  createSession?: (supervisor: string) => SupervisorSession;
   inbox?: ReturnType<typeof openInbox>;
   onError?: (err: unknown) => void | Promise<void>;
   onNote?: (line: string) => void | Promise<void>;
@@ -261,9 +287,11 @@ export const DEFAULT_CYCLE_MS = 300_000;
 export const DEFAULT_CI_POLL_MS = 60_000;
 const DEFAULT_HEARTBEAT_MS = 6 * 60 * 60 * 1000;
 
-async function hasAnyCiWaitLane(home: string): Promise<boolean> {
-  const registry = await loadRegistry(home);
-  for (const project of registry.projects) {
+async function hasAnyCiWaitLane(home: string, supervisor?: string): Promise<boolean> {
+  const projects = supervisor === undefined
+    ? (await loadRegistry(home)).projects
+    : await projectsForSupervisor(home, supervisor);
+  for (const project of projects) {
     let config;
     try {
       config = await loadProjectConfig(project.checkout);
@@ -276,6 +304,101 @@ async function hasAnyCiWaitLane(home: string): Promise<boolean> {
     }
   }
   return false;
+}
+
+type SupervisorWakeTracker = {
+  lastDeliveredFingerprint: string | null;
+  lastDeliveredAt: number | null;
+  wasQueueEmpty: boolean;
+  hasCiWaitLanes: boolean;
+};
+
+async function loadConsumedGlobalIds(
+  home: string,
+  supervisor: string,
+  unappliedGlobal: InboxRow[],
+): Promise<Set<string>> {
+  const cursor = await loadSupervisorInboxCursor(home, supervisor);
+  if (!cursor) return new Set<string>();
+  const rawIds = cursor.consumedIds;
+  if (Array.isArray(rawIds)) {
+    return new Set(rawIds.filter((id): id is string => typeof id === 'string'));
+  }
+  if (typeof cursor.lastId === 'string' && cursor.lastId.length > 0) {
+    const idx = unappliedGlobal.findIndex((row) => row.id === cursor.lastId);
+    if (idx >= 0) {
+      return new Set(unappliedGlobal.slice(0, idx + 1).map((row) => row.id));
+    }
+  }
+  return new Set<string>();
+}
+
+async function resolveGlobalRowTargets(
+  home: string,
+  row: InboxRow,
+  activeSupervisors: string[],
+): Promise<string[]> {
+  const rawSup = row.body?.supervisor;
+  if (typeof rawSup === 'string' && rawSup.trim() !== '') {
+    try {
+      return [assertSafeSupervisorName(rawSup.trim())];
+    } catch {
+      return [DEFAULT_SUPERVISOR];
+    }
+  }
+  const rawSlug = row.body?.slug;
+  if (typeof rawSlug === 'string' && rawSlug.trim() !== '') {
+    return [await resolveSupervisorForSlug(home, rawSlug.trim())];
+  }
+  return [...activeSupervisors];
+}
+
+async function resolveActiveSupervisors(
+  home: string,
+  unappliedGlobal: InboxRow[],
+  now?: () => number,
+): Promise<string[]> {
+  const active = [DEFAULT_SUPERVISOR];
+  const seen = new Set<string>([DEFAULT_SUPERVISOR]);
+  const grouped = await groupProjectsBySupervisor(home);
+  const registered = await listSupervisors(home);
+
+  const candidates = new Set<string>();
+  for (const sup of registered) candidates.add(sup.name);
+  for (const sup of grouped.keys()) candidates.add(sup);
+
+  const globalTargetSupervisors = new Set<string>();
+  for (const row of unappliedGlobal) {
+    const rawSup = row.body?.supervisor;
+    if (typeof rawSup === 'string' && rawSup.trim() !== '') {
+      try {
+        globalTargetSupervisors.add(assertSafeSupervisorName(rawSup.trim()));
+      } catch {
+        // ignore invalid supervisor name in row body
+      }
+    } else if (typeof row.body?.slug === 'string' && row.body.slug.trim() !== '') {
+      globalTargetSupervisors.add(await resolveSupervisorForSlug(home, row.body.slug.trim()));
+    }
+  }
+
+  for (const name of candidates) {
+    if (seen.has(name)) continue;
+    const hasProjects = (grouped.get(name)?.length ?? 0) > 0;
+    const hasSupInbox = openSupervisorInbox(home, { now, supervisor: name }).pending().length > 0;
+    let hasGlobalInbox = false;
+    if (!hasProjects && !hasSupInbox && globalTargetSupervisors.has(name)) {
+      const consumed = await loadConsumedGlobalIds(home, name, unappliedGlobal);
+      hasGlobalInbox = unappliedGlobal.some((row) => {
+        const rawSup = typeof row.body?.supervisor === 'string' ? row.body.supervisor.trim() : '';
+        return rawSup === name && !consumed.has(row.id);
+      });
+    }
+    if (hasProjects || hasSupInbox || hasGlobalInbox) {
+      seen.add(name);
+      active.push(name);
+    }
+  }
+  return active;
 }
 
 type SleepController = {
@@ -395,13 +518,29 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
     }
   }
   const sleepController = createSleepController(deps.sleep);
-  const session = deps.session ?? createDefaultSupervisorSession(deps, home);
   const cycleMs = deps.cycleMs ?? DEFAULT_CYCLE_MS;
   const ciPollMs = deps.ciPollMs ?? DEFAULT_CI_POLL_MS;
   const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
-  let lastDeliveredFingerprint: string | null = null;
-  let lastDeliveredAt: number | null = null;
-  let wasQueueEmpty = false;
+  const trackers = new Map<string, SupervisorWakeTracker>();
+  const sessionCache = new Map<string, SupervisorSession>();
+  const getSession = (supervisor: string): SupervisorSession => {
+    if (deps.sessions?.[supervisor]) return deps.sessions[supervisor];
+    if (deps.createSession) {
+      let cached = sessionCache.get(supervisor);
+      if (!cached) {
+        cached = deps.createSession(supervisor);
+        sessionCache.set(supervisor, cached);
+      }
+      return cached;
+    }
+    if (supervisor === DEFAULT_SUPERVISOR && deps.session) return deps.session;
+    let cached = sessionCache.get(supervisor);
+    if (!cached) {
+      cached = createDefaultSupervisorSession(deps, home, supervisor);
+      sessionCache.set(supervisor, cached);
+    }
+    return cached;
+  };
   let webhookServer: InboundWebhookServer | null = null;
 
   const webhookConfig = await loadInboundWebhookConfig(home, env);
@@ -435,49 +574,134 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
   try {
     for (;;) {
       sleepController.consumePending();
-      let hasCiWaitLanes = false;
+      let activeSupervisors: string[] = [DEFAULT_SUPERVISOR];
       try {
         const inbox = deps.inbox ?? openInbox(home);
-        const pending = inbox.rows().filter((row) => !inbox.applied(row.id));
-        const nowMs = deps.now?.() ?? Date.now();
-        const snapshot = await collectSupervisorSnapshot(home, {
-          openForge: deps.openForge,
-          env: deps.env,
-          now: deps.now,
-          stallMs: deps.stallMs,
-        });
-        hasCiWaitLanes = snapshot.hasCiWaitLanes;
-        const queueBecameEmpty = snapshot.queueEmpty && lastDeliveredFingerprint !== null && !wasQueueEmpty;
-        const heartbeatDue = lastDeliveredAt !== null && (nowMs - lastDeliveredAt) >= heartbeatMs;
-        const skipTick = pending.length === 0
-          && lastDeliveredFingerprint !== null
-          && snapshot.fingerprint === lastDeliveredFingerprint
-          && !queueBecameEmpty
-          && !heartbeatDue;
+        const unappliedGlobal = inbox.rows().filter((row) => !inbox.applied(row.id));
+        const unappliedGlobalIds = new Set(unappliedGlobal.map((row) => row.id));
+        activeSupervisors = await resolveActiveSupervisors(home, unappliedGlobal, deps.now);
 
-        if (!skipTick) {
-          await session.ensureAlive();
-          const tick: SupervisorEvent = {
-            id: `tick:${nowMs}`,
-            kind: 'tick',
-            body: { at: new Date(nowMs).toISOString() },
-          };
-          const outcome = await session.deliver([...pending, tick]);
-          for (const row of pending) {
-            inbox.markApplied(row.id);
-          }
-          lastDeliveredFingerprint = snapshot.fingerprint;
-          lastDeliveredAt = nowMs;
-          wasQueueEmpty = snapshot.queueEmpty;
-          if (outcome?.upgradeSha) {
-            await applyPinUpgrade(deps, home, startsAt, outcome.upgradeCheckout ?? '', outcome.upgradeSha);
-            return UPGRADE_RESTART_EXIT;
-          }
-          if (outcome?.restart) {
-            return UPGRADE_RESTART_EXIT;
-          }
-          hasCiWaitLanes = await hasAnyCiWaitLane(home);
+        const rowTargets = new Map<string, string[]>();
+        for (const row of unappliedGlobal) {
+          rowTargets.set(row.id, await resolveGlobalRowTargets(home, row, activeSupervisors));
         }
+
+        const cursors = new Map<string, Set<string>>();
+        const ensureCursor = async (sup: string): Promise<Set<string>> => {
+          let set = cursors.get(sup);
+          if (!set) {
+            set = await loadConsumedGlobalIds(home, sup, unappliedGlobal);
+            cursors.set(sup, set);
+          }
+          return set;
+        };
+        for (const sup of activeSupervisors) {
+          await ensureCursor(sup);
+        }
+
+        const markConsumedGlobalRows = async () => {
+          for (const row of unappliedGlobal) {
+            const targets = rowTargets.get(row.id) ?? [];
+            if (targets.length === 0) continue;
+            let allConsumed = true;
+            for (const target of targets) {
+              const set = await ensureCursor(target);
+              if (!set.has(row.id)) {
+                allConsumed = false;
+                break;
+              }
+            }
+            if (allConsumed) {
+              inbox.markApplied(row.id);
+            }
+          }
+        };
+
+        for (const sup of activeSupervisors) {
+          try {
+            let tracker = trackers.get(sup);
+            if (!tracker) {
+              tracker = {
+                lastDeliveredFingerprint: null,
+                lastDeliveredAt: null,
+                wasQueueEmpty: false,
+                hasCiWaitLanes: false,
+              };
+              trackers.set(sup, tracker);
+            }
+
+            const consumed = await ensureCursor(sup);
+            const pending = unappliedGlobal.filter(
+              (row) => (rowTargets.get(row.id) ?? []).includes(sup) && !consumed.has(row.id),
+            );
+            const nowMs = deps.now?.() ?? Date.now();
+            const snapshot = await collectSupervisorSnapshot(home, {
+              supervisor: sup,
+              openForge: deps.openForge,
+              env: deps.env,
+              now: deps.now,
+              stallMs: deps.stallMs,
+            });
+            tracker.hasCiWaitLanes = snapshot.hasCiWaitLanes;
+            const queueBecameEmpty = snapshot.queueEmpty
+              && tracker.lastDeliveredFingerprint !== null
+              && !tracker.wasQueueEmpty;
+            const heartbeatDue = tracker.lastDeliveredAt !== null
+              && (nowMs - tracker.lastDeliveredAt) >= heartbeatMs;
+            const skipTick = pending.length === 0
+              && tracker.lastDeliveredFingerprint !== null
+              && snapshot.fingerprint === tracker.lastDeliveredFingerprint
+              && !queueBecameEmpty
+              && !heartbeatDue;
+
+            if (!skipTick) {
+              const session = getSession(sup);
+              await session.ensureAlive();
+              const tick: SupervisorEvent = {
+                id: `tick:${nowMs}`,
+                kind: 'tick',
+                body: { at: new Date(nowMs).toISOString() },
+              };
+              const outcome = await session.deliver([...pending, tick]);
+              if (pending.length > 0) {
+                for (const row of pending) {
+                  consumed.add(row.id);
+                }
+                const pruned = [...consumed].filter((id) => unappliedGlobalIds.has(id));
+                cursors.set(sup, new Set(pruned));
+                await saveSupervisorInboxCursor(
+                  home,
+                  {
+                    lastId: pending[pending.length - 1]!.id,
+                    consumedIds: pruned,
+                    updatedAt: new Date(nowMs).toISOString(),
+                  },
+                  sup,
+                );
+              }
+              tracker.lastDeliveredFingerprint = snapshot.fingerprint;
+              tracker.lastDeliveredAt = nowMs;
+              tracker.wasQueueEmpty = snapshot.queueEmpty;
+              if (outcome?.upgradeSha) {
+                await markConsumedGlobalRows();
+                await applyPinUpgrade(deps, home, startsAt, outcome.upgradeCheckout ?? '', outcome.upgradeSha, sup);
+                return UPGRADE_RESTART_EXIT;
+              }
+              if (outcome?.restart) {
+                await markConsumedGlobalRows();
+                return UPGRADE_RESTART_EXIT;
+              }
+              tracker.hasCiWaitLanes = await hasAnyCiWaitLane(home, sup);
+            }
+          } catch (err) {
+            const line = oneLine(err instanceof Error ? err.message : String(err));
+            await appendSupervisorLog(home, line, sup);
+            await deps.onError?.(err);
+            if (deps.once) return 1;
+          }
+        }
+
+        await markConsumedGlobalRows();
       } catch (err) {
         const line = oneLine(err instanceof Error ? err.message : String(err));
         await appendSupervisorLog(home, line);
@@ -485,7 +709,8 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
         if (deps.once) return 1;
       }
       if (deps.once) return 0;
-      const waitMs = hasCiWaitLanes && ciPollMs > 0 ? Math.min(cycleMs, ciPollMs) : cycleMs;
+      const anyCiWaitLanes = activeSupervisors.some((sup) => trackers.get(sup)?.hasCiWaitLanes);
+      const waitMs = anyCiWaitLanes && ciPollMs > 0 ? Math.min(cycleMs, ciPollMs) : cycleMs;
       await sleepController.wait(waitMs);
     }
   } finally {
@@ -505,7 +730,10 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
 }
 
 /** Lane cycles run only when the supervisor session emits `advance`. */
-export async function runRegisteredCycles(home: string, deps: SuperviseDeps = {}): Promise<{ restart: boolean }> {
+export async function runRegisteredCycles(
+  home: string,
+  deps: SuperviseDeps & { supervisor?: string } = {},
+): Promise<{ restart: boolean }> {
   const projects = deps.supervisor !== undefined
     ? await projectsForSupervisor(home, deps.supervisor)
     : (await loadRegistry(home)).projects;
@@ -524,9 +752,14 @@ export async function runRegisteredCycles(home: string, deps: SuperviseDeps = {}
   return { restart };
 }
 
-export function createDefaultSupervisorSession(deps: SuperviseDeps, home: string): SupervisorSession {
+export function createDefaultSupervisorSession(
+  deps: SuperviseDeps,
+  home: string,
+  supervisor = DEFAULT_SUPERVISOR,
+): SupervisorSession {
+  const sup = assertSafeSupervisorName(supervisor);
   const onNote = async (line: string) => {
-    await appendSupervisorLog(home, line);
+    await appendSupervisorLog(home, line, sup);
     await deps.onNote?.(line);
   };
   const outbox = deps.outbox ?? createDefaultOutboxSink(home, {
@@ -534,27 +767,35 @@ export function createDefaultSupervisorSession(deps: SuperviseDeps, home: string
     now: deps.now,
     fetch: deps.fetch,
     onNote,
+    supervisor: sup,
   });
   const control = {
+    supervisor: sup,
     spawn: deps.spawn,
     env: deps.env,
     now: deps.now,
     stallMs: deps.stallMs,
     binding: deps.supervisorBinding,
     openForge: deps.openForge,
-    advance: () => runRegisteredCycles(home, deps),
+    advance: () => runRegisteredCycles(home, { ...deps, supervisor: sup }),
     onNote,
     outbox,
   };
-  const statusOptions = { now: deps.now, stallMs: deps.stallMs, env: deps.env };
+  const statusOptions = { now: deps.now, stallMs: deps.stallMs, env: deps.env, supervisor: sup };
   return {
     async ensureAlive() {
       await loadSupervisorBinding(home, control);
-      await runSupervisorChat({ home, deps: control, status: await formatRegistryStatus(home, statusOptions) });
+      await runSupervisorChat({
+        home,
+        supervisor: sup,
+        deps: control,
+        status: await formatRegistryStatus(home, statusOptions),
+      });
     },
     async deliver(events) {
       return deliverSupervisorWake({
         home,
+        supervisor: sup,
         events,
         status: await formatRegistryStatus(home, statusOptions),
         deps: control,
@@ -569,13 +810,15 @@ async function applyPinUpgrade(
   startsAt: string,
   checkout: string,
   sha: string,
+  supervisor = DEFAULT_SUPERVISOR,
 ): Promise<void> {
   if (deps.installPin) {
     await deps.installPin(checkout, sha);
     await resetSupervisedStarts(startsAt);
     return;
   }
-  const resolvedCheckout = checkout || (await loadRegistry(home)).projects[0]?.checkout || '';
+  const supervisorProjects = await projectsForSupervisor(home, supervisor);
+  const resolvedCheckout = checkout || supervisorProjects[0]?.checkout || '';
   if (!resolvedCheckout) throw new Error('upgrade requires a repository checkout');
   const spawn = requireSpawn(deps.spawn);
   const releasesRoot = deps.releasesRoot ?? (deps.entryPath ? releasesRootForEntry(deps.entryPath) : defaultReleasesRoot(deps.home ?? homedir(), deps.env ?? process.env));
@@ -586,8 +829,8 @@ async function applyPinUpgrade(
   await resetSupervisedStarts(startsAt);
 }
 
-async function appendSupervisorLog(home: string, line: string): Promise<void> {
-  const dir = join(dataRoot(home), 'logs');
+async function appendSupervisorLog(home: string, line: string, supervisor = DEFAULT_SUPERVISOR): Promise<void> {
+  const dir = join(supervisorDir(home, supervisor), 'logs');
   await mkdir(dir, { recursive: true });
   await appendFile(join(dir, 'supervisor.log'), `${line.replace(/\n/g, ' ')}\n`);
 }
@@ -617,7 +860,7 @@ async function cycleProject(project: ProjectRecord, home: string, deps: Supervis
     slug: project.slug,
     checkout: project.checkout,
     env: deps.env,
-    installPin: async (sha) => applyPinUpgrade(deps, home, join(dataRoot(home), 'supervisor-starts'), project.checkout, sha),
+    installPin: async (sha) => applyPinUpgrade(deps, home, join(dataRoot(home), 'supervisor-starts'), project.checkout, sha, resolveProjectSupervisor(project)),
   });
 }
 
