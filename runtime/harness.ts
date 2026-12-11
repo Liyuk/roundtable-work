@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import type { RoleName, Settings } from './pipeline.ts';
-import { createAdapter, roleResultSchema, validateRoleResult } from './pipeline.ts';
+import { createAdapter, ROLE_RESULT_CONTRACT, roleResultSchema, validateRoleResult } from './pipeline.ts';
 import type { NativeRunner, ProcessSpawn, RoleResult } from './types.ts';
 import type { RoleConfig } from './project-config.ts';
 import { clipRedacted } from './redact.ts';
@@ -71,10 +71,7 @@ export type HarnessAdapter = {
   usage?(): Promise<UsageProbe | null>;
 };
 
-export const ROLE_RESULT_CONTRACT = [
-  'Reply with only a RoleResult JSON object, no prose and no code fence.',
-  'Keys: runId (string), status ("ok" | "timeout" | "error" | "budget"), verdict ("pass" | "reject" | "block" | null), head (string | null), artifacts (string[]), evidence (string[]), usage ({ input: number, output: number, parseOk: boolean } | null).',
-].join('\n');
+export { ROLE_RESULT_CONTRACT };
 
 const ZERO_TOKENS: TokenUse = { input: 0, output: 0, thinking: 0, cacheRead: 0, total: 0 };
 
@@ -96,9 +93,22 @@ export function tokensFromUsage(value: unknown): TokenUse {
   const input = num(rec.input_tokens ?? rec.input);
   const output = num(rec.output_tokens ?? rec.output);
   const thinking = num(rec.thinking_tokens ?? rec.thinking);
-  const cacheRead = num(rec.cache_read_tokens ?? rec.cacheRead);
+  const cacheRead = num(
+    rec.cache_read_tokens
+      ?? rec.cache_read_input_tokens
+      ?? rec.cached_input_tokens
+      ?? rec.cached_tokens
+      ?? rec.cacheRead,
+  );
   const total = num(rec.total_tokens ?? rec.total) || input + output + thinking;
   return { input, output, thinking, cacheRead, total };
+}
+
+/** Estimate conversation context size in tokens from a turn's token usage. */
+export function contextTokensFromUsage(tokens?: TokenUse | null): number {
+  if (!tokens) return 0;
+  const sumWithCache = (tokens.input ?? 0) + (tokens.cacheRead ?? 0) + (tokens.output ?? 0) + (tokens.thinking ?? 0);
+  return Math.max(tokens.total ?? 0, sumWithCache);
 }
 
 export function roleUsage(tokens: TokenUse, parseOk: boolean): NonNullable<RoleResult['usage']> {

@@ -139,6 +139,7 @@ export type SuperviseDeps = {
   releasesRoot?: string;
   once?: boolean;
   cycleMs?: number;
+  ciPollMs?: number;
   heartbeatMs?: number;
   stallMs?: number;
   now?: () => number;
@@ -212,8 +213,26 @@ export async function loadInboundWebhookConfig(
   return { host, port, ['secret']: authKey };
 }
 
-const DEFAULT_CYCLE_MS = 300_000;
+export const DEFAULT_CYCLE_MS = 300_000;
+export const DEFAULT_CI_POLL_MS = 60_000;
 const DEFAULT_HEARTBEAT_MS = 6 * 60 * 60 * 1000;
+
+async function hasAnyCiWaitLane(home: string): Promise<boolean> {
+  const registry = await loadRegistry(home);
+  for (const project of registry.projects) {
+    let config;
+    try {
+      config = await loadProjectConfig(project.checkout);
+    } catch {
+      config = undefined;
+    }
+    const state = await loadState(home, project.slug, config);
+    if (state.lanes.some((lane) => lane.issue != null && lane.stage === 'ci-wait')) {
+      return true;
+    }
+  }
+  return false;
+}
 
 type SleepController = {
   wait: (ms: number) => Promise<void>;
@@ -334,6 +353,7 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
   const sleepController = createSleepController(deps.sleep);
   const session = deps.session ?? createDefaultSupervisorSession(deps, home);
   const cycleMs = deps.cycleMs ?? DEFAULT_CYCLE_MS;
+  const ciPollMs = deps.ciPollMs ?? DEFAULT_CI_POLL_MS;
   const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
   let lastDeliveredFingerprint: string | null = null;
   let lastDeliveredAt: number | null = null;
@@ -371,6 +391,7 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
   try {
     for (;;) {
       sleepController.consumePending();
+      let hasCiWaitLanes = false;
       try {
         const inbox = deps.inbox ?? openInbox(home);
         const pending = inbox.rows().filter((row) => !inbox.applied(row.id));
@@ -381,6 +402,7 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
           now: deps.now,
           stallMs: deps.stallMs,
         });
+        hasCiWaitLanes = snapshot.hasCiWaitLanes;
         const queueBecameEmpty = snapshot.queueEmpty && lastDeliveredFingerprint !== null && !wasQueueEmpty;
         const heartbeatDue = lastDeliveredAt !== null && (nowMs - lastDeliveredAt) >= heartbeatMs;
         const skipTick = pending.length === 0
@@ -410,6 +432,7 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
           if (outcome?.restart) {
             return UPGRADE_RESTART_EXIT;
           }
+          hasCiWaitLanes = await hasAnyCiWaitLane(home);
         }
       } catch (err) {
         const line = oneLine(err instanceof Error ? err.message : String(err));
@@ -418,7 +441,8 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
         if (deps.once) return 1;
       }
       if (deps.once) return 0;
-      await sleepController.wait(cycleMs);
+      const waitMs = hasCiWaitLanes && ciPollMs > 0 ? Math.min(cycleMs, ciPollMs) : cycleMs;
+      await sleepController.wait(waitMs);
     }
   } finally {
     sleepController.dispose();

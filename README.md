@@ -99,7 +99,7 @@ These steps are implemented in the experimental runtime (below). They run only w
 - **Auto-claim and recovery** (`runtime/lib/claim.mjs`): a claim is the `rt:running` label plus the `<!-- rt:claim -->` marker, guarded by a per-issue lock with a time-to-live. Stale claims are recovered.
 - **Parallel work** (`runtime/lib/workers.mjs`): `--workers N` (default 2) runs issues in parallel, each with its own lock and, in GitHub runs, its own worktree. Work on the same series or with dependencies is not run in parallel.
 
-Each part is described in more detail in [operator guide](docs/operator-guide.md) and [01 Overall Plan](docs/01-architecture.md).
+Each part is described in more detail in [operator guide](docs/operator-guide.md).
 
 ## Installable skill and experimental runtime
 
@@ -140,7 +140,7 @@ Project contracts and invariants, including the identity-key rules for issues, c
 
 ## Design documents
 
-The [documentation index](docs/README.md) lists all design documents and practice records by topic. We suggest reading the [overall design](docs/01-architecture.md), [single harness first](docs/15-single-harness-communication.md), and [prompts and engineering](docs/14-prompt-to-runtime.md) first.
+The [documentation index](docs/README.md) lists all design documents and practice records by topic.
 
 ## Project maintenance
 

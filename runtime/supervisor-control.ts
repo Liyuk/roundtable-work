@@ -118,6 +118,7 @@ export type SupervisorBinding = {
   effort?: string;
   worktree: string;
   timeoutSec?: number;
+  contextThresholdTokens?: number;
 };
 
 export interface OutboxSink {
@@ -142,6 +143,7 @@ export type ControlDeps = {
   advance?: () => Promise<{ restart: boolean }>;
   onNote?: (line: string) => void | Promise<void>;
   outbox?: OutboxSink;
+  contextThresholdTokens?: number;
 };
 
 async function emitToOutbox(
@@ -517,6 +519,7 @@ export type SupervisorSnapshot = {
   goCount: number;
   queuedRtGoCount: number;
   queueEmpty: boolean;
+  hasCiWaitLanes: boolean;
   activeLanes: ActiveLaneInfo[];
   candidates: CandidateIssue[];
   stalledLanes: StalledLane[];
@@ -538,6 +541,7 @@ export async function collectSupervisorSnapshot(
   let idleLanes = 0;
   let goCount = 0;
   let queuedRtGoCount = 0;
+  let hasCiWaitLanes = false;
   const activeLanes: ActiveLaneInfo[] = [];
   const candidates: CandidateIssue[] = [];
   const stalledLanes: StalledLane[] = [];
@@ -566,6 +570,9 @@ export async function collectSupervisorSnapshot(
           idleLanes += 1;
         } else {
           allLanesIdle = false;
+          if (lane.stage === 'ci-wait') {
+            hasCiWaitLanes = true;
+          }
         }
         const stageKey = `${project.slug}:${lane.id}`;
         activeStageKeys.add(stageKey);
@@ -590,10 +597,11 @@ export async function collectSupervisorSnapshot(
             stalledMs: stall.stalledMs,
           });
         }
+        let headSha: string | null = lane.head ?? null;
         let ciPhase: 'pending' | 'red' | 'green' | null = null;
         if (lane.issue != null && lane.pr != null && forge) {
           try {
-            const headSha = lane.head ?? (await forge.findPull(laneBranch(lane.issue)))?.headSha ?? null;
+            headSha = lane.head ?? (await forge.findPull(laneBranch(lane.issue)))?.headSha ?? null;
             if (headSha) {
               ciPhase = checksPhase(await forge.checks(headSha), requiredChecks);
             }
@@ -606,6 +614,7 @@ export async function collectSupervisorSnapshot(
           issue: lane.issue ?? null,
           stage: lane.stage ?? null,
           pr: lane.pr ?? null,
+          headSha,
           ciPhase,
           stalled: stall.stalled,
         };
@@ -698,6 +707,7 @@ export async function collectSupervisorSnapshot(
     goCount,
     queuedRtGoCount,
     queueEmpty: allLanesIdle && goCount === 0,
+    hasCiWaitLanes,
     activeLanes,
     candidates,
     stalledLanes,
@@ -781,7 +791,11 @@ async function bindingFromFile(home: string, deps: ControlDeps): Promise<Supervi
   if (typeof row.effort === 'string' && row.effort.trim()) role.effort = row.effort.trim();
   if (typeof row.command === 'string' && row.command.trim()) role.command = row.command.trim();
   if (row.jsonSchema === true) role.jsonSchema = true;
-  return bindingFromRole(role, worktree, deps, typeof row.timeoutSec === 'number' ? row.timeoutSec : undefined);
+  const binding = bindingFromRole(role, worktree, deps, typeof row.timeoutSec === 'number' ? row.timeoutSec : undefined);
+  if (typeof row.contextThresholdTokens === 'number' && Number.isFinite(row.contextThresholdTokens) && row.contextThresholdTokens > 0) {
+    binding.contextThresholdTokens = row.contextThresholdTokens;
+  }
+  return binding;
 }
 
 async function bindingFromProjects(home: string, deps: ControlDeps): Promise<SupervisorBinding | null> {
@@ -1403,6 +1417,9 @@ export async function runSupervisorChat(input: {
     model: binding.model,
     effort: binding.effort,
     timeoutSec: binding.timeoutSec,
+    contextThresholdTokens: deps.contextThresholdTokens ?? binding.contextThresholdTokens,
+    env: deps.env,
+    onNote: deps.onNote,
     now,
     write: true,
   });
@@ -1456,6 +1473,9 @@ export async function deliverSupervisorWake(input: {
     model: binding.model,
     effort: binding.effort,
     timeoutSec: binding.timeoutSec,
+    contextThresholdTokens: deps.contextThresholdTokens ?? binding.contextThresholdTokens,
+    env: deps.env,
+    onNote: deps.onNote,
     now,
     write: true,
   });
