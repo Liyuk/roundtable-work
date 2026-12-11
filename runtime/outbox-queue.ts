@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { readJsonlJournal } from './inbox.ts';
-import { dataRoot } from './registry.ts';
+import { supervisorSessionDir } from './registry.ts';
 
 export type OutboxStatus = 'pending' | 'delivered' | 'dead_letter';
 
@@ -50,6 +50,7 @@ export type OutboxAdapter = {
 
 export type OutboxOptions = {
   home?: string;
+  supervisor?: string;
   now?: () => number;
   maxAttempts?: number;
   baseBackoffMs?: number;
@@ -99,8 +100,8 @@ const DEFAULT_BASE_BACKOFF_MS = 1000;
 const DEFAULT_MAX_BACKOFF_MS = 300_000;
 const DEFAULT_WEBHOOK_TIMEOUT_MS = 10_000;
 
-export function outboxPath(home: string): string {
-  return join(dataRoot(home), 'supervisor-session', 'outbox.jsonl');
+export function outboxPath(home: string, supervisor?: string): string {
+  return join(supervisorSessionDir(home, supervisor), 'outbox.jsonl');
 }
 
 function cloneEntry(entry: OutboxEntry): OutboxEntry {
@@ -385,7 +386,7 @@ export function openOutbox(pathOrNull?: string | null, opts: OutboxOptions = {})
   if (typeof pathOrNull === 'string' && pathOrNull.length === 0) {
     throw new TypeError('outbox path must be a non-empty string or null');
   }
-  const file = pathOrNull ?? outboxPath(opts.home ?? homedir());
+  const file = pathOrNull ?? outboxPath(opts.home ?? homedir(), opts.supervisor);
   const lines = readJsonlJournal(file, parseJournalLine);
   return createOutboxStore(file, lines, opts);
 }
