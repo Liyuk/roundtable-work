@@ -497,7 +497,7 @@
 </li>
 <li class="card">
 <h3><code>roundtable chat</code> &amp; GitHub mirror</h3>
-<p>The persistent supervisor session attempts in-session unblocking first—inspecting logs, lane state, or conversing with the owner via <code>roundtable chat</code>—before parking work. Emitted directives (<code>advance</code>, <code>hold</code>, <code>unblock</code>, <code>block</code>, <code>split</code>, <code>create</code>, <code>promote</code>, <code>close</code>, <code>remember</code>, <code>upgrade</code>, <code>restart</code>) control lane advancement and unblocking: <code>unblock</code> clears <code>rt:blocked</code> / <code>rt:ask</code>, restores <code>rt:go</code>, and records <code>Resolved: owner</code> or <code>Resolved: owner-proxy</code>. Async questions mirror as <code>rt:ask</code> with a 24h default timeout.</p>
+<p>The persistent supervisor session attempts in-session unblocking first—inspecting logs, lane state, or conversing with the owner via <code>roundtable chat</code>—before parking work. Emitted directives (<code>advance</code>, <code>hold</code>, <code>unblock</code>, <code>block</code>, <code>split</code>, <code>create</code>, <code>promote</code>, <code>close</code>, <code>remember</code>, <code>replace_memory</code>, <code>upgrade</code>, <code>restart</code>) control lane advancement and unblocking: <code>unblock</code> clears <code>rt:blocked</code> / <code>rt:ask</code>, restores <code>rt:go</code>, and records <code>Resolved: owner</code> or <code>Resolved: owner-proxy</code>. Async questions mirror as <code>rt:ask</code> with a 24h default timeout.</p>
 </li>
 </ul>
 </section>

@@ -138,6 +138,7 @@ export type SupervisorTurnResult = {
 
 export type SupervisorSessionRunner = {
   startOrResume(): Promise<{ session: SupervisorSession; resumed: boolean }>;
+  willStartFreshSession(): Promise<boolean>;
   sendTurn(prompt: string, overrides?: SupervisorTurnOverrides): Promise<SupervisorTurnResult>;
   stop(): Promise<SupervisorSession | null>;
   getSession(): Promise<SupervisorSession | null>;
@@ -170,6 +171,13 @@ export function createSupervisorSessionRunner(options: SupervisorSessionOptions)
 
   return {
     startOrResume,
+
+    async willStartFreshSession() {
+      const session = await loadSupervisorSession(home, supervisor);
+      if (!session || session.turnCount === 0) return true;
+      const threshold = await resolveContextThreshold(home, options.contextThresholdTokens, options.env, supervisor);
+      return (session.contextTokens ?? 0) > threshold;
+    },
 
     async sendTurn(prompt, overrides) {
       if (inFlight) throw new Error('supervisor session turn already in progress');
