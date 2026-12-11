@@ -59,6 +59,12 @@ export type LaneFailure = {
   at: string;
 };
 
+export type LocalCheckRecord = {
+  command: string;
+  exit: number;
+  head: string | null;
+};
+
 export type RunReceipt = {
   at: string;
   slug: string;
@@ -97,6 +103,7 @@ export type LaneState = {
   ciRerunHead?: string | null;
   lastFailure?: LaneFailure;
   failureSigs?: string[];
+  lastLocalCheck?: LocalCheckRecord;
 };
 
 export type ProjectState = {

@@ -16,7 +16,7 @@ function harnessResult(role, issue, mode, n) {
     verdict: mode === 'plan' ? 'pass' : null,
     head: null,
     artifacts: [],
-    evidence: [],
+    evidence: mode === 'plan' ? ['runtime/a.ts:1 checked'] : [],
     usage: { input: 3, output: 2, parseOk: true },
   };
 }
