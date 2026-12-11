@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { main } from '../runtime/cli.ts';
+import { outboxPath } from '../runtime/outbox.ts';
 import {
   addProject,
   addSupervisor,
@@ -14,6 +15,8 @@ import {
   emptyState,
   loadSupervisorSession,
   saveState,
+  supervisorConfigPath,
+  supervisorDir,
 } from '../runtime/registry.ts';
 
 function gitInit(dir) {
@@ -424,4 +427,75 @@ test('TTY supervisor with --supervisor flag and abortSignal exits cleanly', asyn
   assert.match(io.getOut(), /Confirm supervisor "alpha"\? \[Y\/n\]/);
   assert.match(io.getOut(), /supervisor session \(alpha\):/);
   io.stdin.destroy();
+});
+
+test('TTY supervisor REPL routes outbox and webhooks by selected supervisor', async (t) => {
+  const { home, wsA, wsB } = makeTempDirs(t);
+  await addSupervisor(home, 'alpha');
+  await addSupervisor(home, 'beta');
+  await addProject(home, {
+    slug: 'acme__alpha',
+    owner: 'acme',
+    repo: 'alpha',
+    checkout: wsA,
+  });
+  await bindProjectSupervisor(home, 'acme__alpha', 'alpha');
+  await addProject(home, {
+    slug: 'acme__beta',
+    owner: 'acme',
+    repo: 'beta',
+    checkout: wsB,
+  });
+  await bindProjectSupervisor(home, 'acme__beta', 'beta');
+
+  mkdirSync(supervisorDir(home, 'beta'), { recursive: true });
+  writeFileSync(
+    supervisorConfigPath(home, 'beta'),
+    JSON.stringify({ webhookUrl: 'https://beta.example/webhook' }),
+  );
+  writeFileSync(
+    supervisorConfigPath(home),
+    JSON.stringify({ webhookUrl: 'https://global.example/webhook' }),
+  );
+
+  const fetchCalls = [];
+  const fakeFetch = async (url, init) => {
+    fetchCalls.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, async json() { return { id: 'ok' }; } };
+  };
+
+  const { adapter } = mockAdapter(async () => ({
+    ok: true,
+    sessionId: 'sess-beta-outbox',
+    text: 'Beta reply via webhook',
+    retryable: false,
+    timedOut: false,
+    tokens: {},
+  }));
+
+  const io = createStreams(true);
+  io.stdin.end([
+    '2',
+    'y',
+    'ping beta',
+    '/exit',
+  ].join('\n') + '\n');
+
+  const code = await main(['supervisor'], {
+    home,
+    cwd: wsA,
+    stdin: io.stdin,
+    stdout: io.stdout,
+    stderr: io.stderr,
+    isTTY: true,
+    env: {},
+    fetch: fakeFetch,
+    supervisorAdapter: adapter,
+  });
+
+  assert.equal(code, 0, io.getErr());
+  assert.deepEqual(fetchCalls.map((c) => c.url), ['https://beta.example/webhook']);
+  assert.equal(fetchCalls[0].body.payload.text, 'Beta reply via webhook');
+  assert.equal(existsSync(outboxPath(home, 'beta')), true);
+  assert.equal(existsSync(outboxPath(home)), false);
 });

@@ -772,7 +772,11 @@ async function runSupervisorRepl(
     const { createDefaultOutboxSink } = await import('./outbox.ts');
     const { formatChatHistory, readTranscript, runSupervisorChat: talk } = await import('./supervisor-control.ts');
     const { formatRegistryStatus } = await import('./supervisor.ts');
-    const outbox = opts.outbox ?? createDefaultOutboxSink(opts.home, { env: opts.env, fetch: opts.fetch });
+    const outbox = opts.outbox ?? createDefaultOutboxSink(opts.home, {
+      supervisor: selected,
+      env: opts.env,
+      fetch: opts.fetch,
+    });
 
     while (!interrupted && !opts.abortSignal?.aborted) {
       const line = await askLine(`supervisor[${selected}]> `);
