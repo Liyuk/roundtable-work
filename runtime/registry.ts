@@ -51,6 +51,31 @@ export type TokenUse = {
   total: number;
 };
 
+export type LaneFailure = {
+  stage: string;
+  kind: string;
+  excerpt: string;
+  head: string | null;
+  at: string;
+};
+
+export type RunReceipt = {
+  at: string;
+  slug: string;
+  issue: number | null;
+  lane: string;
+  stage: string;
+  role: string;
+  model: string | null;
+  status: string;
+  durationMs: number;
+  tokens: TokenUse | null;
+  headBefore: string | null;
+  headAfter: string | null;
+  checkExit: number | null;
+  excerpt: string;
+};
+
 export type LaneState = {
   id: string;
   issue: number | null;
@@ -69,6 +94,7 @@ export type LaneState = {
   tokens: TokenUse[];
   ciReruns?: number;
   ciRerunHead?: string | null;
+  lastFailure?: LaneFailure;
 };
 
 export type ProjectState = {
@@ -390,6 +416,16 @@ export async function appendProjectLog(home: string, slug: string, line: string)
   const path = join(projectDir(home, slug), 'logs', 'supervisor.log');
   await mkdir(join(projectDir(home, slug), 'logs'), { recursive: true });
   await appendFile(path, `${line.replace(/\n/g, ' ')}\n`);
+}
+
+export async function appendRunReceipt(home: string, slug: string, receipt: RunReceipt): Promise<void> {
+  try {
+    const dir = join(projectDir(home, slug), 'logs');
+    await mkdir(dir, { recursive: true });
+    await appendFile(join(dir, 'runs.jsonl'), `${JSON.stringify(receipt)}\n`);
+  } catch {
+    // Never throw if the append fails.
+  }
 }
 
 export async function readPendingPin(home: string): Promise<PendingPin | null> {

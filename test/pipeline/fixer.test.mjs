@@ -6,6 +6,9 @@ import test from 'node:test';
 
 import { openInbox } from '../../runtime/inbox.ts';
 import { issueBranchName, reviewJournalId, runImplementerPullRequest } from '../../runtime/pipeline.ts';
+import { runLaneCycle } from '../../runtime/lanes.ts';
+import { defaultProjectConfig } from '../../runtime/project-config.ts';
+import { emptyState } from '../../runtime/registry.ts';
 
 const SETTINGS = {
   version: 1,
@@ -234,4 +237,102 @@ test('fixer rounds stop at acceptanceRounds and label rt:blocked once', async (t
   await runImplementerPullRequest(ctx, issueNumber);
   assert.equal(state.spawns, 1);
   assert.equal(state.comments.length, 1);
+});
+
+test('fixer prompt redacts secrets and sensitive paths from persisted lastFailure.excerpt', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'rt-fixer-redact-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const state = emptyState(1);
+  const config = defaultProjectConfig();
+  config.checkCommand = '';
+  config.lanes = 1;
+  config.maxFixRounds = 2;
+  config.requiredChecks = ['ci'];
+  config.sensitivePaths = ['.env'];
+  for (const name of ['implementer', 'reviewer', 'fixer', 'splitter']) {
+    config.roles[name] = { harness: 'command', model: 'fake-model', command: 'fake-harness', effort: 'low' };
+  }
+
+  const issue = {
+    number: 93,
+    title: 'Redact persisted failure',
+    body: 'Fix safely.',
+    labels: ['rt:go', 'rt:wip'],
+    state: 'open',
+    createdAt: '2026-12-11T00:00:00.000Z',
+  };
+  state.lanes[0] = {
+    ...state.lanes[0],
+    issue: 93,
+    title: issue.title,
+    stage: 'fix',
+    fixRound: 1,
+    failedRounds: 0,
+    startedAt: '2026-12-11T00:00:00.000Z',
+    pr: null,
+    head: OLD_HEAD,
+    reviewedHead: null,
+    lastFailure: {
+      stage: 'local-check',
+      kind: 'local-check',
+      excerpt: `AssertionError: failed check\n${'ghp_'}SECRETTOKEN999\ndiff --git a/.env b/.env\n+SECRET_KEY=hunter2\n`,
+      head: OLD_HEAD,
+      at: '2026-12-11T00:00:00.000Z',
+    },
+  };
+
+  const prompts = [];
+  let openedPull = false;
+  const forge = {
+    async listIssues() { return [issue]; },
+    async addLabels() {},
+    async removeLabels() {},
+    async comment() {},
+    async listComments() { return []; },
+    async closeIssue() {},
+    async findPull() {
+      if (!openedPull) return null;
+      return { number: 94, branch: 'rt/93', headSha: NEW_HEAD, merged: false, body: 'Closes #93\n' };
+    },
+    async openPull() { openedPull = true; return { number: 94 }; },
+    async checks() { return [{ name: 'ci', status: 'queued', conclusion: null, runId: 'ci-1' }]; },
+    async failedLog() { return ''; },
+    async merge() {},
+    async defaultBranch() { return 'main'; },
+    async defaultHead() { return 'sha-main'; },
+    async createIssue() { throw new Error('unexpected createIssue'); },
+    async diff() { return ''; },
+  };
+  const git = {
+    async ensureWorktree() { return root; },
+    async head() { return NEW_HEAD; },
+    async ahead() { return true; },
+    async changedFiles() { return []; },
+    async commitAll() { return NEW_HEAD; },
+    async diff() { return 'diff --git a/a.ts b/a.ts\n+ok\n'; },
+    async pushLane() {},
+    async updateFromDefault() { return { status: 'clean', head: NEW_HEAD }; },
+  };
+  const spawn = (_command, _args, options = {}) => {
+    prompts.push(options.env.ROUNDTABLE_PROMPT);
+    const handle = {
+      stdout: { on(event, fn) { if (event === 'data') handle.onOut = fn; } },
+      stderr: { on() {} },
+      on(event, fn) { if (event === 'close') handle.onClose = fn; },
+      kill() {},
+    };
+    queueMicrotask(() => {
+      handle.onOut?.(Buffer.from(JSON.stringify(roleResult({ verdict: null }))));
+      handle.onClose?.(0, null);
+    });
+    return handle;
+  };
+
+  await runLaneCycle({ config, forge, git, spawn, state, save: async () => {} });
+
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /AssertionError: failed check/);
+  assert.doesNotMatch(prompts[0], /hunter2/);
+  assert.doesNotMatch(prompts[0], new RegExp(`${'ghp_'}SECRETTOKEN999`));
 });

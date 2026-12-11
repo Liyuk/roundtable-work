@@ -15,9 +15,9 @@ import {
   ROLE_RESULT_CONTRACT,
   runWithPolicy,
 } from '../../runtime/harness.ts';
-import { listedPaths, pullRequestBody } from '../../runtime/lanes.ts';
+import { listedPaths, pullRequestBody, runLaneCycle } from '../../runtime/lanes.ts';
 import { loadProjectConfig, defaultProjectConfig } from '../../runtime/project-config.ts';
-import { writePendingPin } from '../../runtime/registry.ts';
+import { appendRunReceipt, emptyState, projectDir, writePendingPin } from '../../runtime/registry.ts';
 import { childBody, splitOpenRequirements } from '../../runtime/split.ts';
 import { main } from '../../runtime/cli.ts';
 import { recordSupervisedStart, readActiveSha, writeActiveSha, writePreviousSha } from '../../runtime/upgrade.ts';
@@ -367,4 +367,391 @@ test('a pin that fails its start budget rolls back and reports the merged issue'
   assert.equal(seen[0].issue, 11);
   assert.equal(await readActiveSha(releases), 'aaaa');
   rmSync(home, { recursive: true, force: true });
+});
+
+function makeHarnessConfig(overrides = {}) {
+  const config = defaultProjectConfig();
+  config.checkCommand = '';
+  config.lanes = 1;
+  config.maxFixRounds = 3;
+  config.checkTimeoutSec = 600;
+  config.requiredChecks = ['ci'];
+  for (const name of ['implementer', 'reviewer', 'fixer', 'splitter']) {
+    config.roles[name] = { harness: 'command', model: 'fake-model', command: 'fake-harness', effort: 'low' };
+  }
+  return { ...config, ...overrides };
+}
+
+test('lane in fix stage with persisted lastFailure passes saved excerpt to fixer in a fresh runLaneCycle', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'rt-last-failure-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const state = emptyState(1);
+  const config = makeHarnessConfig();
+  const issue = {
+    number: 1029,
+    title: 'Persist failure context',
+    body: 'Fix the failing check.',
+    labels: ['rt:go', 'rt:wip'],
+    state: 'open',
+    createdAt: '2026-12-11T00:00:00.000Z',
+  };
+  state.lanes[0] = {
+    ...state.lanes[0],
+    issue: 1029,
+    title: issue.title,
+    stage: 'fix',
+    fixRound: 1,
+    failedRounds: 0,
+    startedAt: '2026-12-11T00:00:00.000Z',
+    pr: null,
+    head: 'sha-before',
+    reviewedHead: null,
+    lastFailure: {
+      stage: 'local-check',
+      kind: 'local-check',
+      excerpt: 'AssertionError: expected 42 to equal 43',
+      head: 'sha-before',
+      at: '2026-12-11T00:00:00.000Z',
+    },
+  };
+
+  const prompts = [];
+  let openedPull = false;
+  const forge = {
+    async listIssues() { return [issue]; },
+    async addLabels() {},
+    async removeLabels() {},
+    async comment() {},
+    async listComments() { return []; },
+    async closeIssue() {},
+    async findPull() {
+      if (!openedPull) return null;
+      return { number: 1030, branch: 'rt/1029', headSha: 'sha-fixed', merged: false, body: 'Closes #1029\n' };
+    },
+    async openPull() { openedPull = true; return { number: 1030 }; },
+    async checks() { return [{ name: 'ci', status: 'queued', conclusion: null, runId: 'ci-1' }]; },
+    async failedLog() { return ''; },
+    async merge() {},
+    async defaultBranch() { return 'main'; },
+    async defaultHead() { return 'sha-main'; },
+    async createIssue() { throw new Error('unexpected createIssue'); },
+    async diff() { return ''; },
+  };
+  const git = {
+    async ensureWorktree() { return root; },
+    async head() { return 'sha-fixed'; },
+    async ahead() { return true; },
+    async changedFiles() { return []; },
+    async commitAll() { return 'sha-fixed'; },
+    async diff() { return 'diff --git a/a.ts b/a.ts\n+ok\n'; },
+    async pushLane() {},
+    async updateFromDefault() { return { status: 'clean', head: 'sha-fixed' }; },
+  };
+  const spawn = fakeSpawn((call) => {
+    prompts.push(call.options.env.ROUNDTABLE_PROMPT);
+    return { code: 0, stdout: JSON.stringify(okResult().structured_output) };
+  });
+
+  await runLaneCycle({ config, forge, git, spawn, state, save: async () => {} });
+
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /AssertionError: expected 42 to equal 43/);
+});
+
+test('reconcile() of an open PR with red CI and fixRound > 0 passes failed-check summary to fixer', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'rt-reconcile-red-'));
+  const home = mkdtempSync(join(tmpdir(), 'rt-reconcile-home-'));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const state = emptyState(1);
+  const config = makeHarnessConfig();
+  const issue = {
+    number: 1031,
+    title: 'Reconcile red CI',
+    body: 'Fix red CI.',
+    labels: ['rt:go', 'rt:wip'],
+    state: 'open',
+    createdAt: '2026-12-11T00:00:00.000Z',
+  };
+  state.lanes[0] = {
+    ...state.lanes[0],
+    issue: 1031,
+    title: issue.title,
+    stage: 'ci-wait',
+    fixRound: 1,
+    failedRounds: 0,
+    startedAt: '2026-12-11T00:00:00.000Z',
+    pr: 1032,
+    head: 'sha-old',
+    reviewedHead: null,
+  };
+
+  const prompts = [];
+  let headSha = 'sha-old';
+  const forge = {
+    async listIssues() { return [issue]; },
+    async addLabels() {},
+    async removeLabels() {},
+    async comment() {},
+    async listComments() { return []; },
+    async closeIssue() {},
+    async findPull() {
+      return { number: 1032, branch: 'rt/1031', headSha, merged: false, body: 'Closes #1031\n' };
+    },
+    async openPull() { throw new Error('unexpected openPull'); },
+    async checks(sha) {
+      if (sha === 'sha-old') return [{ name: 'ci', status: 'completed', conclusion: 'failure', runId: 'run-red-1' }];
+      return [{ name: 'ci', status: 'queued', conclusion: null, runId: 'run-2' }];
+    },
+    async failedLog() {
+      return `${'pass'}word=hunter2\n${'ghp_'}SECRETTOKEN123456\nTypeError: boom at line 9`;
+    },
+    async merge() {},
+    async defaultBranch() { return 'main'; },
+    async defaultHead() { return 'sha-main'; },
+    async createIssue() { throw new Error('unexpected createIssue'); },
+    async diff() { return ''; },
+  };
+  const git = {
+    async ensureWorktree() { return root; },
+    async head() { return headSha; },
+    async ahead() { return true; },
+    async changedFiles() { return []; },
+    async commitAll() { headSha = 'sha-fixed'; return headSha; },
+    async diff() { return 'diff --git a/a.ts b/a.ts\n+ok\n'; },
+    async pushLane() {},
+    async updateFromDefault() { return { status: 'clean', head: headSha }; },
+  };
+  const spawn = fakeSpawn((call) => {
+    prompts.push(call.options.env.ROUNDTABLE_PROMPT);
+    return { code: 0, stdout: JSON.stringify(okResult().structured_output) };
+  });
+
+  await runLaneCycle({
+    config,
+    forge,
+    git,
+    spawn,
+    state,
+    save: async () => {},
+    home,
+    slug: 'acme__widget',
+  });
+
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /TypeError: boom at line 9/);
+  assert.doesNotMatch(prompts[0], /hunter2/);
+  assert.doesNotMatch(prompts[0], new RegExp(`${'ghp_'}SECRETTOKEN123456`));
+  const runsText = readFileSync(join(projectDir(home, 'acme__widget'), 'logs', 'runs.jsonl'), 'utf8');
+  assert.doesNotMatch(runsText, /hunter2/);
+  assert.doesNotMatch(runsText, new RegExp(`${'ghp_'}SECRETTOKEN123456`));
+});
+
+test('runs.jsonl records implement, local-check, fix, review receipts and timeout block reason', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'rt-receipts-ws-'));
+  const home = mkdtempSync(join(tmpdir(), 'rt-receipts-home-'));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const config = makeHarnessConfig({ checkCommand: 'fake-check' });
+  const issue = {
+    number: 1033,
+    title: 'Receipt lifecycle',
+    body: 'Track all receipts.',
+    labels: ['rt:go'],
+    state: 'open',
+    createdAt: '2026-12-11T00:00:00.000Z',
+  };
+  const state = emptyState(1);
+
+  let clock = Date.parse('2026-12-11T00:00:00.000Z');
+  const now = () => {
+    clock += 25;
+    return clock;
+  };
+
+  let currentHead = 'sha-base';
+  let prOpened = false;
+  let prMerged = false;
+  const comments = [];
+  const forge = {
+    async listIssues() { return [issue]; },
+    async addLabels(_n, labels) { for (const l of labels) if (!issue.labels.includes(l)) issue.labels.push(l); },
+    async removeLabels(_n, labels) { issue.labels = issue.labels.filter((l) => !labels.includes(l)); },
+    async comment(_n, body) { comments.push(body); },
+    async listComments() { return []; },
+    async closeIssue() {},
+    async findPull() {
+      if (!prOpened) return null;
+      return {
+        number: 1034,
+        branch: 'rt/1033',
+        headSha: currentHead,
+        merged: prMerged,
+        body: 'Closes #1033\n',
+        mergeable: 'MERGEABLE',
+        mergeStateStatus: 'CLEAN',
+      };
+    },
+    async openPull() { prOpened = true; return { number: 1034 }; },
+    async checks() { return [{ name: 'ci', status: 'completed', conclusion: 'success', runId: 'ci-1' }]; },
+    async failedLog() { return ''; },
+    async merge() { prMerged = true; issue.state = 'closed'; },
+    async defaultBranch() { return 'main'; },
+    async defaultHead() { return 'sha-main'; },
+    async createIssue() { throw new Error('unexpected createIssue'); },
+    async diff() { return 'diff --git a/a.ts b/a.ts\n+ok\n'; },
+  };
+  const git = {
+    async ensureWorktree() { return root; },
+    async head() { return currentHead; },
+    async ahead() { return currentHead !== 'sha-base'; },
+    async changedFiles() { return []; },
+    async commitAll(_wt, msg) {
+      currentHead = msg.includes('fix') ? 'sha-fix' : 'sha-impl';
+      return currentHead;
+    },
+    async diff() { return 'diff --git a/a.ts b/a.ts\n+ok\n'; },
+    async pushLane() {},
+    async updateFromDefault() { return { status: 'clean', head: currentHead }; },
+  };
+
+  let stepNum = 0;
+  const spawn = fakeSpawn((call) => {
+    stepNum += 1;
+    if (call.command === 'sh') {
+      // First local-check fails with secret in output, second passes
+      const firstCheck = stepNum === 3;
+      return firstCheck
+        ? { code: 2, stdout: `${'Bearer'} super-secret-token\ntest failed`, stderr: '' }
+        : { code: 0, stdout: 'ok', stderr: '' };
+    }
+    const prompt = call.options.env.ROUNDTABLE_PROMPT;
+    if (prompt.startsWith('Role: implementer') && stepNum === 1) {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          ...okResult().structured_output,
+          runId: 'impl-fail',
+          status: 'error',
+          verdict: null,
+          evidence: [`${'sk-'}secretvalue12345 failed`],
+        }),
+      };
+    }
+    if (prompt.startsWith('Role: implementer')) {
+      return { code: 0, stdout: JSON.stringify({ ...okResult().structured_output, runId: 'impl-ok', verdict: null }) };
+    }
+    if (prompt.startsWith('Role: fixer')) {
+      return { code: 0, stdout: JSON.stringify({ ...okResult().structured_output, runId: 'fix-ok', verdict: null }) };
+    }
+    return { code: 0, stdout: JSON.stringify({ ...okResult().structured_output, runId: 'rev-ok', verdict: 'pass' }) };
+  });
+
+  // Cycle 1: implementer errors -> pauses
+  await runLaneCycle({ config, forge, git, spawn, state, save: async () => {}, now, home, slug: 'acme__widget' });
+  assert.equal(state.lanes[0].lastFailure?.stage, 'implement');
+  assert.equal(state.lanes[0].lastFailure?.kind, 'error');
+
+  // Cycle 2: implementer ok -> local-check fails -> fixer ok -> local-check ok -> PR -> CI green -> review pass -> merge -> release
+  await runLaneCycle({ config, forge, git, spawn, state, save: async () => {}, now, home, slug: 'acme__widget' });
+  assert.equal(state.lanes[0].lastFailure, undefined);
+
+  const lines = readFileSync(join(projectDir(home, 'acme__widget'), 'logs', 'runs.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.equal(lines.length, 6);
+  assert.deepEqual(
+    lines.map((row) => [row.stage, row.role, row.status, row.headBefore, row.headAfter, row.checkExit]),
+    [
+      ['implement', 'implementer', 'error', 'sha-base', 'sha-base', null],
+      ['implement', 'implementer', 'ok', 'sha-base', 'sha-impl', null],
+      ['local-check', 'local-check', 'error', 'sha-impl', 'sha-impl', 2],
+      ['fix', 'fixer', 'ok', 'sha-impl', 'sha-fix', null],
+      ['local-check', 'local-check', 'ok', 'sha-fix', 'sha-fix', 0],
+      ['review', 'reviewer', 'ok', 'sha-fix', 'sha-fix', null],
+    ],
+  );
+  for (const row of lines) {
+    assert.equal(typeof row.durationMs, 'number');
+    assert.ok(row.durationMs >= 0);
+    assert.ok(row.excerpt.length <= 500);
+    assert.equal(row.slug, 'acme__widget');
+    assert.equal(row.issue, 1033);
+  }
+  const rawJsonl = readFileSync(join(projectDir(home, 'acme__widget'), 'logs', 'runs.jsonl'), 'utf8');
+  assert.doesNotMatch(rawJsonl, new RegExp(`${'sk-'}secretvalue12345`));
+  assert.doesNotMatch(rawJsonl, /super-secret-token/);
+
+  // Timeout 3 times -> blocked note includes timeout
+  const timeoutIssue = {
+    number: 1035,
+    title: 'Timeout issue',
+    body: 'Times out.',
+    labels: ['rt:go'],
+    state: 'open',
+    createdAt: '2026-12-11T00:00:00.000Z',
+  };
+  const timeoutState = emptyState(1);
+  const timeoutComments = [];
+  const timeoutForge = {
+    ...forge,
+    async listIssues() { return [timeoutIssue]; },
+    async addLabels(_n, labels) { for (const l of labels) if (!timeoutIssue.labels.includes(l)) timeoutIssue.labels.push(l); },
+    async removeLabels(_n, labels) { timeoutIssue.labels = timeoutIssue.labels.filter((l) => !labels.includes(l)); },
+    async comment(_n, body) { timeoutComments.push(body); },
+    async findPull() { return null; },
+  };
+  const timeoutGit = {
+    ...git,
+    async head() { return 'sha-base'; },
+    async ahead() { return false; },
+  };
+  const timeoutSpawn = fakeSpawn(() => ({
+    code: 0,
+    stdout: JSON.stringify({
+      ...okResult().structured_output,
+      runId: 'impl-timeout',
+      status: 'timeout',
+      verdict: null,
+      evidence: ['timed out'],
+    }),
+  }));
+
+  for (let i = 0; i < 3; i += 1) {
+    await runLaneCycle({
+      config,
+      forge: timeoutForge,
+      git: timeoutGit,
+      spawn: timeoutSpawn,
+      state: timeoutState,
+      save: async () => {},
+      now,
+      home,
+      slug: 'acme__timeout',
+    });
+  }
+  assert.equal(timeoutComments.length, 1);
+  assert.match(timeoutComments[0], /^<!-- rt:note -->/);
+  assert.match(timeoutComments[0], /timeout after 600s/);
+  const timeoutRuns = readFileSync(join(projectDir(home, 'acme__timeout'), 'logs', 'runs.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.equal(timeoutRuns.length, 3);
+  assert.ok(timeoutRuns.every((row) => row.status === 'timeout' && row.role === 'implementer' && row.checkExit === null));
+
+  // appendRunReceipt never throws when logs path cannot be created
+  const badHome = mkdtempSync(join(tmpdir(), 'rt-bad-receipt-'));
+  t.after(() => rmSync(badHome, { recursive: true, force: true }));
+  mkdirSync(projectDir(badHome, 'bad__slug'), { recursive: true });
+  writeFileSync(join(projectDir(badHome, 'bad__slug'), 'logs'), 'not-a-directory');
+  await appendRunReceipt(badHome, 'bad__slug', timeoutRuns[0]);
 });
