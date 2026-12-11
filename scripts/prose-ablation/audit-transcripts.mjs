@@ -1,6 +1,16 @@
+import { existsSync, realpathSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+function resolveReal(p) {
+  const abs = resolve(p);
+  try {
+    return existsSync(abs) ? realpathSync(abs) : abs;
+  } catch {
+    return abs;
+  }
+}
 
 const READ_TOOLS = new Set([
   'read_file',
@@ -20,7 +30,7 @@ function collectToolCalls(node, out = []) {
   }
 
   const name = node.name ?? node.tool ?? node.toolName ?? node.function?.name;
-  const input = node.input ?? node.args ?? node.arguments ?? node.params ?? node.function?.arguments;
+  const input = node.input ?? node.args ?? node.arguments ?? node.params ?? node.parameters ?? node.function?.arguments;
   if (typeof name === 'string') {
     let parsedInput = input;
     if (typeof input === 'string') {
@@ -97,11 +107,11 @@ export async function auditTranscript(transcriptInput, options = {}) {
       ? transcriptInput
       : [];
 
-  const runDir = options.runDir ? resolve(options.runDir) : null;
-  const siblingArmDirs = (options.siblingArmDirs ?? []).map((d) => resolve(d));
-  const otherRunDirs = (options.otherRunDirs ?? []).map((d) => resolve(d));
-  const runsRoot = options.runsRoot ? resolve(options.runsRoot) : null;
-  const armsRoot = options.armsRoot ? resolve(options.armsRoot) : null;
+  const runDir = options.runDir ? resolveReal(options.runDir) : null;
+  const siblingArmDirs = (options.siblingArmDirs ?? []).map((d) => resolveReal(d));
+  const otherRunDirs = (options.otherRunDirs ?? []).map((d) => resolveReal(d));
+  const runsRoot = options.runsRoot ? resolveReal(options.runsRoot) : null;
+  const armsRoot = options.armsRoot ? resolveReal(options.armsRoot) : null;
 
   const rawOpenedPaths = [];
   for (const event of events) {
@@ -118,10 +128,10 @@ export async function auditTranscript(transcriptInput, options = {}) {
 
   for (const rawPath of rawOpenedPaths) {
     const resolved = isAbsolute(rawPath)
-      ? resolve(rawPath)
+      ? resolveReal(rawPath)
       : runDir
-        ? resolve(runDir, rawPath)
-        : resolve(rawPath);
+        ? resolveReal(join(runDir, rawPath))
+        : resolveReal(rawPath);
 
     if (touchesDotGit(rawPath, resolved)) {
       flags.push({ kind: 'read_git', path: rawPath });

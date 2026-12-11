@@ -43,7 +43,7 @@ The `roundtable` command (the package bin; from a clone, `bin/roundtable`) is th
 | `roundtable migrate --repo <path>` | Moves an older in-repo `.roundtable/state/` to the external layout |
 | `roundtable skill install [--with-agents]` / `roundtable skill uninstall` | Installs or removes the skill in the user skill directories only |
 
-`roundtable init` creates the loop home and a limits file with detected defaults (existing files are kept). The layout, the project id rules, and migration are described in [SETUP](SETUP.md#config-and-state-roots).
+`roundtable init` creates the loop home and a limits file with detected defaults (existing files are kept).
 
 Installing only writes files. It does not copy `runtime/`, and it does not start any process. Nothing in the repository is changed, so a public repository stays clean.
 
@@ -63,7 +63,7 @@ Then start the harness in the workspace:
 - **Codex**: run `codex` in the workspace; the skill is discovered from `.agents/skills/`. You can also say directly "Read `.agents/skills/roundtable-work/SKILL.md` and follow it to drive this: <goal>".
 - **Other harnesses**: have the agent read `SKILL.md`. Without a sub-session tool, it degrades to a single session and labels the review as a self-check.
 
-For first use, we suggest saying "Use roundtable-work to configure the team" so the agent checks the harness's capabilities and fills in `policy.md`. For the full installation, configuration, and acceptance instructions, see [SETUP](SETUP.md).
+For first use, we suggest saying "Use roundtable-work to configure the team" so the agent checks the harness's capabilities and fills in `policy.md`.
 
 To try it inside this repository: run `npm run setup -- --target .` (the generated `.claude/`, `.agents/`, and `.roundtable/` files are not under version control).
 
@@ -72,8 +72,8 @@ To try it inside this repository: run `npm run setup -- --target .` (the generat
 There is no single shipped configuration file, and no model is set as a default. Configuration lives in three places:
 
 - **Deployment policy** (`.roundtable/policy.md`, `team.md`): authorizations, budget, roles, and stop conditions. They live in the per-project overlay directory outside the repository (`projects/<id>/team.md`, `policy.md` under the config root); an in-repo `.roundtable/` copy is a read-only fallback. You own them; installing never overwrites them. The templates set defaults such as 2 attempts per assignment and 2 review rejection rounds, after which only blocking findings stop the work and the rest are listed in the PR body.
-- **Routing table** (a JSON file passed as `rtd --routing FILE`): maps each role (`chief`, `researcher`, `developer`, `fixer`, `reviewer`, `verifier`, `security`) to a harness, a model, and a tier, for one time window. The example in [17 Model Routing](docs/17-model-routing.md) uses placeholder names; deployments must put in model IDs they have verified.
-- **Environment keys** for the runtime's model router (`RT_ALLOWED_MODELS`, `RT_MODEL`, `RT_REVIEWER_MODEL`, `RT_CROSSCHECK_MODEL`, `RT_DECIDER_MODEL`, and others), listed in [SETUP](SETUP.md#model-and-reviewer-environment-keys). `RT_ALLOWED_MODELS` is required; there is no built-in default.
+- **Routing table** (a JSON file passed as `rtd --routing FILE`): maps each role (`chief`, `researcher`, `developer`, `fixer`, `reviewer`, `verifier`, `security`) to a harness, a model, and a tier, for one time window.
+- **Environment keys** for the runtime's model router (`RT_ALLOWED_MODELS`, `RT_MODEL`, `RT_REVIEWER_MODEL`, `RT_CROSSCHECK_MODEL`, `RT_DECIDER_MODEL`, and others). `RT_ALLOWED_MODELS` is required; there is no built-in default.
 
 Roles and tiers in the routing table are the only routing source for prompts. Model names that appear in older practice records are not configuration.
 
@@ -99,8 +99,6 @@ These steps are implemented in the experimental runtime (below). They run only w
 - **Auto-claim and recovery**: a claim is the `rt:running` label plus the `<!-- rt:claim -->` marker, guarded by a per-issue lock with a time-to-live. Stale claims are recovered.
 - **Parallel work**: `--workers N` (default 2) runs issues in parallel, each with its own lock and, in GitHub runs, its own worktree. Work on the same series or with dependencies is not run in parallel.
 
-Each part is described in more detail in [operator guide](docs/operator-guide.md).
-
 ## Installable skill and experimental runtime
 
 These are two different things. Only the first is installed by default.
@@ -121,10 +119,10 @@ node runtime/rtd.mjs --work-root <work-root> --github --repo <owner/repo> --repo
 - It needs a **trusted handler module** (operator code that performs each phase through a harness) and a **providers module** (gate, GitHub, and git providers). Neither is confined to the work root. A GitHub run needs the `gh` login on the host and `--routing`.
 - It needs an **external wake**: something outside `rtd` (a scheduler, a timer, or an operator) must run it again. Nothing in this repository schedules it.
 - **Install does not start a daemon.** The systemd units in `deploy/systemd/` are templates. They are not installed or enabled by any script, and `rtd.service` has no `[Install]` section. The owner replaces every `<placeholder>`, then enables the unit.
-- **Daemon state path.** For an external layout the daemon's work root is the anchor `<state base>/projects/<projectId>/`, with state in `state/` and service logs in `logs/`. A legacy in-repo layout uses `<repo>/.roundtable/state/` and `<repo>/.roundtable/logs/`. See [SETUP.md](SETUP.md#daemon-state-path-and-service-logs).
+- **Daemon state path.** For an external layout the daemon's work root is the anchor `<state base>/projects/<projectId>/`, with state in `state/` and service logs in `logs/`. A legacy in-repo layout uses `<repo>/.roundtable/state/` and `<repo>/.roundtable/logs/`.
 - Shadow mode is the default for GitHub runs. Add `--live` only for intended writes.
 
-**Not a default promise.** The following are unverified, unwired, or owner-only, and should not be relied on: background wake-up after a turn ends; the heartbeat producer; rollback to a release that already exists (the CLI points `current` only at a newly exported commit); resuming a Codex session by stored id; event-driven intake (`outbox`, event timers, and event inbox modules are not wired into `rtd`); and any release tag, host cut-over, or lingering setting, which are owner steps. [Operator guide](docs/operator-guide.md) lists what the code does and does not do, and [supervisor](docs/supervisor.md) describes the heartbeat.
+**Not a default promise.** The following are unverified, unwired, or owner-only, and should not be relied on: background wake-up after a turn ends; the heartbeat producer; rollback to a release that already exists (the CLI points `current` only at a newly exported commit); resuming a Codex session by stored id; event-driven intake (`outbox`, event timers, and event inbox modules are not wired into `rtd`); and any release tag, host cut-over, or lingering setting, which are owner steps.
 
 ## Project contracts
 
@@ -138,10 +136,6 @@ Project contracts and invariants, including the identity-key rules for issues, c
 - Proactive discovery and improvement are allowed, but only with a source, authorization, a budget, deduplication, acceptance criteria, and explicit stop conditions.
 - Reuse the harness's existing capabilities; each piece of work has exactly one authority for scheduling and state.
 
-## Design documents
-
-The [documentation index](docs/README.md) lists all design documents and practice records by topic.
-
 ## Project maintenance
 
-Use Node.js 24 to run `npm ci` and `npm test`: the tests cover the install script and diagnostics, and check local Markdown links and that the skill directory does not link outside itself. `npm run doctor` is a read-only check of Node, Git, and candidate harness commands; add `--target <workspace>` to check the installation result, and `--json` to output machine-readable results. Diagnostics do not check model login and cannot prove that background wake-up or persistent delegation works. For the workflow and how to contribute, see [CONTRIBUTING.md](CONTRIBUTING.md). The project is licensed under the [MIT License](LICENSE).
+Use Node.js 24 to run `npm ci` and `npm test`: the tests cover the install script and diagnostics, and check local Markdown links and that the skill directory does not link outside itself. `npm run doctor` is a read-only check of Node, Git, and candidate harness commands; add `--target <workspace>` to check the installation result, and `--json` to output machine-readable results. Diagnostics do not check model login and cannot prove that background wake-up or persistent delegation works. The project is licensed under the [MIT License](LICENSE).

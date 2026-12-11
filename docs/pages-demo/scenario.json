@@ -337,7 +337,7 @@
       "id": "c12",
       "text": "Contributions use a pull request that links an issue and reports the checks actually run and those not run.",
       "status": "implemented",
-      "evidence": "CONTRIBUTING.md"
+      "evidence": "README.md"
     },
     {
       "id": "c13",

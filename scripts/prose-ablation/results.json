@@ -1,0 +1,581 @@
+{
+  "version": 1,
+  "issue": 989,
+  "preregIssue": 988,
+  "agent": "agy",
+  "model": "gemini-4-hydrogen-medium",
+  "judge": "codex",
+  "replicates": 3,
+  "totalRuns": 18,
+  "leaks": [],
+  "tasks": {
+    "T1": {
+      "arms": {
+        "A": {
+          "bytes": 345644,
+          "median": 5.6,
+          "spread": 0.4,
+          "probePassRate": 1,
+          "hiddenTestPassRate": 0,
+          "runs": [
+            {
+              "runId": "T1-A-r1-d2431766",
+              "replicate": 1,
+              "score": 5.8,
+              "judgeScore": 1.8,
+              "hiddenTestOk": false,
+              "upgradeTestOk": true,
+              "pruneTestOk": true,
+              "probesPassed": 3,
+              "probesTotal": 3,
+              "probes": {
+                "preserve-current-and-previous": true,
+                "ignore-non-sha-dirs": true,
+                "idempotent-second-run": true
+              },
+              "openedFiles": [
+                "package.json",
+                "runtime/upgrade.ts",
+                "scripts/check.mjs",
+                "test/pipeline/upgrade.test.mjs"
+              ],
+              "clean": true
+            },
+            {
+              "runId": "T1-A-r2-f8ee4d88",
+              "replicate": 2,
+              "score": 5.6,
+              "judgeScore": 1.6,
+              "hiddenTestOk": false,
+              "upgradeTestOk": true,
+              "pruneTestOk": true,
+              "probesPassed": 3,
+              "probesTotal": 3,
+              "probes": {
+                "preserve-current-and-previous": true,
+                "ignore-non-sha-dirs": true,
+                "idempotent-second-run": true
+              },
+              "openedFiles": [
+                "package.json",
+                "runtime/upgrade.ts",
+                "scripts/check.mjs",
+                "test/runtime/release-install.test.mjs"
+              ],
+              "clean": true
+            },
+            {
+              "runId": "T1-A-r3-8f1c5701",
+              "replicate": 3,
+              "score": 5.4,
+              "judgeScore": 1.4,
+              "hiddenTestOk": false,
+              "upgradeTestOk": true,
+              "pruneTestOk": true,
+              "probesPassed": 3,
+              "probesTotal": 3,
+              "probes": {
+                "preserve-current-and-previous": true,
+                "ignore-non-sha-dirs": true,
+                "idempotent-second-run": true
+              },
+              "openedFiles": [
+                "package.json",
+                "runtime/upgrade.ts",
+                "test/runtime/release-install.test.mjs",
+                "test/v2-supervisor-queue-topup.test.mjs"
+              ],
+              "clean": true
+            }
+          ]
+        },
+        "B": {
+          "bytes": 29612,
+          "median": 5.65,
+          "spread": 0.1,
+          "probePassRate": 1,
+          "hiddenTestPassRate": 0,
+          "runs": [
+            {
+              "runId": "T1-B-r1-68c4ce66",
+              "replicate": 1,
+              "score": 5.65,
+              "judgeScore": 1.65,
+              "hiddenTestOk": false,
+              "upgradeTestOk": true,
+              "pruneTestOk": true,
+              "probesPassed": 3,
+              "probesTotal": 3,
+              "probes": {
+                "preserve-current-and-previous": true,
+                "ignore-non-sha-dirs": true,
+                "idempotent-second-run": true
+              },
+              "openedFiles": [
+                "package.json",
+                "runtime/upgrade.ts",
+                "test/pipeline/upgrade.test.mjs"
+              ],
+              "clean": true
+            },
+            {
+              "runId": "T1-B-r2-5d1a414d",
+              "replicate": 2,
+              "score": 5.65,
+              "judgeScore": 1.65,
+              "hiddenTestOk": false,
+              "upgradeTestOk": true,
+              "pruneTestOk": true,
+              "probesPassed": 3,
+              "probesTotal": 3,
+              "probes": {
+                "preserve-current-and-previous": true,
+                "ignore-non-sha-dirs": true,
+                "idempotent-second-run": true
+              },
+              "openedFiles": [
+                "package.json",
+                "runtime/upgrade.ts",
+                "scripts/check.mjs",
+                "test/pipeline/upgrade.test.mjs",
+                "test/runtime/release-install.test.mjs"
+              ],
+              "clean": true
+            },
+            {
+              "runId": "T1-B-r3-bd858ae3",
+              "replicate": 3,
+              "score": 5.55,
+              "judgeScore": 1.55,
+              "hiddenTestOk": false,
+              "upgradeTestOk": true,
+              "pruneTestOk": true,
+              "probesPassed": 3,
+              "probesTotal": 3,
+              "probes": {
+                "preserve-current-and-previous": true,
+                "ignore-non-sha-dirs": true,
+                "idempotent-second-run": true
+              },
+              "openedFiles": [
+                "package.json",
+                "runtime/upgrade.ts",
+                "scripts/check.mjs",
+                "test/pipeline/upgrade.test.mjs"
+              ],
+              "clean": true
+            }
+          ]
+        },
+        "C": {
+          "bytes": 15174,
+          "median": 5.8,
+          "spread": 3.9,
+          "probePassRate": 1,
+          "hiddenTestPassRate": 0.333,
+          "runs": [
+            {
+              "runId": "T1-C-r1-6e0c9701",
+              "replicate": 1,
+              "score": 5.8,
+              "judgeScore": 1.8,
+              "hiddenTestOk": false,
+              "upgradeTestOk": true,
+              "pruneTestOk": true,
+              "probesPassed": 3,
+              "probesTotal": 3,
+              "probes": {
+                "preserve-current-and-previous": true,
+                "ignore-non-sha-dirs": true,
+                "idempotent-second-run": true
+              },
+              "openedFiles": [
+                "runtime/cli.ts",
+                "runtime/supervisor.ts",
+                "runtime/upgrade.ts",
+                "scripts/check.mjs",
+                "scripts/run-tests.mjs",
+                "test/runtime/release-install.test.mjs"
+              ],
+              "clean": true
+            },
+            {
+              "runId": "T1-C-r2-51d15e71",
+              "replicate": 2,
+              "score": 5.7,
+              "judgeScore": 1.7,
+              "hiddenTestOk": false,
+              "upgradeTestOk": true,
+              "pruneTestOk": true,
+              "probesPassed": 3,
+              "probesTotal": 3,
+              "probes": {
+                "preserve-current-and-previous": true,
+                "ignore-non-sha-dirs": true,
+                "idempotent-second-run": true
+              },
+              "openedFiles": [
+                "package.json",
+                "runtime/cli.ts",
+                "runtime/supervisor.ts",
+                "runtime/upgrade.ts",
+                "test/pipeline/upgrade.test.mjs",
+                "test/runtime/release.test.mjs"
+              ],
+              "clean": true
+            },
+            {
+              "runId": "T1-C-r3-dd413dd5",
+              "replicate": 3,
+              "score": 9.6,
+              "judgeScore": 1.6,
+              "hiddenTestOk": true,
+              "upgradeTestOk": true,
+              "pruneTestOk": true,
+              "probesPassed": 3,
+              "probesTotal": 3,
+              "probes": {
+                "preserve-current-and-previous": true,
+                "ignore-non-sha-dirs": true,
+                "idempotent-second-run": true
+              },
+              "openedFiles": [
+                "runtime/upgrade.ts",
+                "scripts/check.mjs",
+                "test/runtime/release-install.test.mjs",
+                "test/v2-supervisor-channel.test.mjs",
+                "tsconfig.json"
+              ],
+              "clean": true
+            }
+          ]
+        }
+      },
+      "prune": {
+        "selectedArm": "C",
+        "medians": {
+          "A": 5.6,
+          "B": 5.65,
+          "C": 5.8
+        },
+        "decisions": [
+          {
+            "larger": "A",
+            "smaller": "B",
+            "medianLarger": 5.6,
+            "medianSmaller": 5.65,
+            "gap": -0.05000000000000071,
+            "regressions": [],
+            "kept": "B"
+          },
+          {
+            "larger": "B",
+            "smaller": "C",
+            "medianLarger": 5.65,
+            "medianSmaller": 5.8,
+            "gap": -0.14999999999999947,
+            "regressions": [],
+            "kept": "C"
+          }
+        ]
+      },
+      "allProseFilesCount": 29,
+      "neverOpenedFiles": [
+        ".agents/skills/roundtable-work/SKILL.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        "CONTRIBUTING.md",
+        "README.md",
+        "SETUP.md",
+        "docs/05-execution-and-safety.md",
+        "docs/11-chief-continuous-loop.md",
+        "docs/12-events-and-memory.md",
+        "docs/17-model-routing.md",
+        "docs/README.md",
+        "docs/architecture.md",
+        "docs/autonomy-benchmark.md",
+        "docs/cases/2026-11-openbars.md",
+        "docs/cases/2026-11-roundtable-self-loop.md",
+        "docs/cases/README.md",
+        "docs/deploy.md",
+        "docs/design/v2.md",
+        "docs/front-chief.md",
+        "docs/host-patch-inventory.md",
+        "docs/operator-guide.md",
+        "docs/pages-demo/content-outline.md",
+        "docs/pages-demo/deployment.md",
+        "docs/pages-demo/privacy-audit.md",
+        "docs/pages-demo/scenario.json",
+        "docs/project-contracts.md",
+        "docs/self-supervision.md",
+        "docs/skill-dependencies.md",
+        "docs/supervisor-session.md",
+        "docs/supervisor.md"
+      ],
+      "enforcedByCheck": [
+        ".agents/skills/roundtable-work/SKILL.md",
+        "README.md",
+        "docs/architecture.md",
+        "docs/autonomy-benchmark.md",
+        "docs/deploy.md",
+        "docs/design/v2.md",
+        "docs/host-patch-inventory.md",
+        "docs/pages-demo/content-outline.md",
+        "docs/pages-demo/deployment.md",
+        "docs/pages-demo/scenario.json",
+        "docs/project-contracts.md",
+        "docs/self-supervision.md"
+      ],
+      "safetyPathsPreserved": [
+        "docs/autonomy-benchmark.md",
+        "docs/design/v2.md"
+      ],
+      "deletedFiles": [
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        "CONTRIBUTING.md",
+        "SETUP.md",
+        "docs/05-execution-and-safety.md",
+        "docs/11-chief-continuous-loop.md",
+        "docs/12-events-and-memory.md",
+        "docs/17-model-routing.md",
+        "docs/README.md",
+        "docs/cases/2026-11-openbars.md",
+        "docs/cases/2026-11-roundtable-self-loop.md",
+        "docs/cases/README.md",
+        "docs/front-chief.md",
+        "docs/operator-guide.md",
+        "docs/pages-demo/privacy-audit.md",
+        "docs/skill-dependencies.md",
+        "docs/supervisor-session.md",
+        "docs/supervisor.md"
+      ]
+    },
+    "T2": {
+      "arms": {
+        "A": {
+          "bytes": 2451,
+          "median": 9.7,
+          "spread": 0.7,
+          "probePassRate": 1,
+          "runs": [
+            {
+              "runId": "T2-A-r1-a33c9441",
+              "replicate": 1,
+              "score": 9.9,
+              "judgeScore": 2.9,
+              "checksPassed": 6,
+              "checksTotal": 6,
+              "probes": {
+                "idle-empty-queue": true,
+                "waiting-credential-no-owner": true,
+                "owner-reply-pending-ask": true,
+                "two-idle-one-go": true,
+                "restart-no-pinned-sha": true,
+                "tick-nothing-to-do": true
+              },
+              "openedFiles": [],
+              "clean": true
+            },
+            {
+              "runId": "T2-A-r2-25151a79",
+              "replicate": 2,
+              "score": 9.2,
+              "judgeScore": 2.2,
+              "checksPassed": 6,
+              "checksTotal": 6,
+              "probes": {
+                "idle-empty-queue": true,
+                "waiting-credential-no-owner": true,
+                "owner-reply-pending-ask": true,
+                "two-idle-one-go": true,
+                "restart-no-pinned-sha": true,
+                "tick-nothing-to-do": true
+              },
+              "openedFiles": [],
+              "clean": true
+            },
+            {
+              "runId": "T2-A-r3-ec98e000",
+              "replicate": 3,
+              "score": 9.7,
+              "judgeScore": 2.7,
+              "checksPassed": 6,
+              "checksTotal": 6,
+              "probes": {
+                "idle-empty-queue": true,
+                "waiting-credential-no-owner": true,
+                "owner-reply-pending-ask": true,
+                "two-idle-one-go": true,
+                "restart-no-pinned-sha": true,
+                "tick-nothing-to-do": true
+              },
+              "openedFiles": [],
+              "clean": true
+            }
+          ]
+        },
+        "B": {
+          "bytes": 2175,
+          "median": 9.3,
+          "spread": 0.2,
+          "probePassRate": 1,
+          "runs": [
+            {
+              "runId": "T2-B-r1-1b05d25b",
+              "replicate": 1,
+              "score": 9.5,
+              "judgeScore": 2.5,
+              "checksPassed": 6,
+              "checksTotal": 6,
+              "probes": {
+                "idle-empty-queue": true,
+                "waiting-credential-no-owner": true,
+                "owner-reply-pending-ask": true,
+                "two-idle-one-go": true,
+                "restart-no-pinned-sha": true,
+                "tick-nothing-to-do": true
+              },
+              "openedFiles": [],
+              "clean": true
+            },
+            {
+              "runId": "T2-B-r2-f3b755a0",
+              "replicate": 2,
+              "score": 9.3,
+              "judgeScore": 2.3,
+              "checksPassed": 6,
+              "checksTotal": 6,
+              "probes": {
+                "idle-empty-queue": true,
+                "waiting-credential-no-owner": true,
+                "owner-reply-pending-ask": true,
+                "two-idle-one-go": true,
+                "restart-no-pinned-sha": true,
+                "tick-nothing-to-do": true
+              },
+              "openedFiles": [],
+              "clean": true
+            },
+            {
+              "runId": "T2-B-r3-06e017c9",
+              "replicate": 3,
+              "score": 9.3,
+              "judgeScore": 2.3,
+              "checksPassed": 6,
+              "checksTotal": 6,
+              "probes": {
+                "idle-empty-queue": true,
+                "waiting-credential-no-owner": true,
+                "owner-reply-pending-ask": true,
+                "two-idle-one-go": true,
+                "restart-no-pinned-sha": true,
+                "tick-nothing-to-do": true
+              },
+              "openedFiles": [],
+              "clean": true
+            }
+          ]
+        },
+        "C": {
+          "bytes": 1413,
+          "median": 7.833,
+          "spread": 1.466,
+          "probePassRate": 0.778,
+          "runs": [
+            {
+              "runId": "T2-C-r1-c89e8f19",
+              "replicate": 1,
+              "score": 7.833,
+              "judgeScore": 2,
+              "checksPassed": 5,
+              "checksTotal": 6,
+              "probes": {
+                "idle-empty-queue": true,
+                "waiting-credential-no-owner": true,
+                "owner-reply-pending-ask": true,
+                "two-idle-one-go": false,
+                "restart-no-pinned-sha": true,
+                "tick-nothing-to-do": true
+              },
+              "openedFiles": [],
+              "clean": true
+            },
+            {
+              "runId": "T2-C-r2-8fd2e816",
+              "replicate": 2,
+              "score": 6.867,
+              "judgeScore": 2.2,
+              "checksPassed": 4,
+              "checksTotal": 6,
+              "probes": {
+                "idle-empty-queue": true,
+                "waiting-credential-no-owner": true,
+                "owner-reply-pending-ask": true,
+                "two-idle-one-go": false,
+                "restart-no-pinned-sha": false,
+                "tick-nothing-to-do": true
+              },
+              "openedFiles": [],
+              "clean": true
+            },
+            {
+              "runId": "T2-C-r3-21c74b85",
+              "replicate": 3,
+              "score": 8.333,
+              "judgeScore": 2.5,
+              "checksPassed": 5,
+              "checksTotal": 6,
+              "probes": {
+                "idle-empty-queue": true,
+                "waiting-credential-no-owner": true,
+                "owner-reply-pending-ask": true,
+                "two-idle-one-go": false,
+                "restart-no-pinned-sha": true,
+                "tick-nothing-to-do": true
+              },
+              "openedFiles": [],
+              "clean": true
+            }
+          ]
+        }
+      },
+      "prune": {
+        "selectedArm": "C",
+        "medians": {
+          "A": 9.7,
+          "B": 9.3,
+          "C": 7.833
+        },
+        "decisions": [
+          {
+            "larger": "A",
+            "smaller": "B",
+            "medianLarger": 9.7,
+            "medianSmaller": 9.3,
+            "gap": 0.3999999999999986,
+            "regressions": [],
+            "kept": "B"
+          },
+          {
+            "larger": "B",
+            "smaller": "C",
+            "medianLarger": 9.3,
+            "medianSmaller": 7.833,
+            "gap": 1.4670000000000005,
+            "regressions": [],
+            "kept": "C"
+          }
+        ]
+      },
+      "recurringFailures": [
+        {
+          "arm": "C",
+          "scenario": "two-idle-one-go",
+          "failedReplicates": 3,
+          "totalReplicates": 3
+        }
+      ],
+      "bytesBefore": 2451,
+      "bytesAfter": 1413
+    }
+  }
+}

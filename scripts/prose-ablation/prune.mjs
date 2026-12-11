@@ -1,8 +1,10 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const PREREG_PATH = join(import.meta.dirname, 'prereg.json');
+const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
 
 export function median(values) {
   if (!values.length) return 0;
@@ -88,13 +90,65 @@ export function findUnopenedT1FilesToDelete({
     .sort();
 }
 
+export function checkResultsAgainstPrereg(results, prereg, repoRoot = REPO_ROOT) {
+  const errors = [];
+  if (!results || typeof results !== 'object' || !results.tasks) {
+    return { ok: false, errors: ['results.json must contain a tasks object'] };
+  }
+  for (const task of ['T1', 'T2']) {
+    const taskData = results.tasks[task];
+    if (!taskData || !taskData.arms || !taskData.prune) {
+      errors.push(`missing tasks.${task}.arms or tasks.${task}.prune`);
+      continue;
+    }
+    const armRuns = {};
+    for (const arm of prereg.pruneRule.armsOrder ?? ['A', 'B', 'C']) {
+      armRuns[arm] = (taskData.arms[arm]?.runs ?? []).map((r) => ({
+        score: r.score,
+        probes: r.probes ?? {},
+      }));
+    }
+    const recomputed = selectArmByPruneRule(armRuns, prereg.pruneRule);
+    if (recomputed.selectedArm !== taskData.prune.selectedArm) {
+      errors.push(`${task}: selectedArm ${taskData.prune.selectedArm} != recomputed ${recomputed.selectedArm}`);
+    }
+    for (const arm of prereg.pruneRule.armsOrder ?? ['A', 'B', 'C']) {
+      if (Math.abs((recomputed.medians[arm] ?? 0) - (taskData.arms[arm]?.median ?? 0)) > 1e-3) {
+        errors.push(`${task}.${arm}: median ${taskData.arms[arm]?.median} != recomputed ${recomputed.medians[arm]}`);
+      }
+    }
+  }
+  const t1 = results.tasks.T1;
+  if (t1) {
+    for (const deleted of t1.deletedFiles ?? []) {
+      if (existsSync(join(repoRoot, deleted))) {
+        errors.push(`deleted file still exists: ${deleted}`);
+      }
+    }
+    for (const safe of t1.safetyPathsPreserved ?? []) {
+      if (!existsSync(join(repoRoot, safe))) {
+        errors.push(`safety path missing: ${safe}`);
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const resultsPath = process.argv[2];
+  const checkMode = process.argv.includes('--check');
+  const args = process.argv.slice(2).filter((a) => a !== '--check');
+  const resultsPath = args[0];
   if (!resultsPath) {
-    console.error('Usage: node scripts/prose-ablation/prune.mjs <scores.json>');
+    console.error('Usage: node scripts/prose-ablation/prune.mjs [--check] <scores.json>');
     process.exit(1);
   }
   const prereg = JSON.parse(await readFile(PREREG_PATH, 'utf8'));
-  const scores = JSON.parse(await readFile(resultsPath, 'utf8'));
-  console.log(JSON.stringify(selectArmByPruneRule(scores, prereg.pruneRule), null, 2));
+  const data = JSON.parse(await readFile(resultsPath, 'utf8'));
+  if (checkMode) {
+    const check = checkResultsAgainstPrereg(data, prereg);
+    console.log(JSON.stringify(check, null, 2));
+    if (!check.ok) process.exit(1);
+  } else {
+    console.log(JSON.stringify(selectArmByPruneRule(data, prereg.pruneRule), null, 2));
+  }
 }

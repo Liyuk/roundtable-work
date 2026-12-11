@@ -194,9 +194,10 @@ test('deliverSupervisorWake includes Queue status when idleLanes > queuedRtGoCou
   }
 });
 
-test('supervisor-session.md instructs queue top-up when idleLanes > queuedRtGoCount', async () => {
+test('supervisor-session.md lists directive format and action types', async () => {
   const prompt = await loadSupervisorRolePrompt();
-  assert.match(prompt, /idleLanes > queuedRtGoCount/);
-  assert.match(prompt, /capped at 3 new `rt:go` total per wake/);
-  assert.match(prompt, /Files:/);
+  assert.match(prompt, /roundtable-directives/);
+  assert.match(prompt, /"type":"split"/);
+  assert.match(prompt, /"type":"create"/);
+  assert.match(prompt, /"type":"promote"/);
 });

@@ -11,7 +11,6 @@ const demoDir = join(root, 'docs', 'pages-demo');
 const paths = {
   outline: join(demoDir, 'content-outline.md'),
   scenario: join(demoDir, 'scenario.json'),
-  audit: join(demoDir, 'privacy-audit.md'),
 };
 const read = (p) => readFileSync(p, 'utf8');
 const walk = (dir) => readdirSync(dir, { withFileTypes: true })
@@ -57,10 +56,10 @@ const VERDICT_VALUES = ['通过', '打回', '阻塞'];
 const VERDICT_TRIPLE = '审查结论：通过 | 打回 | 阻塞';
 const VERDICT_RE = /审查结论：(?:通过 \| 打回 \| 阻塞|通过|打回|阻塞)/g;
 
-test('the three content docs exist and nothing else lives in docs/pages-demo except the deployment guide', () => {
+test('the content docs exist and nothing else lives in docs/pages-demo except the deployment guide', () => {
   for (const p of Object.values(paths)) assert.ok(existsSync(p), `${rel(p)} is missing`);
   const files = walk(demoDir).map((p) => relative(demoDir, p)).sort();
-  assert.deepEqual(files, ['content-outline.md', 'deployment.md', 'privacy-audit.md', 'scenario.json']);
+  assert.deepEqual(files, ['content-outline.md', 'deployment.md', 'scenario.json']);
 });
 
 test('scenario.json matches the schema', () => {
@@ -178,13 +177,6 @@ test('the outline has the required sections and a table whose evidence paths exi
   assert.ok(rows.some((r) => /\|\s*Not implemented; not claimed\s*\|/.test(r)), 'a "Not implemented; not claimed" row is required');
 });
 
-test('privacy audit has a checklist with commands, exit codes and a claims audit', () => {
-  const text = read(paths.audit);
-  for (const h of [/^## .*Checklist/m, /^## .*Claims audit/m, /^## .*Quoted phrases/m, /^## .*Limits of this audit/m]) assert.match(text, h);
-  assert.match(text, /```/);
-  assert.match(text, /Exit code/i);
-});
-
 test('no forbidden data patterns appear anywhere under docs/pages-demo', () => {
   const files = walk(demoDir);
   assert.ok(files.length >= 3);
@@ -222,11 +214,8 @@ test('no availability or recovery promises (see the phrase rule at the top of th
     const allowed = (relaxed.has(path) || path.startsWith('$.limits[')) && NEGATION.test(str);
     assert.ok(allowed, `scenario.json ${path} uses a promise phrase (${hit}) outside a negated disclaimer or limit`);
   }
-  for (const file of [paths.outline, paths.audit]) {
-    let inQuoted = false;
+  for (const file of [paths.outline]) {
     read(file).split('\n').forEach((line, i) => {
-      if (/^## /.test(line)) inQuoted = file === paths.audit && /^## .*Quoted phrases/.test(line);
-      if (inQuoted) return;
       const hit = PROMISE_PHRASES.find((re) => re.test(line));
       if (hit) assert.ok(NEGATION.test(line), `${rel(file)}:${i + 1} uses a promise phrase (${hit}) without a negation`);
     });
