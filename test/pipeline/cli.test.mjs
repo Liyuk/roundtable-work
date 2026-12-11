@@ -66,9 +66,22 @@ function pinLayout(t) {
   return { workspace, entryPath, pathEntries: [grokBin] };
 }
 
-test('the v2 bin does not launch runtime/lib/cli.mjs', () => {
+test('the v2 bin and cli do not import runtime/lib/cli.mjs', () => {
   const source = readFileSync(BIN, 'utf8');
   assert.doesNotMatch(source, /cli\.mjs/);
+  const cliSource = readFileSync(join(repoRoot, 'runtime/cli.ts'), 'utf8');
+  assert.doesNotMatch(cliSource, /import\s*\(\s*['"]\.\/lib\/cli\.mjs['"]\s*\)/);
+});
+
+test('unknown command prints v2 usage and exits non-zero without legacy fallback', async () => {
+  const err = [];
+  const code = await main(['unknown-legacy-command'], {
+    stderr: { write: (text) => err.push(text) },
+  });
+  assert.equal(code, 2);
+  const output = err.join('');
+  assert.match(output, /roundtable: unknown command: unknown-legacy-command/);
+  assert.match(output, /usage: roundtable <command>/);
 });
 
 test('rendered systemd unit uses on-failure restart, hourly burst of five, and skips exit 78', async () => {
