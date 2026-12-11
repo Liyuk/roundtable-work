@@ -4,7 +4,7 @@ sensitivePaths:
   - .env
   - credentials.json
 requiredChecks:
-  - check
+  - check (ubuntu-latest)
 pinAfterMerge: true
 fallbackModel: gemini-4-neon-medium
 escalationModel: gemini-4-neon-high
