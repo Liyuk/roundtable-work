@@ -696,18 +696,32 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     const issue = await needIssue(lane);
     if (!issue || lane.pr == null) return 'stop';
     const diff = redactDiff(await forge.diff(lane.pr), config.sensitivePaths);
-    const outcome = await runWithPolicy(harnessFor('reviewer'), {
-      role: 'reviewer',
-      prompt: promptFor('reviewer', issue, `Review this diff. Reply with verdict pass or reject.\n\n${diff}`),
-      worktree: await worktreeFor(lane),
-      write: false,
-      model: config.roles.reviewer.model,
-      effort: config.roles.reviewer.effort,
-      timeoutSec: config.checkTimeoutSec,
-    }, { fallbackModel: config.fallbackModel, escalationModel: config.escalationModel, failedRounds: lane.failedRounds });
-    await remember(lane, 'review', outcome);
+    const worktree = await worktreeFor(lane);
+    const runReviewer = async () => {
+      const outcome = await runWithPolicy(harnessFor('reviewer'), {
+        role: 'reviewer',
+        prompt: promptFor('reviewer', issue, `Review this diff. Reply with verdict pass or reject.\n\n${diff}`),
+        worktree,
+        write: false,
+        model: config.roles.reviewer.model,
+        effort: config.roles.reviewer.effort,
+        timeoutSec: config.checkTimeoutSec,
+      }, { fallbackModel: config.fallbackModel, escalationModel: config.escalationModel, failedRounds: lane.failedRounds });
+      await remember(lane, 'review', outcome);
+      return outcome;
+    };
+    const isEmptyReject = (outcome: HarnessOutcome): boolean =>
+      outcome.result.status === 'ok'
+      && outcome.result.verdict === 'reject'
+      && !outcome.result.evidence.some((line) => line.trim().length > 0);
+    let outcome = await runReviewer();
+    if (isEmptyReject(outcome)) outcome = await runReviewer();
     if (outcome.result.status !== 'ok' || outcome.result.verdict === 'block') {
       await blockLane(lane, outcome.result.verdict === 'block' ? 'reviewer blocked' : 'reviewer failed');
+      return 'stop';
+    }
+    if (isEmptyReject(outcome)) {
+      await blockLane(lane, 'reviewer rejected without evidence');
       return 'stop';
     }
     if (outcome.result.verdict !== 'pass' || (lane.writerRunId && outcome.result.runId === lane.writerRunId)) {
