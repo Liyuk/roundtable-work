@@ -86,7 +86,7 @@ test('doctor prints the layer, config, harness and state lines and writes nothin
   assert.match(r.stdout, /^HARNESS table=shipped /m);
   assert.match(r.stdout, /^STATE /m);
   assert.doesNotMatch(r.stdout, /\b99\b/);
-  assert.deepEqual(await tree(s.base), before);
+  assert.deepEqual(stableTree(await tree(s.base)), stableTree(before));
 });
 
 test('skill install writes only under --skill-root and uninstall removes exactly that', async (t) => {
