@@ -55,7 +55,7 @@ test('boundReviewDiff collapses deleted-file hunks when diff exceeds limit', () 
 });
 
 test('boundReviewDiff truncates oversized non-deleted diffs and multi-byte UTF-8 within maxBytes', () => {
-  const bigAdded = modifiedFileDiff('src/generated.ts', 3000, '你');
+  const bigAdded = modifiedFileDiff('src/generated.ts', 3000, '€');
   assert.ok(Buffer.byteLength(bigAdded, 'utf8') > MAX_REVIEW_DIFF_BYTES);
 
   const bounded = boundReviewDiff(bigAdded);
