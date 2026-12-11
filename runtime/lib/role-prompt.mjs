@@ -6,7 +6,6 @@ import { recallBlock } from './precedent-recall.mjs';
 
 const ROLE_FILES = new Map([
   ['chief', new URL('../../.agents/skills/roundtable-work/prompts/roles/chief.md', import.meta.url)],
-  ['supervisor', new URL('../prompts/supervisor.md', import.meta.url)],
 ]);
 
 /** Instruction text for `role` with matching directory rules and recalled precedents appended, plus the recalled precedent IDs. Unknown roles throw TypeError. */

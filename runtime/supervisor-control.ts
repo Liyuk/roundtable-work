@@ -46,6 +46,58 @@ export type SupervisorAction =
   | { type: 'upgrade'; sha: string; checkout?: string }
   | { type: 'restart' };
 
+export type DirectiveMeta = {
+  shape: string;
+  summary: string;
+};
+
+export const DIRECTIVES = {
+  advance: {
+    shape: '{"type":"advance"}',
+    summary: 'run one lane cycle (claim, check, review, merge)',
+  },
+  hold: {
+    shape: '{"type":"hold","reason":"..."}',
+    summary: 'do not run a lane cycle this turn',
+  },
+  unblock: {
+    shape: '{"type":"unblock","issue":123,"reply":"...","by":"owner"}',
+    summary: 'resume lane with owner or owner-proxy reply',
+  },
+  block: {
+    shape: '{"type":"block","issue":123,"reply":"...","by":"owner"}',
+    summary: 'keep lane parked and mirror rt:blocked',
+  },
+  split: {
+    shape: '{"type":"split","issue":123,"children":[{"title":"...","body":"...","files":["path"],"acceptance":"..."}]}',
+    summary: 'split parent issue into rt:go child issues',
+  },
+  create: {
+    shape: '{"type":"create","title":"...","body":"...","files":["path"],"acceptance":"..."}',
+    summary: 'create standalone rt:go feature or bug issue',
+  },
+  promote: {
+    shape: '{"type":"promote","issue":123}',
+    summary: 'add rt:go to an existing open feature issue',
+  },
+  close: {
+    shape: '{"type":"close","issue":123,"reason":"..."}',
+    summary: 'comment reason and close superseded/completed open issue',
+  },
+  remember: {
+    shape: '{"type":"remember","note":"..."}',
+    summary: 'persist durable note to memory.md across sessions',
+  },
+  upgrade: {
+    shape: '{"type":"upgrade","sha":"<commit>","checkout":"<repo>"}',
+    summary: 'install pin after pinAfterMerge merge when idle',
+  },
+  restart: {
+    shape: '{"type":"restart"}',
+    summary: 'exit wrapper so launchd starts the new pin',
+  },
+} as const satisfies Record<SupervisorAction['type'], DirectiveMeta>;
+
 export type ControlEvent = {
   id: string;
   kind: string;
@@ -172,6 +224,7 @@ export function parseSupervisorDirectives(text: string): SupervisorAction[] {
 function normalizeAction(item: unknown): SupervisorAction | null {
   if (!item || typeof item !== 'object') return null;
   const row = item as Record<string, unknown>;
+  if (typeof row.type !== 'string' || !Object.hasOwn(DIRECTIVES, row.type)) return null;
   if (row.type === 'advance') return { type: 'advance' };
   if (row.type === 'restart') return { type: 'restart' };
   if (row.type === 'hold') {
@@ -274,7 +327,13 @@ function positiveInt(value: unknown): number | null {
 }
 
 export async function loadSupervisorRolePrompt(): Promise<string> {
-  return readFile(ROLE_URL, 'utf8');
+  const template = await readFile(ROLE_URL, 'utf8');
+  const directives = Object.values(DIRECTIVES)
+    .map((entry) => `- \`${entry.shape}\` — ${entry.summary}.`)
+    .join('\n');
+  return template
+    .replaceAll('{{DIRECTIVES}}', directives)
+    .replaceAll('{{MAX_NEW_GO}}', String(MAX_NEW_GO_PER_WAKE));
 }
 
 export function buildSupervisorPrompt(input: {

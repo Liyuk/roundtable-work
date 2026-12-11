@@ -8,6 +8,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DIRECTIVES } from '../runtime/supervisor-control.ts';
 import { isEntry } from './entry.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -43,9 +44,9 @@ export function parseV2Doc(doc) {
   const stages = stagesMatch ? stagesMatch[1].split('`, `').map((s) => s.replace(/^fix N$/, 'fix')) : [];
   if (stages.length !== 7) throw new Error('docs/design/v2.md: expected 7 lane stages');
 
-  const directivesMatch = /directives in the session reply \(`([^)]+)`\)/.exec(doc);
-  const directives = directivesMatch ? directivesMatch[1].split('`, `') : [];
-  if (directives.length !== 6) throw new Error('docs/design/v2.md: expected 6 supervisor directives');
+  if (!/`DIRECTIVES`/.test(doc)) throw new Error('docs/design/v2.md: expected reference to DIRECTIVES registry');
+  const directives = Object.keys(DIRECTIVES);
+  if (directives.length === 0) throw new Error('runtime/supervisor-control.ts: expected non-empty DIRECTIVES registry');
 
   const roleResultMatch = /type RoleResult = \{([\s\S]*?)\};/.exec(doc);
   if (!roleResultMatch) throw new Error('docs/design/v2.md: missing RoleResult type');
@@ -106,7 +107,7 @@ const GROUPS = [
         badge: 'Persistent Chief',
         kind: 'control',
         summary: 'One persistent Chief agent session per machine that resumes across wakes, retains cross-cycle context, unblocks lanes in-session, and talks directly to the owner.',
-        contract: 'Emits advance, hold, unblock, block, upgrade, or restart directives; never pushes the default branch.',
+        contract: 'Emits directives from the DIRECTIVES registry; never pushes the default branch.',
         refs: ['runtime/supervisor-session.ts', 'runtime/supervisor-control.ts'],
       },
       {

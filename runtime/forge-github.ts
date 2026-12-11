@@ -54,6 +54,11 @@ type RawCheckRun = {
   conclusion: string | null;
   id: number;
   started_at?: string;
+  details_url?: string | null;
+  html_url?: string | null;
+  runner_name?: string | null;
+  steps?: unknown[] | null;
+  steps_count?: number | null;
 };
 
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
@@ -103,18 +108,43 @@ function newerCheckRun(a: RawCheckRun, b: RawCheckRun): boolean {
   return a.id > b.id;
 }
 
+function parseActionsIds(run: Pick<RawCheckRun, 'id' | 'details_url' | 'html_url'>): {
+  workflowRunId?: string;
+  jobId: string;
+} {
+  const url = run.details_url ?? run.html_url ?? '';
+  const workflowRunId = url.match(/\/actions\/runs\/(\d+)/)?.[1];
+  const jobId = url.match(/\/job\/(\d+)/)?.[1] ?? String(run.id);
+  return {
+    ...(workflowRunId ? { workflowRunId } : {}),
+    jobId,
+  };
+}
+
 function dedupeCheckRuns(runs: RawCheckRun[]): ForgeCheckRun[] {
   const byName = new Map<string, RawCheckRun>();
   for (const run of runs) {
     const prev = byName.get(run.name);
     if (!prev || newerCheckRun(run, prev)) byName.set(run.name, run);
   }
-  return [...byName.values()].map((r) => ({
-    name: r.name,
-    status: r.status as ForgeCheckRun['status'],
-    conclusion: r.conclusion as ForgeCheckRun['conclusion'],
-    runId: String(r.id),
-  }));
+  return [...byName.values()].map((r) => {
+    const { workflowRunId, jobId } = parseActionsIds(r);
+    const stepsCount = typeof r.steps_count === 'number'
+      ? r.steps_count
+      : Array.isArray(r.steps)
+        ? r.steps.length
+        : undefined;
+    return {
+      name: r.name,
+      status: r.status as ForgeCheckRun['status'],
+      conclusion: r.conclusion as ForgeCheckRun['conclusion'],
+      runId: String(r.id),
+      jobId,
+      ...(workflowRunId ? { workflowRunId } : {}),
+      ...(r.runner_name !== undefined ? { runnerName: r.runner_name } : {}),
+      ...(stepsCount !== undefined ? { stepsCount } : {}),
+    };
+  });
 }
 
 async function run(
@@ -310,7 +340,31 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
     },
 
     async listCheckRuns(headSha: string) {
-      return dedupeCheckRuns(await fetchAllCheckRuns(headSha));
+      const deduped = dedupeCheckRuns(await fetchAllCheckRuns(headSha));
+      for (const run of deduped) {
+        if (
+          run.status === 'completed'
+          && (run.conclusion === 'cancelled' || run.conclusion === 'failure')
+          && run.runnerName === undefined
+          && run.stepsCount === undefined
+          && run.jobId
+          && /^\d+$/.test(run.jobId)
+        ) {
+          try {
+            const job = await ghJson<{
+              run_id?: number;
+              runner_name?: string | null;
+              steps?: unknown[] | null;
+            }>(['api', await apiPath(`actions/jobs/${run.jobId}`), '--method', 'GET'], opts);
+            if (job.run_id != null && !run.workflowRunId) run.workflowRunId = String(job.run_id);
+            if (job.runner_name !== undefined) run.runnerName = job.runner_name;
+            if (Array.isArray(job.steps)) run.stepsCount = job.steps.length;
+          } catch {
+            // Non-Actions check run or unavailable job metadata; leave fields undefined.
+          }
+        }
+      }
+      return deduped;
     },
 
     async defaultBranchHead() {
