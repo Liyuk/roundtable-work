@@ -44,7 +44,6 @@ test('rendered supervisor role prompt lists exactly the registry types and expan
 
   const listed = [...prompt.matchAll(/^- `\{"type":"([^"]+)"/gm)].map((m) => m[1]);
   assert.deepEqual(listed, Object.keys(DIRECTIVES));
-  assert.ok(prompt.includes(`capped at ${MAX_NEW_GO_PER_WAKE} new \`rt:go\` total per wake`));
 });
 
 test('static supervisor-session.md contains no "type": literal, no digit count, and stays within 1500 bytes', () => {

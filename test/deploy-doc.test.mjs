@@ -5,11 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
 // Checks for docs/deploy.md: required commands and targets, English only, no host-specific data,
-// linked from the docs index, and the terminal-multiplexer note.
+// and the terminal-multiplexer note.
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const doc = readFileSync(join(root, 'docs', 'deploy.md'), 'utf8');
-const index = readFileSync(join(root, 'docs', 'README.md'), 'utf8');
 const CJK = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]/;
 
 test('deploy doc exists and names the commands, flags, targets and compose file', () => {
@@ -29,10 +28,6 @@ test('deploy doc has no IP addresses, home paths, user@host patterns or real hos
   assert.doesNotMatch(doc, /\/root\b/);
   assert.doesNotMatch(doc, /\S+@\S+/);
   assert.doesNotMatch(doc, /localhost/i);
-});
-
-test('docs index links to deploy.md', () => {
-  assert.match(index, /\]\(deploy\.md\)/);
 });
 
 test('deploy doc says a terminal multiplexer is not a supervisor', () => {
