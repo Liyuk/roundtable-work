@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { createInterface } from 'node:readline/promises';
 
 import { INBOX_KIND } from './intake.ts';
 import { openInbox } from './inbox.ts';
@@ -24,8 +25,8 @@ import {
 } from './pipeline.ts';
 import type { LaneForge } from './lanes.ts';
 import type { WebhookFetch } from './outbox.ts';
-import type { ProjectRecord } from './registry.ts';
-import type { OutboxSink, SupervisorBinding } from './supervisor-control.ts';
+import type { ProjectRecord, SupervisorSession } from './registry.ts';
+import type { ControlWakeResult, OutboxSink, SupervisorAction, SupervisorBinding } from './supervisor-control.ts';
 import type { ProcessSpawn } from './types.ts';
 import {
   activateInstalledPin,
@@ -64,7 +65,8 @@ const USAGE = `usage: roundtable <command> [--workspace <path>]
   supervise                       keep the supervisor session alive (liveness, crash-restart, pin upgrade)
   chat [<message>] [--supervisor <name>] [--workspace <path>] [--harness <name>] [--model <name>] [--effort <level>] [--reset] [--stop] [--history] [--status]
                                   open, resume, or message the persistent supervisor session
-  supervisor                      alias of chat
+  supervisor [<message>] [--supervisor <name>] [--status] [--reset] [--stop] [--history]
+                                  interactive TTY supervisor picker and chat REPL (or one-shot / status)
   supervisor add <name> [--harness <name>] [--model <name>] [--effort <level>] [--worktree <path>] [--webhook-url <url>]
                                   register a named supervisor and optionally write its config
   supervisor list [--json]        list registered supervisors and their bound projects
@@ -127,8 +129,10 @@ export type CliDeps = {
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   home?: string;
+  stdin?: NodeJS.ReadableStream & { isTTY?: boolean };
   stdout?: NodeJS.WriteStream;
   stderr?: NodeJS.WriteStream;
+  isTTY?: boolean;
   entryPath?: string;
   spawnFn?: ProcessSpawn;
   /** Test hook: override exam scorer output instead of spawning scripts/v2-exam-scorer.mjs. */
@@ -463,11 +467,14 @@ type SupervisorChatOptions = {
   home: string;
   cwd: string;
   env: NodeJS.ProcessEnv;
+  stdin: NodeJS.ReadableStream & { isTTY?: boolean };
   stdout: NodeJS.WriteStream;
   stderr: NodeJS.WriteStream;
+  isTTY: boolean;
   spawnFn: ProcessSpawn;
   supervisor?: string;
   workspaceFlag?: string;
+  status?: boolean;
   prompt: string;
   harness?: string;
   model?: string;
@@ -475,7 +482,7 @@ type SupervisorChatOptions = {
   reset?: boolean;
   stop?: boolean;
   history?: boolean;
-  status?: boolean;
+  abortSignal?: AbortSignal;
   supervisorAdapter?: HarnessAdapter;
   supervisorBinding?: SupervisorBinding;
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
@@ -516,20 +523,89 @@ async function resolveProjectSlug(home: string, cwd: string, target: string): Pr
   return target;
 }
 
-async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Promise<number> {
-  if (opts.history) {
-    const { formatChatHistory, readTranscript } = await import('./supervisor-control.ts');
-    const history = formatChatHistory(await readTranscript(opts.home, opts.supervisor));
-    opts.stdout.write(history ? `${history}\n` : 'supervisor session history: (empty)\n');
-    return 0;
-  }
-  const { createSupervisorSessionRunner, resetSupervisorSession } = await import('./supervisor-session.ts');
-  if (opts.reset) {
-    await resetSupervisorSession(opts.home, opts.supervisor);
-    opts.stdout.write('supervisor session reset\n');
-    return 0;
-  }
+type SupervisorSummary = {
+  name: string;
+  projects: string[];
+  session: SupervisorSession | null;
+};
 
+async function listAvailableSupervisors(home: string): Promise<SupervisorSummary[]> {
+  const {
+    DEFAULT_SUPERVISOR,
+    listSupervisors,
+    loadRegistry,
+    loadSupervisorSession,
+    resolveProjectSupervisor,
+  } = await import('./registry.ts');
+  const [registry, registered] = await Promise.all([
+    loadRegistry(home),
+    listSupervisors(home),
+  ]);
+  const names: string[] = [];
+  const seen = new Set<string>();
+  const addName = (name: string) => {
+    if (!seen.has(name)) {
+      seen.add(name);
+      names.push(name);
+    }
+  };
+
+  const defaultProjects = registry.projects.filter((p) => resolveProjectSupervisor(p) === DEFAULT_SUPERVISOR);
+  const defaultSession = await loadSupervisorSession(home, DEFAULT_SUPERVISOR);
+  if (registered.length === 0 || defaultProjects.length > 0 || defaultSession !== null) {
+    addName(DEFAULT_SUPERVISOR);
+  }
+  for (const sup of registered) addName(sup.name);
+  for (const project of registry.projects) addName(resolveProjectSupervisor(project));
+
+  const summaries: SupervisorSummary[] = [];
+  for (const name of names) {
+    const projects = registry.projects
+      .filter((p) => resolveProjectSupervisor(p) === name)
+      .map((p) => p.slug);
+    const session = name === DEFAULT_SUPERVISOR
+      ? defaultSession
+      : await loadSupervisorSession(home, name);
+    summaries.push({ name, projects, session });
+  }
+  return summaries;
+}
+
+function formatAppliedAction(action: SupervisorAction): string {
+  if (action.type === 'unblock' || action.type === 'block') {
+    return `applied ${action.type} #${action.issue} by ${action.by}`;
+  }
+  if (action.type === 'create') return `applied create ${action.title}`;
+  if (action.type === 'split') return `applied split #${action.issue} (${action.children.length} children)`;
+  if (action.type === 'promote') return `applied promote #${action.issue}`;
+  if (action.type === 'close') return `applied close #${action.issue}`;
+  if (action.type === 'upgrade') return `applied upgrade ${action.sha}`;
+  return `applied ${action.type}`;
+}
+
+function writeActionNotes(
+  stdout: NodeJS.WriteStream,
+  actions: SupervisorAction[],
+  skippedActions: ControlWakeResult['skippedActions'],
+): void {
+  const remainingSkips = [...(skippedActions ?? [])];
+  for (const action of actions) {
+    const actionIssue = 'issue' in action ? action.issue : undefined;
+    const skipIdx = remainingSkips.findIndex(
+      (skip) => skip.type === action.type && skip.issue === actionIssue,
+    );
+    if (skipIdx !== -1) {
+      const [skip] = remainingSkips.splice(skipIdx, 1);
+      const issueLabel = skip.issue !== undefined ? ` #${skip.issue}` : '';
+      stdout.write(`skipped ${skip.type}${issueLabel}: ${skip.reason}\n`);
+    } else {
+      stdout.write(`${formatAppliedAction(action)}\n`);
+    }
+  }
+}
+
+async function createSupervisorChatContext(opts: SupervisorChatOptions, supervisor?: string) {
+  const { createSupervisorSessionRunner } = await import('./supervisor-session.ts');
   const {
     DEFAULT_SUPERVISOR,
     loadRegistry,
@@ -537,31 +613,17 @@ async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Prom
     projectsForSupervisor,
     supervisorConfigPath,
   } = await import('./registry.ts');
-  if (opts.status) {
-    const session = await loadSupervisorSession(opts.home, opts.supervisor);
-    const { formatRegistryStatus } = await import('./supervisor.ts');
-    if (session) {
-      opts.stdout.write(
-        `supervisor session: ${session.sessionId} (status=${session.status}, turns=${session.turnCount}, harness=${session.harness ?? 'unknown'}, model=${session.model ?? 'unknown'})\n`,
-      );
-    } else {
-      opts.stdout.write('supervisor session: none\n');
-    }
-    opts.stdout.write((await formatRegistryStatus(opts.home, { supervisor: opts.supervisor })).replaceAll(opts.home, '~'));
-    return 0;
-  }
-
   const { loadGlobalConfig, loadProjectConfig } = await import('./project-config.ts');
   const { createHarness } = await import('./harness.ts');
 
-  const isNamed = opts.supervisor !== undefined && opts.supervisor !== DEFAULT_SUPERVISOR;
+  const isNamed = supervisor !== undefined && supervisor !== DEFAULT_SUPERVISOR;
   const [existing, registry, ownedProjects, globalConfig, baseConfigRow, namedConfigRow] = await Promise.all([
-    loadSupervisorSession(opts.home, opts.supervisor),
+    loadSupervisorSession(opts.home, supervisor),
     loadRegistry(opts.home),
-    projectsForSupervisor(opts.home, opts.supervisor),
+    projectsForSupervisor(opts.home, supervisor),
     loadGlobalConfig(opts.home).catch(() => ({})),
     readSupervisorConfigRow(supervisorConfigPath(opts.home, DEFAULT_SUPERVISOR)),
-    isNamed ? readSupervisorConfigRow(supervisorConfigPath(opts.home, opts.supervisor)) : Promise.resolve(null),
+    isNamed ? readSupervisorConfigRow(supervisorConfigPath(opts.home, supervisor)) : Promise.resolve(null),
   ]);
   const configWorktree = (isNamed ? stringField(namedConfigRow, 'worktree') : '') || stringField(baseConfigRow, 'worktree');
   const worktree = opts.workspaceFlag
@@ -591,12 +653,242 @@ async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Prom
 
   const runner = createSupervisorSessionRunner({
     home: opts.home,
-    supervisor: opts.supervisor,
+    supervisor,
     adapter,
     worktree,
     model,
     effort,
   });
+  const binding: SupervisorBinding = opts.supervisorBinding ?? { adapter, model, effort, worktree };
+
+  return { runner, binding, harness, model };
+}
+
+async function runSupervisorRepl(
+  cmd: string,
+  opts: SupervisorChatOptions,
+  explicitSupervisor?: string,
+): Promise<number> {
+  const rl = createInterface({ input: opts.stdin, output: opts.stdout, crlfDelay: Infinity });
+  let rlClosed = false;
+  let interrupted = false;
+  const lineQueue: string[] = [];
+  let waitingResolver: ((line: string | null) => void) | null = null;
+
+  const wakeWaiter = (value: string | null) => {
+    const resolve = waitingResolver;
+    waitingResolver = null;
+    resolve?.(value);
+  };
+
+  const onLine = (line: string) => {
+    if (waitingResolver) {
+      wakeWaiter(line);
+    } else {
+      lineQueue.push(line);
+    }
+  };
+  const onClose = () => {
+    rlClosed = true;
+    wakeWaiter(null);
+  };
+  const onSigint = () => {
+    interrupted = true;
+    wakeWaiter(null);
+    rl.close();
+  };
+  const onExternalAbort = () => {
+    interrupted = true;
+    wakeWaiter(null);
+    rl.close();
+  };
+
+  rl.on('line', onLine);
+  rl.on('close', onClose);
+  rl.on('SIGINT', onSigint);
+  opts.abortSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  const askLine = async (prompt: string): Promise<string | null> => {
+    if (interrupted || opts.abortSignal?.aborted) return null;
+    opts.stdout.write(prompt);
+    if (lineQueue.length > 0) {
+      return lineQueue.shift()!;
+    }
+    if (rlClosed) return null;
+    return new Promise<string | null>((resolve) => {
+      waitingResolver = resolve;
+    });
+  };
+
+  try {
+    const available = await listAvailableSupervisors(opts.home);
+    opts.stdout.write('Available supervisors:\n');
+    for (let i = 0; i < available.length; i++) {
+      const sup = available[i];
+      const projText = sup.projects.length ? sup.projects.join(', ') : '(none)';
+      const sessText = sup.session
+        ? `${sup.session.status} (${sup.session.sessionId}, turns=${sup.session.turnCount})`
+        : 'none';
+      opts.stdout.write(`  ${i + 1}. ${sup.name}  projects: ${projText}  session: ${sessText}\n`);
+    }
+
+    let selected: string | undefined = explicitSupervisor;
+    if (!selected && available.length === 1) {
+      selected = available[0].name;
+    }
+
+    if (selected) {
+      const confirm = await askLine(`Confirm supervisor "${selected}"? [Y/n] `);
+      if (confirm === null || /^n(o)?$/i.test(confirm.trim())) {
+        return 0;
+      }
+    } else {
+      while (!selected) {
+        const choice = await askLine(`Select supervisor [1-${available.length} or name]: `);
+        if (choice === null) return 0;
+        const trimmed = choice.trim();
+        if (!trimmed) continue;
+        const byIndex = /^\d+$/.test(trimmed) ? available[Number(trimmed) - 1] : undefined;
+        const byName = available.find((s) => s.name === trimmed);
+        const match = byIndex ?? byName;
+        if (!match) {
+          opts.stdout.write(`Invalid supervisor selection "${trimmed}".\n`);
+          continue;
+        }
+        const confirm = await askLine(`Confirm supervisor "${match.name}"? [Y/n] `);
+        if (confirm === null || /^n(o)?$/i.test(confirm.trim())) {
+          return 0;
+        }
+        selected = match.name;
+      }
+    }
+
+    const { runner, binding, harness, model } = await createSupervisorChatContext(opts, selected);
+    const { session, resumed } = await runner.startOrResume();
+    opts.stdout.write(
+      `supervisor session (${selected}): ${session.sessionId} (${resumed ? 'resumed' : 'opened'}, status=${session.status}, turns=${session.turnCount}, harness=${session.harness ?? harness}, model=${session.model ?? model})\n`,
+    );
+
+    const { createDefaultOutboxSink } = await import('./outbox.ts');
+    const { formatChatHistory, readTranscript, runSupervisorChat: talk } = await import('./supervisor-control.ts');
+    const { formatRegistryStatus } = await import('./supervisor.ts');
+    const outbox = opts.outbox ?? createDefaultOutboxSink(opts.home, {
+      supervisor: selected,
+      env: opts.env,
+      fetch: opts.fetch,
+    });
+
+    while (!interrupted && !opts.abortSignal?.aborted) {
+      const line = await askLine(`supervisor[${selected}]> `);
+      if (line === null) break;
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      if (trimmed === '/exit' || trimmed === '/quit' || trimmed === '.exit' || trimmed === '.quit') {
+        break;
+      }
+      if (trimmed === '/status') {
+        const statusText = await formatRegistryStatus(opts.home, { supervisor: selected });
+        opts.stdout.write(statusText.replaceAll(opts.home, '~'));
+        continue;
+      }
+      if (trimmed === '/history') {
+        const history = formatChatHistory(await readTranscript(opts.home, selected));
+        opts.stdout.write(history ? `${history}\n` : 'supervisor session history: (empty)\n');
+        continue;
+      }
+      try {
+        const result = await talk({
+          home: opts.home,
+          supervisor: selected,
+          message: trimmed,
+          status: await formatRegistryStatus(opts.home, { supervisor: selected }),
+          deps: {
+            binding,
+            spawn: opts.spawnFn,
+            env: opts.env,
+            openForge: opts.openForge,
+            outbox,
+            advance: async () => {
+              const { runRegisteredCycles } = await import('./supervisor.ts');
+              return runRegisteredCycles(opts.home, {
+                home: opts.home,
+                env: opts.env,
+                spawn: opts.spawnFn,
+                supervisor: selected,
+              });
+            },
+          },
+        });
+        if (result.text) {
+          opts.stdout.write(result.text.endsWith('\n') ? result.text : `${result.text}\n`);
+        }
+        writeActionNotes(opts.stdout, result.actions, result.wake.skippedActions);
+      } catch (err) {
+        opts.stderr.write(`roundtable ${cmd}: ${err instanceof Error ? err.message : String(err)}\n`);
+      }
+    }
+    return 0;
+  } finally {
+    rl.off('line', onLine);
+    rl.off('close', onClose);
+    rl.off('SIGINT', onSigint);
+    opts.abortSignal?.removeEventListener('abort', onExternalAbort);
+    rl.close();
+  }
+}
+
+async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Promise<number> {
+  let explicitSupervisor: string | undefined;
+  if (opts.supervisor !== undefined) {
+    const { assertSafeSupervisorName, hasSupervisor } = await import('./registry.ts');
+    try {
+      explicitSupervisor = assertSafeSupervisorName(opts.supervisor);
+    } catch (err) {
+      opts.stderr.write(`roundtable ${cmd}: ${err instanceof Error ? err.message : String(err)}\n`);
+      return 2;
+    }
+    if (!(await hasSupervisor(opts.home, explicitSupervisor))) {
+      opts.stderr.write(`roundtable ${cmd}: unknown supervisor "${explicitSupervisor}"\n`);
+      return 2;
+    }
+  }
+
+  if (opts.history) {
+    const { formatChatHistory, readTranscript } = await import('./supervisor-control.ts');
+    const history = formatChatHistory(await readTranscript(opts.home, explicitSupervisor));
+    opts.stdout.write(history ? `${history}\n` : 'supervisor session history: (empty)\n');
+    return 0;
+  }
+  const { resetSupervisorSession } = await import('./supervisor-session.ts');
+  if (opts.reset) {
+    await resetSupervisorSession(opts.home, explicitSupervisor);
+    opts.stdout.write('supervisor session reset\n');
+    return 0;
+  }
+
+  if (opts.status) {
+    const { loadSupervisorSession } = await import('./registry.ts');
+    const session = await loadSupervisorSession(opts.home, explicitSupervisor);
+    const { formatRegistryStatus } = await import('./supervisor.ts');
+    if (session) {
+      opts.stdout.write(
+        `supervisor session: ${session.sessionId} (status=${session.status}, turns=${session.turnCount}, harness=${session.harness ?? 'unknown'}, model=${session.model ?? 'unknown'})\n`,
+      );
+    } else {
+      opts.stdout.write('supervisor session: none\n');
+    }
+    opts.stdout.write(
+      (await formatRegistryStatus(opts.home, explicitSupervisor !== undefined ? { supervisor: explicitSupervisor } : {}))
+        .replaceAll(opts.home, '~'),
+    );
+    return 0;
+  }
+
+  if (cmd === 'supervisor' && opts.isTTY && !opts.prompt && !opts.status && !opts.stop) {
+    return runSupervisorRepl(cmd, opts, explicitSupervisor);
+  }
+
+  const { runner, binding, harness, model } = await createSupervisorChatContext(opts, explicitSupervisor);
 
   if (opts.stop) {
     const stopped = await runner.stop();
@@ -610,11 +902,13 @@ async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Prom
     opts.stdout.write(
       `supervisor session: ${session.sessionId} (${resumed ? 'resumed' : 'opened'}, status=${session.status}, turns=${session.turnCount}, harness=${session.harness ?? harness}, model=${session.model ?? model})\n`,
     );
-    opts.stdout.write((await formatRegistryStatus(opts.home, { supervisor: opts.supervisor })).replaceAll(opts.home, '~'));
+    opts.stdout.write(
+      (await formatRegistryStatus(opts.home, explicitSupervisor !== undefined ? { supervisor: explicitSupervisor } : {}))
+        .replaceAll(opts.home, '~'),
+    );
     return 0;
   }
 
-  const binding: SupervisorBinding = opts.supervisorBinding ?? { adapter, model, effort, worktree };
   const { createDefaultOutboxSink } = await import('./outbox.ts');
   const { runSupervisorChat: talk } = await import('./supervisor-control.ts');
   const { formatRegistryStatus } = await import('./supervisor.ts');
@@ -626,12 +920,12 @@ async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Prom
   try {
     const result = await talk({
       home: opts.home,
-      supervisor: opts.supervisor,
+      supervisor: explicitSupervisor,
       message: opts.prompt,
-      status: await formatRegistryStatus(opts.home, { supervisor: opts.supervisor }),
+      status: await formatRegistryStatus(opts.home, explicitSupervisor !== undefined ? { supervisor: explicitSupervisor } : {}),
       deps: {
         binding,
-        supervisor: opts.supervisor,
+        supervisor: explicitSupervisor,
         spawn: opts.spawnFn,
         env: opts.env,
         openForge: opts.openForge,
@@ -640,7 +934,7 @@ async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Prom
           const { runRegisteredCycles } = await import('./supervisor.ts');
           return runRegisteredCycles(opts.home, {
             home: opts.home,
-            supervisor: opts.supervisor,
+            supervisor: explicitSupervisor,
             env: opts.env,
             spawn: opts.spawnFn,
           });
@@ -661,8 +955,10 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
   const env = deps.env ?? process.env;
   const cwd = deps.cwd ?? process.cwd();
   const home = deps.home ?? homedir();
+  const stdin = deps.stdin ?? process.stdin;
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
+  const isTTY = deps.isTTY ?? Boolean((stdin as { isTTY?: boolean }).isTTY);
   const entryPath = deps.entryPath ?? fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
   const spawnFn = childSpawn(deps.spawnFn, env);
   const runLoopFn = deps.runLoop ?? runLoop;
@@ -851,11 +1147,14 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         home,
         cwd,
         env,
+        stdin,
         stdout,
         stderr,
+        isTTY,
         spawnFn,
         supervisor: supFlag.supervisor,
         workspaceFlag,
+        status: parsed.values.status === true,
         prompt: (parsed.values.message ?? parsed.positionals.slice(1).join(' ')).trim(),
         harness: parsed.values.harness,
         model: parsed.values.model,
@@ -863,7 +1162,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         reset: parsed.values.reset,
         stop: parsed.values.stop,
         history: parsed.values.history,
-        status: Boolean(parsed.values.status),
+        abortSignal: deps.abortSignal,
         supervisorAdapter: deps.supervisorAdapter,
         supervisorBinding: deps.supervisorBinding,
         openForge: deps.openForge,
