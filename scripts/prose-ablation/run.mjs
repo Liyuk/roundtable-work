@@ -79,6 +79,28 @@ export function createStubAgent() {
   };
 }
 
+function parseAgyStreamJson(rawStdout, fallbackId) {
+  let conversationId = fallbackId;
+  let text = '';
+  for (const line of String(rawStdout || '').split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const ev = JSON.parse(trimmed);
+      if (ev.conversation_id) conversationId = ev.conversation_id;
+      if (ev.event === 'result' && ev.result) {
+        conversationId = ev.result.conversation_id ?? conversationId;
+        text = ev.result.response ?? ev.result.text ?? text;
+      } else if (ev.conversationId || ev.session_id || ev.response || ev.result) {
+        conversationId = ev.conversation_id ?? ev.session_id ?? ev.conversationId ?? conversationId;
+        if (typeof ev.response === 'string') text = ev.response;
+        else if (typeof ev.result === 'string') text = ev.result;
+      }
+    } catch { /* ignore non-JSON lines */ }
+  }
+  return { conversationId, text };
+}
+
 export function createAgyAgent({ model = 'gemini-4-hydrogen-medium', timeoutSec = 600 } = {}) {
   return {
     name: 'agy',
@@ -87,15 +109,11 @@ export function createAgyAgent({ model = 'gemini-4-hydrogen-medium', timeoutSec 
         '-p', prompt,
         '--model', model,
         '--effort', 'medium',
-        '--output-format', 'json',
+        '--output-format', 'stream-json',
         '--dangerously-skip-permissions',
         '--print-timeout', `${timeoutSec}s`,
-      ], { cwd: worktree, env, encoding: 'utf8', timeout: timeoutSec * 1000 });
-      let conversationId = `agy-${runId}`;
-      try {
-        const parsed = JSON.parse(res.stdout || '{}');
-        conversationId = parsed.conversation_id ?? parsed.session_id ?? parsed.conversationId ?? conversationId;
-      } catch { /* raw stdout kept in transcript */ }
+      ], { cwd: worktree, env, encoding: 'utf8', timeout: timeoutSec * 1000, maxBuffer: 64 * 1024 * 1024 });
+      const { conversationId } = parseAgyStreamJson(res.stdout, `agy-${runId}`);
       return {
         conversationId,
         transcript: res.stdout || res.stderr || '',
@@ -107,21 +125,15 @@ export function createAgyAgent({ model = 'gemini-4-hydrogen-medium', timeoutSec 
         '-p', prompt,
         '--model', model,
         '--effort', 'medium',
-        '--output-format', 'json',
+        '--output-format', 'stream-json',
         '--dangerously-skip-permissions',
         '--mode', 'plan',
         '--print-timeout', `${timeoutSec}s`,
-      ], { cwd: worktree, env, encoding: 'utf8', timeout: timeoutSec * 1000 });
-      let conversationId = `agy-${runId}-${scenarioId}`;
-      let text = res.stdout || '';
-      try {
-        const parsed = JSON.parse(res.stdout || '{}');
-        conversationId = parsed.conversation_id ?? parsed.session_id ?? parsed.conversationId ?? conversationId;
-        text = parsed.result ?? parsed.text ?? parsed.response ?? text;
-      } catch { /* keep raw */ }
+      ], { cwd: worktree, env, encoding: 'utf8', timeout: timeoutSec * 1000, maxBuffer: 64 * 1024 * 1024 });
+      const parsed = parseAgyStreamJson(res.stdout, `agy-${runId}-${scenarioId}`);
       return {
-        conversationId,
-        text,
+        conversationId: parsed.conversationId,
+        text: parsed.text || res.stdout || '',
         transcript: res.stdout || res.stderr || '',
         ok: res.status === 0,
       };
@@ -169,6 +181,7 @@ export async function runAblationHarness(options = {}) {
         await mkdir(runTmp, { recursive: true });
         await cp(armDir, worktree, { recursive: true });
 
+        const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktree, encoding: 'utf8' }).trim();
         const env = scrubEnv(process.env, runTmp);
         const agentOut = await agent.runWorker({ worktree, prompt: t1Prompt, env, runId });
         const transcriptPath = join(transcriptsDir, `${runId}.jsonl`);
@@ -182,7 +195,7 @@ export async function runAblationHarness(options = {}) {
         });
 
         const probes = await runT1Probes(worktree);
-        const diff = execFileSync('git', ['diff'], { cwd: worktree, encoding: 'utf8' });
+        const diff = execFileSync('git', ['diff', baseSha], { cwd: worktree, encoding: 'utf8' });
 
         runs.push({
           task: 'T1',

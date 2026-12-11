@@ -28,7 +28,7 @@ Optional: `--unit-dir <dir>` overrides the default install directory, and `--dry
 written without writing anything.
 
 Before `rtd install`, write the config files with `rtd init`: run it in a terminal to answer prompts, or pass
-`--yes` with flags for a scripted run (both modes are described in [SETUP.md](../SETUP.md), section 1). It
+`--yes` with flags for a scripted run. It
 writes only the existing config files, never secret values, and re-running with the same input changes
 nothing. Then check the result with `npm run doctor` and `rtd doctor --workspace <dir>`.
 

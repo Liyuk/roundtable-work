@@ -191,12 +191,12 @@ Text for the site, matching `scenario.json` `limits`:
 | Merge, publish and deploy need the user's approval first | Implemented (policy template default) | `.agents/skills/roundtable-work/SKILL.md` |
 | Installer and read-only doctor scripts; doctor reports background wake-up as unverified | Implemented (scripts and a test) | `scripts/doctor.mjs`, `scripts/install.mjs`, `test/doctor.test.mjs` |
 | CI runs the install and test commands on pushes and pull requests | Implemented (CI) | `.github/workflows/check.yml` |
-| Pull requests link an issue and report checks run and not run | Implemented (convention and template) | `CONTRIBUTING.md`, `.github/PULL_REQUEST_TEMPLATE.md` |
+| Pull requests link an issue and report checks run and not run | Implemented (convention) | `README.md` |
 | Host capability mapping with the rule that unsupported tools are treated as unsupported | Implemented (reference) | `runtime/lib/harness.mjs` |
-| Background wake-up of the Chief after a turn ends | Planned, not claimed; depends on the host and is unverified | `docs/11-chief-continuous-loop.md` |
-| Loop that turns external events into issues and queued work | Planned, not claimed; candidate design with no receiving service | `docs/12-events-and-memory.md` |
-| Restart recovery with outbox, idempotency keys and lease fencing | Planned, not claimed; design only | `docs/05-execution-and-safety.md` |
-| Executor adapter with probe, start, observe, cancel and recover | Planned, not claimed; design only | `docs/05-execution-and-safety.md` |
+| Background wake-up of the Chief after a turn ends | Planned, not claimed; depends on the host and is unverified | `docs/design/v2.md` |
+| Loop that turns external events into issues and queued work | Planned, not claimed; candidate design with no receiving service | `docs/design/v2.md` |
+| Restart recovery with outbox, idempotency keys and lease fencing | Planned, not claimed; design only | `docs/design/v2.md` |
+| Executor adapter with probe, start, observe, cancel and recover | Planned, not claimed; design only | `docs/design/v2.md` |
 | Test and scope gates enforced automatically by a runtime. The gates are Chief verification steps described in instructions and performed by an agent, not automatically enforced | Not implemented; not claimed | `.agents/skills/roundtable-work/SKILL.md` |
 | Static demo site generated from `scenario.json` and checked by build and validation scripts | Implemented (scripts and CI) | `scripts/build-site.mjs`, `scripts/validate-site.mjs`, `.github/workflows/pages.yml` |
 | Publishing the demo on GitHub Pages | Planned: the workflow is on `main`, but Pages is not enabled and no deployment is confirmed | `.github/workflows/pages.yml`, `docs/pages-demo/deployment.md` |
