@@ -107,6 +107,7 @@ export type LaneGit = {
   diff(worktree: string, baseRef: string): Promise<string>;
   pushLane(branch: string, worktree: string): Promise<void>;
   updateFromDefault(worktree: string): Promise<{ status: 'clean' | 'conflict'; head: string }>;
+  status(worktree: string): Promise<{ dirty: string[]; stat: string }>;
 };
 
 export class LaneCrashed extends Error {
@@ -303,6 +304,28 @@ function promptFor(role: string, issue: IssueCard, extra: string): string {
     files,
     extra,
   ].filter(Boolean).join('\n\n');
+}
+
+async function resumeContext(
+  git: LaneGit,
+  lane: LaneState,
+  worktree: string,
+  timeoutSec: number,
+): Promise<string> {
+  if (!lane.lastFailure && lane.failedRounds <= 0) return '';
+  let status: { dirty: string[]; stat: string };
+  try {
+    status = git.status ? await git.status(worktree) : { dirty: [], stat: '' };
+  } catch {
+    return '';
+  }
+  if (!status.dirty.length && !status.stat) return '';
+  const prevStatus = lane.lastFailure?.kind === 'timeout' ? `timeout after ${timeoutSec}s` : 'error';
+  const parts = [`Previous attempt status: ${prevStatus}`];
+  if (status.dirty.length) parts.push(`Uncommitted files:\n${status.dirty.join('\n')}`);
+  if (status.stat) parts.push(`Diff stat:\n${status.stat}`);
+  parts.push('Continue from the existing worktree changes. Do not start over.');
+  return parts.join('\n\n');
 }
 
 export const MAX_REVIEW_DIFF_BYTES = 100 * 1024;
@@ -674,16 +697,22 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     const issue = await needIssue(lane);
     if (!issue) return 'stop';
     const worktree = await worktreeFor(lane);
+    const timeoutSec = config.implementTimeoutSec ?? config.checkTimeoutSec;
+    const resume = await resumeContext(git, lane, worktree, timeoutSec);
+    const extra = [
+      'Implement the issue in this worktree. Commit on the current branch. Do not push.',
+      resume,
+    ].filter(Boolean).join('\n\n');
     const headBefore = await safeHead(worktree, lane.head);
     const started = nowMs();
     const outcome = await runWithPolicy(harnessFor('implementer'), {
       role: 'implementer',
-      prompt: promptFor('implementer', issue, 'Implement the issue in this worktree. Commit on the current branch. Do not push.'),
+      prompt: promptFor('implementer', issue, extra),
       worktree,
       write: true,
       model: config.roles.implementer.model,
       effort: config.roles.implementer.effort,
-      timeoutSec: config.checkTimeoutSec,
+      timeoutSec,
     }, { fallbackModel: config.fallbackModel, escalationModel: config.escalationModel, failedRounds: lane.failedRounds });
     const durationMs = Math.max(0, nowMs() - started);
     const model = effectiveModel('implementer', lane.failedRounds);
@@ -707,7 +736,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       lane.failedRounds += 1;
       lane.lastLog = oneLine(`implementer ${outcome.result.status}`);
       if (lane.failedRounds >= config.maxFixRounds) {
-        return blockOrRecover(lane, `implementer failed after the retry budget (${failureCause(outcome, config.checkTimeoutSec)})`);
+        return blockOrRecover(lane, `implementer failed after the retry budget (${failureCause(outcome, timeoutSec)})`);
       }
       return 'pause';
     }
@@ -928,16 +957,22 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     const worktree = await worktreeFor(lane);
     const rawExcerpt = excerpts.get(lane.id) ?? lane.lastFailure?.excerpt ?? '';
     const excerpt = clipRedacted(redactDiff(rawExcerpt, config.sensitivePaths), 2000);
+    const timeoutSec = config.fixTimeoutSec ?? config.checkTimeoutSec;
+    const resume = await resumeContext(git, lane, worktree, timeoutSec);
+    const extra = [
+      `Fix the failure below. Commit on the current branch. Do not push.\n\n${excerpt}`,
+      resume,
+    ].filter(Boolean).join('\n\n');
     const headBefore = await safeHead(worktree, lane.head);
     const started = nowMs();
     const outcome = await runWithPolicy(harnessFor('fixer'), {
       role: 'fixer',
-      prompt: promptFor('fixer', issue, `Fix the failure below. Commit on the current branch. Do not push.\n\n${excerpt}`),
+      prompt: promptFor('fixer', issue, extra),
       worktree,
       write: true,
       model: config.roles.fixer.model,
       effort: config.roles.fixer.effort,
-      timeoutSec: config.checkTimeoutSec,
+      timeoutSec,
     }, { fallbackModel: config.fallbackModel, escalationModel: config.escalationModel, failedRounds: lane.failedRounds });
     const durationMs = Math.max(0, nowMs() - started);
     const model = effectiveModel('fixer', lane.failedRounds);
@@ -958,7 +993,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
         checkExit: null,
         excerpt: detail,
       });
-      return blockOrRecover(lane, `fixer failed (${failureCause(outcome, config.checkTimeoutSec)})`);
+      return blockOrRecover(lane, `fixer failed (${failureCause(outcome, timeoutSec)})`);
     }
     lane.head = await git.commitAll(worktree, `rt: fix #${issue.number} round ${lane.fixRound}`.slice(0, 72));
     await recordReceipt(lane, {
@@ -984,6 +1019,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     if (!issue || lane.pr == null) return 'stop';
     const diff = boundReviewDiff(redactDiff(await forge.diff(lane.pr), config.sensitivePaths));
     const worktree = await worktreeFor(lane);
+    const timeoutSec = config.reviewTimeoutSec ?? config.checkTimeoutSec;
     const runReviewer = async () => {
       const headBefore = await safeHead(worktree, lane.head);
       const started = nowMs();
@@ -994,7 +1030,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
         write: false,
         model: config.roles.reviewer.model,
         effort: config.roles.reviewer.effort,
-        timeoutSec: config.checkTimeoutSec,
+        timeoutSec,
       }, { fallbackModel: config.fallbackModel, escalationModel: config.escalationModel, failedRounds: lane.failedRounds });
       const durationMs = Math.max(0, nowMs() - started);
       const model = effectiveModel('reviewer', lane.failedRounds);
@@ -1022,7 +1058,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     if (outcome.result.status !== 'ok' || outcome.result.verdict === 'block') {
       const reason = outcome.result.verdict === 'block'
         ? 'reviewer blocked'
-        : `reviewer failed (${failureCause(outcome, config.checkTimeoutSec)})`;
+        : `reviewer failed (${failureCause(outcome, timeoutSec)})`;
       recordFailure(
         lane,
         'review',

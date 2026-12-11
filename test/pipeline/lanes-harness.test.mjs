@@ -7,7 +7,7 @@ import test from 'node:test';
 
 import { formatAsk, parseAsk, settleAsks } from '../../runtime/ask.ts';
 import { createForgeClient } from '../../runtime/forge-github.ts';
-import { assertLanePush } from '../../runtime/git-github.ts';
+import { assertLanePush, createGitClient } from '../../runtime/git-github.ts';
 import {
   createHarness,
   parseAgyUsage,
@@ -16,7 +16,7 @@ import {
   runWithPolicy,
 } from '../../runtime/harness.ts';
 import { listedPaths, pullRequestBody, runLaneCycle } from '../../runtime/lanes.ts';
-import { loadProjectConfig, defaultProjectConfig } from '../../runtime/project-config.ts';
+import { loadProjectConfig, defaultProjectConfig, formatProjectConfig, writeProjectConfig } from '../../runtime/project-config.ts';
 import { appendRunReceipt, emptyState, projectDir, writePendingPin } from '../../runtime/registry.ts';
 import { childBody, splitOpenRequirements } from '../../runtime/split.ts';
 import { main } from '../../runtime/cli.ts';
@@ -754,4 +754,342 @@ test('runs.jsonl records implement, local-check, fix, review receipts and timeou
   mkdirSync(projectDir(badHome, 'bad__slug'), { recursive: true });
   writeFileSync(join(projectDir(badHome, 'bad__slug'), 'logs'), 'not-a-directory');
   await appendRunReceipt(badHome, 'bad__slug', timeoutRuns[0]);
+});
+
+test('per-role timeouts fall back to checkTimeoutSec and override independently', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'rt-role-timeouts-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const makeForge = (issue, stateRef) => ({
+    async listIssues() { return [issue]; },
+    async addLabels(_n, labels) { for (const l of labels) if (!issue.labels.includes(l)) issue.labels.push(l); },
+    async removeLabels(_n, labels) { issue.labels = issue.labels.filter((l) => !labels.includes(l)); },
+    async comment() {},
+    async listComments() { return []; },
+    async closeIssue() { issue.state = 'closed'; },
+    async findPull() {
+      if (!stateRef.prOpened) return null;
+      return {
+        number: 55,
+        branch: `rt/${issue.number}`,
+        headSha: stateRef.head,
+        merged: stateRef.merged,
+        body: `Closes #${issue.number}\n`,
+        mergeable: 'MERGEABLE',
+        mergeStateStatus: 'CLEAN',
+      };
+    },
+    async openPull() { stateRef.prOpened = true; return { number: 55 }; },
+    async checks() { return [{ name: 'ci', status: 'completed', conclusion: 'success', runId: 'ci-1' }]; },
+    async failedLog() { return ''; },
+    async merge() { stateRef.merged = true; },
+    async defaultBranch() { return 'main'; },
+    async defaultHead() { return 'sha-main'; },
+    async createIssue() { return { number: 99 }; },
+    async diff() { return 'diff --git a/a.ts b/a.ts\n+ok\n'; },
+  });
+
+  const makeGit = (stateRef) => ({
+    async ensureWorktree() { return root; },
+    async head() { return stateRef.head; },
+    async ahead() { return stateRef.head !== 'sha-base'; },
+    async changedFiles() { return []; },
+    async commitAll(_wt, msg) {
+      stateRef.head = msg.includes('fix') ? 'sha-fix' : 'sha-impl';
+      return stateRef.head;
+    },
+    async diff() { return 'diff --git a/a.ts b/a.ts\n+ok\n'; },
+    async pushLane() {},
+    async updateFromDefault() { return { status: 'clean', head: stateRef.head }; },
+    async status() { return { dirty: [], stat: '' }; },
+  });
+
+  // 1. Only checkTimeoutSec: 600 configured -> all roles get 600s
+  {
+    const stateRef = { head: 'sha-base', prOpened: false, merged: false };
+    const issue = {
+      number: 101,
+      title: 'Default timeouts',
+      body: 'Files: a.ts',
+      labels: ['rt:go'],
+      state: 'open',
+      createdAt: '2026-12-11T00:00:00.000Z',
+    };
+    const state = emptyState(1);
+    const config = makeHarnessConfig({ checkCommand: 'true', checkTimeoutSec: 600 });
+    for (const name of ['implementer', 'reviewer', 'fixer', 'splitter']) {
+      config.roles[name] = { ...config.roles[name], command: 'fake-harness --timeout {timeout}' };
+    }
+    const timeouts = [];
+    let checkCallCount = 0;
+    const spawn = fakeSpawn((call) => {
+      if (call.command === 'sh') {
+        checkCallCount += 1;
+        return checkCallCount === 1 ? { code: 1, stdout: 'fail', stderr: '' } : { code: 0, stdout: 'ok', stderr: '' };
+      }
+      const prompt = call.options.env.ROUNDTABLE_PROMPT;
+      const role = prompt.startsWith('Role: implementer')
+        ? 'implementer'
+        : prompt.startsWith('Role: fixer')
+          ? 'fixer'
+          : 'reviewer';
+      const timeoutIdx = call.args.indexOf('--timeout');
+      timeouts.push([role, timeoutIdx >= 0 ? call.args[timeoutIdx + 1] : undefined]);
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          ...okResult().structured_output,
+          runId: role === 'reviewer' ? 'rev-1' : `${role}-1`,
+          verdict: role === 'reviewer' ? 'pass' : null,
+        }),
+      };
+    });
+    await runLaneCycle({ config, forge: makeForge(issue, stateRef), git: makeGit(stateRef), spawn, state, save: async () => {} });
+    assert.deepEqual(timeouts, [
+      ['implementer', '600'],
+      ['fixer', '600'],
+      ['reviewer', '600'],
+    ]);
+
+    const splitIssue = {
+      number: 102,
+      title: 'Split default timeout',
+      body: 'Split me',
+      labels: ['rt:requirement', 'rt:go'],
+      state: 'open',
+      createdAt: '2026-12-11T00:00:00.000Z',
+    };
+    const splitTimeouts = [];
+    const splitSpawn = fakeSpawn((call) => {
+      const timeoutIdx = call.args.indexOf('--timeout');
+      splitTimeouts.push(timeoutIdx >= 0 ? call.args[timeoutIdx + 1] : undefined);
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          ...okResult().structured_output,
+          verdict: null,
+          evidence: [JSON.stringify({ children: [], ask: null })],
+        }),
+      };
+    });
+    const splitAdapter = createHarness({ role: config.roles.splitter, spawn: splitSpawn });
+    await splitOpenRequirements({
+      config,
+      forge: { ...makeForge(splitIssue, stateRef), listIssues: async () => [splitIssue] },
+      harness: splitAdapter,
+      worktree: root,
+    });
+    assert.deepEqual(splitTimeouts, ['600']);
+  }
+
+  // 2. Role timeouts configured -> implementer gets 1800, fixer gets 900, reviewer gets 300, localCheck keeps 600
+  {
+    const stateRef = { head: 'sha-base', prOpened: false, merged: false };
+    const issue = {
+      number: 103,
+      title: 'Custom role timeouts',
+      body: 'Files: a.ts',
+      labels: ['rt:go'],
+      state: 'open',
+      createdAt: '2026-12-11T00:00:00.000Z',
+    };
+    const state = emptyState(1);
+    const config = makeHarnessConfig({
+      checkCommand: 'true',
+      checkTimeoutSec: 600,
+      implementTimeoutSec: 1800,
+      fixTimeoutSec: 900,
+      reviewTimeoutSec: 300,
+    });
+    for (const name of ['implementer', 'reviewer', 'fixer', 'splitter']) {
+      config.roles[name] = { ...config.roles[name], command: 'fake-harness --timeout {timeout}' };
+    }
+    const timeouts = [];
+    let checkCallCount = 0;
+    const origSetTimeout = globalThis.setTimeout;
+    const checkSetTimeoutMs = [];
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (ms === 600_000) checkSetTimeoutMs.push(ms);
+      return origSetTimeout(fn, ms, ...args);
+    };
+    try {
+      const spawn = fakeSpawn((call) => {
+        if (call.command === 'sh') {
+          checkCallCount += 1;
+          return checkCallCount === 1 ? { code: 1, stdout: 'fail', stderr: '' } : { code: 0, stdout: 'ok', stderr: '' };
+        }
+        const prompt = call.options.env.ROUNDTABLE_PROMPT;
+        const role = prompt.startsWith('Role: implementer')
+          ? 'implementer'
+          : prompt.startsWith('Role: fixer')
+            ? 'fixer'
+            : 'reviewer';
+        const timeoutIdx = call.args.indexOf('--timeout');
+        timeouts.push([role, timeoutIdx >= 0 ? call.args[timeoutIdx + 1] : undefined]);
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            ...okResult().structured_output,
+            runId: role === 'reviewer' ? 'rev-2' : `${role}-2`,
+            verdict: role === 'reviewer' ? 'pass' : null,
+          }),
+        };
+      });
+      await runLaneCycle({ config, forge: makeForge(issue, stateRef), git: makeGit(stateRef), spawn, state, save: async () => {} });
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+    }
+    assert.deepEqual(timeouts, [
+      ['implementer', '1800'],
+      ['fixer', '900'],
+      ['reviewer', '300'],
+    ]);
+    assert.ok(checkSetTimeoutMs.length >= 2, 'localCheck must still use checkTimeoutSec (600s)');
+  }
+});
+
+test('implementer retry carries dirty worktree context after timeout and stays unchanged when clean', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'rt-resume-dirty-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const runAttemptPair = async (dirtyStatus) => {
+    const issue = {
+      number: 1031,
+      title: 'Carry dirty edits',
+      body: 'Files: runtime/lanes.ts',
+      labels: ['rt:go'],
+      state: 'open',
+      createdAt: '2026-12-11T00:00:00.000Z',
+    };
+    const state = emptyState(1);
+    const config = makeHarnessConfig({ checkCommand: 'true', implementTimeoutSec: 1800 });
+    let head = 'sha-base';
+    const prompts = [];
+    const forge = {
+      async listIssues() { return [issue]; },
+      async addLabels(_n, labels) { for (const l of labels) if (!issue.labels.includes(l)) issue.labels.push(l); },
+      async removeLabels(_n, labels) { issue.labels = issue.labels.filter((l) => !labels.includes(l)); },
+      async comment() {},
+      async listComments() { return []; },
+      async closeIssue() {},
+      async findPull() { return null; },
+      async openPull() { return { number: 1 }; },
+      async checks() { return [{ name: 'ci', status: 'queued', conclusion: null, runId: 'ci-1' }]; },
+      async failedLog() { return ''; },
+      async merge() {},
+      async defaultBranch() { return 'main'; },
+      async defaultHead() { return 'sha-main'; },
+      async createIssue() { throw new Error('unexpected'); },
+      async diff() { return ''; },
+    };
+    const git = {
+      async ensureWorktree() { return root; },
+      async head() { return head; },
+      async ahead() { return head !== 'sha-base'; },
+      async changedFiles() { return []; },
+      async commitAll() { head = 'sha-impl'; return head; },
+      async diff() { return ''; },
+      async pushLane() {},
+      async updateFromDefault() { return { status: 'clean', head }; },
+      async status() { return dirtyStatus; },
+    };
+    const spawn = fakeSpawn((call) => {
+      if (call.command === 'sh') return { code: 0, stdout: 'ok', stderr: '' };
+      const prompt = call.options.env.ROUNDTABLE_PROMPT;
+      if (prompt.startsWith('Role: implementer')) {
+        prompts.push(prompt);
+        if (prompts.length === 1) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              ...okResult().structured_output,
+              runId: 'impl-timeout',
+              status: 'timeout',
+              verdict: null,
+              evidence: ['timed out'],
+            }),
+          };
+        }
+        return { code: 0, stdout: JSON.stringify({ ...okResult().structured_output, runId: 'impl-ok', verdict: null }) };
+      }
+      return { code: 0, stdout: JSON.stringify({ ...okResult().structured_output, runId: 'rev-ok', verdict: 'pass' }) };
+    });
+
+    await runLaneCycle({ config, forge, git, spawn, state, save: async () => {} });
+    await runLaneCycle({ config, forge, git, spawn, state, save: async () => {} });
+    return prompts;
+  };
+
+  const dirtyPrompts = await runAttemptPair({
+    dirty: [' M runtime/lanes.ts', '?? runtime/new-helper.ts'],
+    stat: ' runtime/lanes.ts | 12 +++++++-----\n 1 file changed, 7 insertions(+), 5 deletions(-)',
+  });
+  assert.equal(dirtyPrompts.length, 2);
+  assert.match(dirtyPrompts[1], /timeout after 1800s/);
+  assert.match(dirtyPrompts[1], /runtime\/lanes\.ts/);
+  assert.match(dirtyPrompts[1], /runtime\/new-helper\.ts/);
+  assert.match(dirtyPrompts[1], /Continue from the existing worktree changes\. Do not start over\./);
+
+  const cleanPrompts = await runAttemptPair({ dirty: [], stat: '' });
+  assert.equal(cleanPrompts.length, 2);
+  assert.equal(cleanPrompts[1], cleanPrompts[0]);
+});
+
+test('ProjectConfig round-trips role timeouts, ignores invalid values, and repo .roundtable.yml sets implementTimeoutSec', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rt-cfg-timeouts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const cfg = defaultProjectConfig();
+  cfg.implementTimeoutSec = 1800;
+  cfg.fixTimeoutSec = 900;
+  cfg.reviewTimeoutSec = 300;
+  await writeProjectConfig(dir, cfg);
+  const loaded = await loadProjectConfig(dir);
+  assert.equal(loaded.implementTimeoutSec, 1800);
+  assert.equal(loaded.fixTimeoutSec, 900);
+  assert.equal(loaded.reviewTimeoutSec, 300);
+
+  writeFileSync(join(dir, '.roundtable.yml'), [
+    'checkTimeoutSec: 0',
+    'implementTimeoutSec: -10',
+    'fixTimeoutSec: 0',
+    'reviewTimeoutSec: "fast"',
+    'lanes: 1',
+  ].join('\n'));
+  const invalidLoaded = await loadProjectConfig(dir);
+  assert.equal(invalidLoaded.checkTimeoutSec, 600);
+  assert.equal(invalidLoaded.implementTimeoutSec, undefined);
+  assert.equal(invalidLoaded.fixTimeoutSec, undefined);
+  assert.equal(invalidLoaded.reviewTimeoutSec, undefined);
+  assert.doesNotMatch(formatProjectConfig(invalidLoaded), /implementTimeoutSec|fixTimeoutSec|reviewTimeoutSec/);
+
+  const repoCfg = await loadProjectConfig(repoRoot);
+  assert.equal(repoCfg.implementTimeoutSec, 1800);
+  assert.equal(repoCfg.fixTimeoutSec, undefined);
+  assert.equal(repoCfg.reviewTimeoutSec, undefined);
+});
+
+test('createGitClient().status reports dirty files and clipped diff stat on a real git worktree', async (t) => {
+  const repo = mkdtempSync(join(tmpdir(), 'rt-git-status-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+
+  execFileSync('git', ['init'], { cwd: repo });
+  execFileSync('git', ['config', 'user.email', 'test@invalid'], { cwd: repo });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
+  writeFileSync(join(repo, 'tracked.txt'), 'line1\n');
+  execFileSync('git', ['add', 'tracked.txt'], { cwd: repo });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repo });
+
+  const gitClient = await createGitClient({ workspace: repo });
+  const clean = await gitClient.status(repo);
+  assert.deepEqual(clean, { dirty: [], stat: '' });
+
+  writeFileSync(join(repo, 'tracked.txt'), 'line1\nline2\n');
+  writeFileSync(join(repo, 'untracked.txt'), 'hello\n');
+  const dirty = await gitClient.status(repo);
+  assert.ok(dirty.dirty.some((line) => line.includes('tracked.txt')));
+  assert.ok(dirty.dirty.some((line) => line.includes('untracked.txt')));
+  assert.match(dirty.stat, /tracked\.txt/);
+  assert.ok(dirty.dirty.join('\n').length <= 1500);
+  assert.ok(dirty.stat.length <= 1500);
 });

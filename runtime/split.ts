@@ -74,7 +74,7 @@ export async function splitOpenRequirements(input: {
       write: true,
       model: input.config.roles.splitter.model,
       effort: input.config.roles.splitter.effort,
-      timeoutSec: input.config.checkTimeoutSec,
+      timeoutSec: input.config.implementTimeoutSec ?? input.config.checkTimeoutSec,
     }, {
       fallbackModel: input.config.fallbackModel,
       escalationModel: input.config.escalationModel,

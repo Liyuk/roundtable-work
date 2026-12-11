@@ -19,6 +19,7 @@ export async function createLaneServices(
     diff: (worktree, baseRef) => git.diffRange(worktree, baseRef),
     pushLane: (branch, worktree) => git.pushLaneBranch(branch, worktree),
     updateFromDefault: (worktree) => git.updateFromDefault(worktree),
+    status: (worktree) => git.status(worktree),
   };
   const laneForge: LaneForge = {
     listIssues: () => gh.listIssueCards(),

@@ -206,6 +206,13 @@ export async function createGitClient(opts: GitGitHubOptions): Promise<GitClient
       return git(['-C', worktree, 'diff', `${baseRef}...HEAD`], opts);
     },
 
+    async status(worktree: string): Promise<{ dirty: string[]; stat: string }> {
+      const rawDirty = (await git(['-C', worktree, 'status', '--short'], opts)).slice(0, 1500);
+      const dirty = rawDirty.split(/\r?\n/).map((line) => line.trimEnd()).filter(Boolean);
+      const stat = (await git(['-C', worktree, 'diff', '--stat'], opts)).trimEnd().slice(0, 1500);
+      return { dirty, stat };
+    },
+
     async defaultBranchName() {
       return defaultBranch(opts);
     },
