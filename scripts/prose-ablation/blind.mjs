@@ -41,9 +41,9 @@ export function blindText(text, extraTokens = []) {
   out = out.replace(/\brun-[A-Za-z0-9._-]+\b/g, '<REDACTED_RUN>');
   out = out.replace(/\b(?:On branch|branch)\s+[A-Za-z0-9._/-]+/gi, 'branch <REDACTED_BRANCH>');
 
-  for (const token of extraTokens) {
-    if (typeof token === 'string' && token.length >= 4) {
-      const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const marker of extraTokens) {
+    if (typeof marker === 'string' && marker.length >= 4) {
+      const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       out = out.replace(new RegExp(escaped, 'g'), '<REDACTED>');
     }
   }
