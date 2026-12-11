@@ -1,5 +1,5 @@
 /** Liveness, crash-restart/rollback, and pin-upgrade wrapper around the persistent supervisor session. */
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,7 +9,7 @@ import {
   type InboundWebhookServer,
   type InboundWebhookServerOptions,
 } from './inbox-ingest.ts';
-import { checksPhase, displayStage, laneBranch, runProjectCycle, type LaneForge } from './lanes.ts';
+import { displayStage, runProjectCycle, type LaneForge } from './lanes.ts';
 import { createDefaultOutboxSink, type WebhookFetch } from './outbox.ts';
 import { loadProjectConfig } from './project-config.ts';
 import {
@@ -143,10 +143,10 @@ export async function formatRegistryStatus(
 ): Promise<string> {
   const nowMs = options.now?.() ?? Date.now();
   const stallMs = resolveStallMs(options);
-  const stageMap = await readLaneStages(home);
 
   if (options.supervisor !== undefined) {
     const target = assertSafeSupervisorName(options.supervisor);
+    const stageMap = await readLaneStages(home, target);
     const projects = await projectsForSupervisor(home, target);
     const blocks = await formatProjectsStatusBlocks(home, projects, nowMs, stallMs, stageMap);
     const session = await loadSupervisorSession(home, target);
@@ -162,6 +162,7 @@ export async function formatRegistryStatus(
     || [...grouped.keys()].some((name) => name !== DEFAULT_SUPERVISOR);
 
   if (!hasNamed) {
+    const stageMap = await readLaneStages(home, DEFAULT_SUPERVISOR);
     const blocks = await formatProjectsStatusBlocks(home, registry.projects, nowMs, stallMs, stageMap);
     const session = await loadSupervisorSession(home, DEFAULT_SUPERVISOR);
     if (session) {
@@ -184,6 +185,7 @@ export async function formatRegistryStatus(
 
   const groups: string[] = [];
   for (const sup of orderedSupervisors) {
+    const stageMap = await readLaneStages(home, sup);
     const blocks = [`supervisor: ${sup}`];
     blocks.push(...await formatProjectsStatusBlocks(home, grouped.get(sup) ?? [], nowMs, stallMs, stageMap));
     const session = sup === DEFAULT_SUPERVISOR
@@ -310,137 +312,6 @@ type SupervisorWakeTracker = {
   wasQueueEmpty: boolean;
   hasCiWaitLanes: boolean;
 };
-
-type ScopedWakeSnapshot = {
-  fingerprint: string;
-  queueEmpty: boolean;
-  hasCiWaitLanes: boolean;
-};
-
-async function collectScopedSupervisorSnapshot(
-  home: string,
-  supervisor: string,
-  deps: Pick<SuperviseDeps, 'openForge' | 'env' | 'now' | 'stallMs'>,
-): Promise<ScopedWakeSnapshot> {
-  const projects = await projectsForSupervisor(home, supervisor);
-  const pendingInbox = openSupervisorInbox(home, { now: deps.now, supervisor }).pending();
-  const openForge = deps.openForge ?? (async (project: ProjectRecord) => {
-    const { createLaneServices } = await import('./lane-host.ts');
-    const services = await createLaneServices(project.checkout, join(projectDir(home, project.slug), 'worktrees'), deps.env);
-    return services.forge;
-  });
-  const nowMs = deps.now?.() ?? Date.now();
-  const stallMs = resolveStallMs(deps);
-  const stageMap = await readLaneStages(home);
-  let stageMapDirty = false;
-  let allLanesIdle = true;
-  let goCount = 0;
-  let hasCiWaitLanes = false;
-  const projectFingerprints: unknown[] = [];
-
-  for (const project of projects) {
-    let config;
-    try {
-      config = await loadProjectConfig(project.checkout);
-    } catch {
-      config = undefined;
-    }
-    const state = await loadState(home, project.slug, config);
-    let forge: LaneForge | null = null;
-    try {
-      forge = await openForge(project);
-    } catch {
-      forge = null;
-    }
-    const requiredChecks = config?.requiredChecks ?? [];
-    const laneStates = await Promise.all(
-      state.lanes.map(async (lane) => {
-        if (lane.issue != null) {
-          allLanesIdle = false;
-          if (lane.stage === 'ci-wait') {
-            hasCiWaitLanes = true;
-          }
-        }
-        const stageKey = `${project.slug}:${lane.id}`;
-        const stall = evaluateLaneStall(lane, stageMap[stageKey], nowMs, stallMs);
-        if (stall.next) {
-          const prev = stageMap[stageKey];
-          if (!prev || prev.signature !== stall.next.signature || prev.since !== stall.next.since) {
-            stageMap[stageKey] = stall.next;
-            stageMapDirty = true;
-          }
-        } else if (stageMap[stageKey]) {
-          delete stageMap[stageKey];
-          stageMapDirty = true;
-        }
-        let headSha: string | null = lane.head ?? null;
-        let ciPhase: 'pending' | 'red' | 'green' | null = null;
-        if (lane.issue != null && lane.pr != null && forge) {
-          try {
-            headSha = lane.head ?? (await forge.findPull(laneBranch(lane.issue)))?.headSha ?? null;
-            if (headSha) {
-              ciPhase = checksPhase(await forge.checks(headSha), requiredChecks);
-            }
-          } catch {
-            ciPhase = null;
-          }
-        }
-        return {
-          id: lane.id,
-          issue: lane.issue ?? null,
-          stage: lane.stage ?? null,
-          pr: lane.pr ?? null,
-          headSha,
-          ciPhase,
-          stalled: stall.stalled,
-        };
-      }),
-    );
-
-    let openIssues: Array<{ number: number; labels: string[] }> = [];
-    if (forge) {
-      try {
-        const issues = await forge.listIssues();
-        openIssues = issues
-          .filter((row) => row.state === 'open')
-          .sort((a, b) => a.number - b.number);
-        for (const issue of openIssues) {
-          if (issue.labels.includes('rt:go')) {
-            goCount += 1;
-          }
-        }
-      } catch {
-        openIssues = [];
-      }
-    }
-
-    projectFingerprints.push({
-      slug: project.slug,
-      pauseReason: state.pauseReason ?? null,
-      lanes: laneStates,
-      openIssues: openIssues.map((row) => ({
-        number: row.number,
-        labels: [...row.labels].sort(),
-      })),
-    });
-  }
-
-  if (stageMapDirty) {
-    const dir = dataRoot(home);
-    await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, 'supervisor-lane-stages.json'), `${JSON.stringify(stageMap, null, 2)}\n`, 'utf8');
-  }
-
-  const fingerprint = JSON.stringify({
-    projects: projectFingerprints,
-    pending: pendingInbox.map((row) => `${row.id}:${row.kind}:${row.issue}`).sort(),
-  });
-  return {
-    fingerprint,
-    queueEmpty: allLanesIdle && goCount === 0,
-    hasCiWaitLanes,
-  };
-}
 
 async function loadConsumedGlobalIds(
   home: string,
@@ -764,19 +635,13 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
               (row) => (rowTargets.get(row.id) ?? []).includes(sup) && !consumed.has(row.id),
             );
             const nowMs = deps.now?.() ?? Date.now();
-            const snapshot = activeSupervisors.length === 1 && sup === DEFAULT_SUPERVISOR
-              ? await collectSupervisorSnapshot(home, {
-                  openForge: deps.openForge,
-                  env: deps.env,
-                  now: deps.now,
-                  stallMs: deps.stallMs,
-                })
-              : await collectScopedSupervisorSnapshot(home, sup, {
-                  openForge: deps.openForge,
-                  env: deps.env,
-                  now: deps.now,
-                  stallMs: deps.stallMs,
-                });
+            const snapshot = await collectSupervisorSnapshot(home, {
+              supervisor: sup,
+              openForge: deps.openForge,
+              env: deps.env,
+              now: deps.now,
+              stallMs: deps.stallMs,
+            });
             tracker.hasCiWaitLanes = snapshot.hasCiWaitLanes;
             const queueBecameEmpty = snapshot.queueEmpty
               && tracker.lastDeliveredFingerprint !== null
@@ -905,6 +770,7 @@ export function createDefaultSupervisorSession(
     supervisor: sup,
   });
   const control = {
+    supervisor: sup,
     spawn: deps.spawn,
     env: deps.env,
     now: deps.now,
@@ -919,11 +785,17 @@ export function createDefaultSupervisorSession(
   return {
     async ensureAlive() {
       await loadSupervisorBinding(home, control);
-      await runSupervisorChat({ home, deps: control, status: await formatRegistryStatus(home, statusOptions) });
+      await runSupervisorChat({
+        home,
+        supervisor: sup,
+        deps: control,
+        status: await formatRegistryStatus(home, statusOptions),
+      });
     },
     async deliver(events) {
       return deliverSupervisorWake({
         home,
+        supervisor: sup,
         events,
         status: await formatRegistryStatus(home, statusOptions),
         deps: control,

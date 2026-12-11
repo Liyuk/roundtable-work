@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ import {
   addSupervisor,
   bindProjectSupervisor,
   emptyState,
+  loadSupervisorSession,
   saveState,
   saveSupervisorSession,
 } from '../runtime/registry.ts';
@@ -20,6 +22,7 @@ import {
   supervise,
   UPGRADE_RESTART_EXIT,
 } from '../runtime/supervisor.ts';
+import { laneStagesPath } from '../runtime/supervisor-control.ts';
 import {
   loadSupervisorInboxCursor,
   openSupervisorInbox,
@@ -325,6 +328,74 @@ test('supervise() uses ciPollMs if any active supervisor has a lane in ci-wait',
 
     assert.equal(code, UPGRADE_RESTART_EXIT);
     assert.deepEqual(sleeps, [60_000]);
+    assert.equal(existsSync(laneStagesPath(home, 'alpha')), true);
+    assert.equal(existsSync(laneStagesPath(home, 'default')), false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('createDefaultSupervisorSession isolates session.json, supervisor inbox consumption, and queueStatus by supervisor', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-multi-session-isolation-'));
+  try {
+    const projDefault = await addProject(home, { slug: 'acme__def', owner: 'acme', repo: 'def', checkout: join(home, 'def-co') });
+    const projAlpha = await addProject(home, { slug: 'acme__alp', owner: 'acme', repo: 'alp', checkout: join(home, 'alp-co') });
+    await addSupervisor(home, 'alpha');
+    await bindProjectSupervisor(home, projAlpha.slug, 'alpha');
+
+    // default has 2 idle lanes and a candidate issue; alpha has 2 idle lanes and its own candidate issue
+    await saveState(home, projDefault.slug, emptyState(2));
+    await saveState(home, projAlpha.slug, emptyState(2));
+
+    const defNotice = openSupervisorInbox(home, { supervisor: 'default' }).enqueue({
+      kind: 'message',
+      sender: 'default-owner',
+      question: 'message for default only',
+    });
+    const alphaNotice = openSupervisorInbox(home, { supervisor: 'alpha' }).enqueue({
+      kind: 'message',
+      sender: 'alpha-owner',
+      question: 'message for alpha only',
+    });
+
+    const { calls, binding } = fakeBinding();
+    const alphaSession = createDefaultSupervisorSession(
+      {
+        supervisorBinding: binding,
+        openForge: async (project) => {
+          if (project.slug === projDefault.slug) {
+            return mockForge({}, [{ number: 101, title: 'Default candidate', body: '', labels: [], state: 'open' }]);
+          }
+          return mockForge({}, [{ number: 201, title: 'Alpha candidate', body: '', labels: [], state: 'open' }]);
+        },
+      },
+      home,
+      'alpha',
+    );
+
+    await alphaSession.ensureAlive();
+    await alphaSession.deliver([{ id: 't1', kind: 'tick', body: { at: '2026-01-01T00:00:00.000Z' } }]);
+
+    // session.json isolation: alpha has a saved session, default does not
+    const alphaSaved = await loadSupervisorSession(home, 'alpha');
+    const defaultSaved = await loadSupervisorSession(home, 'default');
+    assert.ok(alphaSaved);
+    assert.equal(alphaSaved.turnCount, 1);
+    assert.equal(defaultSaved, null);
+
+    // supervisor inbox consumption isolation: alpha's message was consumed, default's remains pending
+    assert.equal(openSupervisorInbox(home, { supervisor: 'alpha' }).pending().length, 0);
+    const defaultPending = openSupervisorInbox(home, { supervisor: 'default' }).pending();
+    assert.equal(defaultPending.length, 1);
+    assert.equal(defaultPending[0].id, defNotice.id);
+
+    // prompt & queueStatus isolation: alpha saw its own message and candidate, not default's
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].prompt.includes(alphaNotice.id));
+    assert.match(calls[0].prompt, /alpha-owner/);
+    assert.doesNotMatch(calls[0].prompt, /default-owner/);
+    assert.match(calls[0].prompt, /Alpha candidate/);
+    assert.doesNotMatch(calls[0].prompt, /Default candidate/);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
