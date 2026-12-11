@@ -461,7 +461,7 @@ test('remember directive persists memory.md and injects it into buildSupervisorP
     transcript: [],
     mode: 'wake',
   });
-  assert.doesNotMatch(withoutMemory, /Persistent memory:/);
+  assert.match(withoutMemory, /Persistent memory \(0\/6000 chars\):\n\(none\)/);
 
   const withMemory = buildSupervisorPrompt({
     role: 'Role text',
@@ -472,7 +472,7 @@ test('remember directive persists memory.md and injects it into buildSupervisorP
     transcript: [],
     mode: 'wake',
   });
-  assert.match(withMemory, /Persistent memory:\n- \[2026-12-09\] Owner prefers concise status updates\./);
+  assert.match(withMemory, /Persistent memory \(52\/6000 chars\):\n- \[2026-12-09\] Owner prefers concise status updates\./);
 
   const home = mkdtempSync(join(tmpdir(), 'rt-sup-mem-'));
   try {
@@ -494,7 +494,11 @@ test('remember directive persists memory.md and injects it into buildSupervisorP
     const chat = await runSupervisorChat({
       home,
       message: 'Remember not to release on Fridays.',
-      deps: { binding: harness.binding, openForge: async () => mock.forge, now: () => Date.UTC(2026, 11, 9) },
+      deps: {
+        binding: harness.binding,
+        openForge: async () => mock.forge,
+        now: () => new Date(2026, 11, 9, 12, 0, 0).getTime(),
+      },
     });
     assert.deepEqual(chat.actions, [
       { type: 'remember', note: 'Always hold releases on Fridays.' },
@@ -510,9 +514,13 @@ test('remember directive persists memory.md and injects it into buildSupervisorP
       home,
       events: [{ id: 'tick:1', kind: 'tick', body: {} }],
       status: 'acme/widget\nlane 1  idle',
-      deps: { binding: harness.binding, openForge: async () => mock.forge, now: () => Date.UTC(2026, 11, 10) },
+      deps: {
+        binding: harness.binding,
+        openForge: async () => mock.forge,
+        now: () => new Date(2026, 11, 10, 12, 0, 0).getTime(),
+      },
     });
-    assert.match(harness.calls[1].prompt, /Persistent memory:/);
+    assert.match(harness.calls[1].prompt, /Persistent memory \(\d+\/6000 chars\):/);
     assert.match(harness.calls[1].prompt, /Always hold releases on Fridays\./);
 
     const updatedMemory = await readSupervisorMemory(home);
