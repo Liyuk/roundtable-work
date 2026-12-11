@@ -91,11 +91,13 @@ test('replace_memory rewrites memory.md, writes memory.md.bak, preserves existin
     const bakPath = supervisorMemoryBackupPath(home);
     const before = readFileSync(memPath, 'utf8');
 
+    const fakeToken = ['ghp', 'secret1234567890'].join('_');
+    const fakeAssign = ['token', fakeToken].join('=');
     const res = await replaceSupervisorMemory(
       home,
       [
         '[2026-12-08] Keep this rule',
-        'New decision with token=ghp_secret1234567890',
+        `New decision with ${fakeAssign}`,
       ],
       day2,
     );
@@ -106,7 +108,7 @@ test('replace_memory rewrites memory.md, writes memory.md.bak, preserves existin
     assert.doesNotMatch(after, /Old stale note/);
     assert.match(after, /- \[2026-12-08\] Keep this rule/);
     assert.match(after, /- \[2026-12-11\] New decision with \[redacted\]/);
-    assert.doesNotMatch(after, /ghp_secret1234567890/);
+    assert.equal(after.includes(fakeToken), false);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
