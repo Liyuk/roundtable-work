@@ -1,6 +1,7 @@
 /** The supervisor agent session is the control plane. The wrapper only executes its directives. */
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 import { createHarness, type HarnessAdapter } from './harness.ts';
 import { checksPhase, laneBranch, listedPaths, type IssueCard, type LaneForge } from './lanes.ts';
@@ -13,7 +14,7 @@ import {
   type LaneState,
   type ProjectRecord,
 } from './registry.ts';
-import { oneLine } from './redact.ts';
+import { oneLine, redactSecrets } from './redact.ts';
 import { childBody, type ChildSpec } from './split.ts';
 import {
   applyInboxResolutions,
@@ -30,6 +31,9 @@ const ROLE_URL = new URL('./prompts/supervisor-session.md', import.meta.url);
 const TRANSCRIPT_LIMIT = 12;
 
 export const MAX_NEW_GO_PER_WAKE = 3;
+export const MEMORY_MAX_CHARS = 6000;
+export const MEMORY_WARN_CHARS = 4800;
+export const MEMORY_NOTE_MAX_CHARS = 500;
 const SPLIT_BLOCKED_LABELS = new Set(['rt:deferred', 'rt:ask', 'rt:blocked']);
 const PROMOTE_BLOCKED_LABELS = new Set(['rt:deferred', 'rt:ask', 'rt:blocked', 'rt:hold', 'rt:wip', 'rt:go']);
 
@@ -43,6 +47,7 @@ export type SupervisorAction =
   | { type: 'promote'; issue: number; slug?: string }
   | { type: 'close'; issue: number; slug?: string; reason: string }
   | { type: 'remember'; note: string }
+  | { type: 'replace_memory'; notes: string[] }
   | { type: 'upgrade'; sha: string; checkout?: string }
   | { type: 'restart' };
 
@@ -87,6 +92,10 @@ export const DIRECTIVES = {
   remember: {
     shape: '{"type":"remember","note":"..."}',
     summary: 'persist durable note to memory.md across sessions',
+  },
+  replace_memory: {
+    shape: '{"type":"replace_memory","notes":["..."]}',
+    summary: 'rewrite memory.md with a cleaned list of notes',
   },
   upgrade: {
     shape: '{"type":"upgrade","sha":"<commit>","checkout":"<repo>"}',
@@ -275,9 +284,19 @@ function normalizeAction(item: unknown): SupervisorAction | null {
     };
   }
   if (row.type === 'remember') {
-    const note = typeof row.note === 'string' && row.note.trim() ? oneLine(row.note, 500) : '';
+    const note = typeof row.note === 'string' && row.note.trim() ? cleanMemoryNote(row.note) : '';
     if (!note) return null;
     return { type: 'remember', note };
+  }
+  if (row.type === 'replace_memory') {
+    if (!Array.isArray(row.notes)) return null;
+    const notes: string[] = [];
+    for (const entry of row.notes) {
+      if (typeof entry !== 'string') continue;
+      const cleaned = cleanMemoryNote(entry);
+      if (cleaned) notes.push(cleaned);
+    }
+    return { type: 'replace_memory', notes };
   }
   if (row.type === 'split') {
     const issue = positiveInt(row.issue);
@@ -343,6 +362,8 @@ export function buildSupervisorPrompt(input: {
   status: string;
   queueStatus?: string;
   memory?: string;
+  memoryFeedback?: string;
+  memoryReview?: boolean;
   events: ControlEvent[];
   pending: SupervisorNotice[];
   transcript: string[];
@@ -393,8 +414,22 @@ export function buildSupervisorPrompt(input: {
   if (inboundMessages.length) {
     sections.push('', 'Inbound IM messages:', inboundMessages.join('\n'));
   }
-  if (input.memory?.trim()) {
-    sections.push('', 'Persistent memory:', input.memory.trim());
+  const memoryText = input.memory?.trim() ?? '';
+  const memoryChars = memoryText.length;
+  const memoryLines = [memoryText || '(none)'];
+  if (memoryChars >= MEMORY_WARN_CHARS) {
+    memoryLines.push('Memory is near the cap; merge duplicates or drop stale notes with replace_memory.');
+  }
+  sections.push('', `Persistent memory (${memoryChars}/${MEMORY_MAX_CHARS} chars):`, ...memoryLines);
+  if (input.memoryReview) {
+    sections.push(
+      '',
+      'Memory review:',
+      'New session started. Review Persistent memory: drop finished or stale notes and merge duplicates with replace_memory.',
+    );
+  }
+  if (input.memoryFeedback?.trim()) {
+    sections.push('', 'Memory feedback:', input.memoryFeedback.trim());
   }
   sections.push(
     '',
@@ -852,8 +887,48 @@ function transcriptPath(home: string): string {
   return join(dataRoot(home), 'supervisor-session', 'transcript.jsonl');
 }
 
+export type MemoryWriteResult =
+  | { ok: true }
+  | { ok: false; reason: string; rejected: string };
+
+type MemoryFeedbackEntry = {
+  reason: string;
+  rejected: string;
+};
+
+export function cleanMemoryNote(text: string, max = MEMORY_NOTE_MAX_CHARS): string {
+  const clean = redactSecrets(text).replace(/\s+/g, ' ').trim();
+  if (clean.length <= max) return clean;
+  return clean.slice(0, max).trimEnd();
+}
+
+function formatLocalDate(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+async function atomicWriteFile(path: string, content: string): Promise<void> {
+  const tmpPath = `${path}.tmp-${process.pid}-${randomUUID()}`;
+  await writeFile(tmpPath, content, 'utf8');
+  try {
+    await rename(tmpPath, path);
+  } catch (err) {
+    await rm(tmpPath, { force: true }).catch(() => undefined);
+    throw err;
+  }
+}
+
 export function supervisorMemoryPath(home: string): string {
   return join(dataRoot(home), 'supervisor-session', 'memory.md');
+}
+
+export function supervisorMemoryBackupPath(home: string): string {
+  return join(dirname(supervisorMemoryPath(home)), 'memory.md.bak');
+}
+
+export function supervisorMemoryFeedbackPath(home: string): string {
+  return join(dirname(supervisorMemoryPath(home)), 'memory-feedback.json');
 }
 
 export async function readSupervisorMemory(home: string): Promise<string> {
@@ -868,11 +943,11 @@ export async function appendSupervisorMemory(
   home: string,
   note: string,
   now?: (() => number) | number,
-): Promise<void> {
-  const cleaned = oneLine(note, 500);
-  if (!cleaned) return;
+): Promise<MemoryWriteResult> {
+  const cleaned = cleanMemoryNote(note);
+  if (!cleaned) return { ok: true };
   const path = supervisorMemoryPath(home);
-  await mkdir(join(dataRoot(home), 'supervisor-session'), { recursive: true });
+  await mkdir(dirname(path), { recursive: true });
   let existing = '';
   try {
     existing = await readFile(path, 'utf8');
@@ -886,16 +961,121 @@ export async function appendSupervisorMemory(
       .filter((line) => line.startsWith('- '))
       .map((line) => line.replace(/^- (?:\[\d{4}-\d{2}-\d{2}\]\s+)?/, '')),
   );
-  if (existingNotes.has(cleaned)) return;
+  if (existingNotes.has(cleaned)) return { ok: true };
   const ms = typeof now === 'function' ? now() : typeof now === 'number' ? now : Date.now();
-  const date = new Date(ms).toISOString().slice(0, 10);
+  const date = formatLocalDate(ms);
   const entry = `- [${date}] ${cleaned}\n`;
-  if (!existing.trim()) {
-    await appendFile(path, `# Supervisor Memory\n\n${entry}`);
-    return;
+  const nextContent = !existing.trim()
+    ? `# Supervisor Memory\n\n${entry}`
+    : `${existing}${existing.endsWith('\n') ? '' : '\n'}${entry}`;
+  if (nextContent.length > MEMORY_MAX_CHARS) {
+    return {
+      ok: false,
+      reason: `remember refused: memory.md would be ${nextContent.length}/${MEMORY_MAX_CHARS} chars (exceeds cap)`,
+      rejected: cleaned,
+    };
   }
-  const prefix = existing.endsWith('\n') ? '' : '\n';
-  await appendFile(path, `${prefix}${entry}`);
+  await atomicWriteFile(path, nextContent);
+  return { ok: true };
+}
+
+export async function replaceSupervisorMemory(
+  home: string,
+  notes: readonly string[],
+  now?: (() => number) | number,
+): Promise<MemoryWriteResult> {
+  const path = supervisorMemoryPath(home);
+  await mkdir(dirname(path), { recursive: true });
+  let existing = '';
+  let existed = false;
+  try {
+    existing = await readFile(path, 'utf8');
+    existed = true;
+  } catch {
+    existing = '';
+    existed = false;
+  }
+  const cleanedNotes = notes
+    .map((entry) => cleanMemoryNote(entry))
+    .filter((entry) => entry.length > 0);
+  if (!cleanedNotes.length) {
+    if (existing.trim()) {
+      return {
+        ok: false,
+        reason: 'replace_memory refused: empty notes list cannot overwrite non-empty memory.md',
+        rejected: '(empty notes list)',
+      };
+    }
+    return { ok: true };
+  }
+  const ms = typeof now === 'function' ? now() : typeof now === 'number' ? now : Date.now();
+  const date = formatLocalDate(ms);
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const raw of cleanedNotes) {
+    const body = raw.replace(/^-+\s*/, '');
+    const formatted = /^\[\d{4}-\d{2}-\d{2}\]\s+/.test(body) ? `- ${body}` : `- [${date}] ${body}`;
+    if (seen.has(formatted)) continue;
+    seen.add(formatted);
+    lines.push(formatted);
+  }
+  const nextContent = `# Supervisor Memory\n\n${lines.join('\n')}\n`;
+  if (nextContent.length > MEMORY_MAX_CHARS) {
+    return {
+      ok: false,
+      reason: `replace_memory refused: memory.md would be ${nextContent.length}/${MEMORY_MAX_CHARS} chars (exceeds cap)`,
+      rejected: lines.join('\n'),
+    };
+  }
+  if (existed) {
+    await atomicWriteFile(supervisorMemoryBackupPath(home), existing);
+  }
+  await atomicWriteFile(path, nextContent);
+  return { ok: true };
+}
+
+export async function readSupervisorMemoryFeedback(home: string): Promise<string> {
+  try {
+    const raw = await readFile(supervisorMemoryFeedbackPath(home), 'utf8');
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return '';
+    const lines: string[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const reason = typeof (item as MemoryFeedbackEntry).reason === 'string'
+        ? redactSecrets((item as MemoryFeedbackEntry).reason).trim()
+        : '';
+      const rejected = typeof (item as MemoryFeedbackEntry).rejected === 'string'
+        ? redactSecrets((item as MemoryFeedbackEntry).rejected).trim()
+        : '';
+      if (!reason) continue;
+      lines.push(rejected ? `${reason}\nRejected: ${rejected}` : reason);
+    }
+    return lines.join('\n\n');
+  } catch {
+    return '';
+  }
+}
+
+async function appendSupervisorMemoryFeedback(home: string, reason: string, rejected: string): Promise<void> {
+  const path = supervisorMemoryFeedbackPath(home);
+  await mkdir(dirname(path), { recursive: true });
+  let entries: MemoryFeedbackEntry[] = [];
+  try {
+    const parsed = JSON.parse(await readFile(path, 'utf8')) as unknown;
+    if (Array.isArray(parsed)) entries = parsed as MemoryFeedbackEntry[];
+  } catch {
+    entries = [];
+  }
+  entries.push({
+    reason: redactSecrets(reason).trim(),
+    rejected: redactSecrets(rejected).trim(),
+  });
+  await atomicWriteFile(path, JSON.stringify(entries, null, 2));
+}
+
+async function clearSupervisorMemoryFeedback(home: string): Promise<void> {
+  await rm(supervisorMemoryFeedbackPath(home), { force: true }).catch(() => undefined);
 }
 
 export async function readTranscript(home: string): Promise<TranscriptLine[]> {
@@ -980,7 +1160,16 @@ export async function executeSupervisorActions(
   for (const action of actions) {
     if (action.type === 'hold') continue;
     if (action.type === 'remember') {
-      await appendSupervisorMemory(input.home, action.note, input.now);
+      const res = await appendSupervisorMemory(input.home, action.note, input.now);
+      if (!res.ok) {
+        await appendSupervisorMemoryFeedback(input.home, res.reason, res.rejected);
+      }
+    }
+    if (action.type === 'replace_memory') {
+      const res = await replaceSupervisorMemory(input.home, action.notes, input.now);
+      if (!res.ok) {
+        await appendSupervisorMemoryFeedback(input.home, res.reason, res.rejected);
+      }
     }
     if (action.type === 'restart') restart = true;
     if (action.type === 'upgrade') {
@@ -1442,10 +1631,14 @@ export async function runSupervisorChat(input: {
   const role = await loadSupervisorRolePrompt();
   const prior = await readTranscript(input.home);
   const memory = await readSupervisorMemory(input.home);
+  const memoryFeedback = await readSupervisorMemoryFeedback(input.home);
+  const memoryReview = Boolean(memory.trim()) && (await runner.willStartFreshSession());
   const prompt = buildSupervisorPrompt({
     role,
     status: input.status ?? '',
     memory,
+    memoryFeedback,
+    memoryReview,
     events: [],
     pending: inbox.pending(),
     transcript: formatTranscript(prior),
@@ -1484,6 +1677,8 @@ export async function deliverSupervisorWake(input: {
   const role = await loadSupervisorRolePrompt();
   const queueStatus = input.queueStatus ?? formatQueueStatus(await collectSupervisorSnapshot(input.home, deps));
   const memory = await readSupervisorMemory(input.home);
+  const memoryFeedback = await readSupervisorMemoryFeedback(input.home);
+  const memoryReview = Boolean(memory.trim()) && (await runner.willStartFreshSession());
   const pending = inbox.pending();
   const inboundMessages = pending.filter((entry) => entry.kind === 'message');
   await emitToOutbox(deps.outbox, noticeOutboxEntries(pending), deps.onNote);
@@ -1492,6 +1687,8 @@ export async function deliverSupervisorWake(input: {
     status: input.status,
     queueStatus,
     memory,
+    memoryFeedback,
+    memoryReview,
     events: input.events,
     pending,
     transcript: formatTranscript(await readTranscript(input.home)),
@@ -1546,6 +1743,7 @@ async function finishTurn(
   if (!turn.outcome.ok) {
     throw new Error(turn.outcome.error ?? 'supervisor turn failed');
   }
+  await clearSupervisorMemoryFeedback(home);
   const text = turn.outcome.text ?? '';
   await appendTranscript(home, 'supervisor', text || '(empty)');
   const actions = parseSupervisorDirectives(text);
@@ -1604,6 +1802,7 @@ export function formatChatResult(result: ChatResult): string {
     else if (action.type === 'split') lines.push(`applied split #${action.issue} (${action.children.length} children)`);
     else if (action.type === 'promote') lines.push(`applied promote #${action.issue}`);
     else if (action.type === 'remember') lines.push('applied remember');
+    else if (action.type === 'replace_memory') lines.push('applied replace_memory');
     else if (action.type === 'advance') lines.push('applied advance');
     else if (action.type === 'hold') lines.push('applied hold');
     else if (action.type === 'upgrade') lines.push(`applied upgrade ${action.sha}`);

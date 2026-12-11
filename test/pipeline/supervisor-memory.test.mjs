@@ -1,0 +1,406 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { clipRedacted } from '../../runtime/redact.ts';
+import { addProject, loadSupervisorSession } from '../../runtime/registry.ts';
+import {
+  MEMORY_MAX_CHARS,
+  MEMORY_WARN_CHARS,
+  appendSupervisorMemory,
+  buildSupervisorPrompt,
+  deliverSupervisorWake,
+  executeSupervisorActions,
+  loadSupervisorRolePrompt,
+  parseSupervisorDirectives,
+  readSupervisorMemory,
+  replaceSupervisorMemory,
+  runSupervisorChat,
+  supervisorMemoryBackupPath,
+  supervisorMemoryPath,
+} from '../../runtime/supervisor-control.ts';
+
+function fakeForge() {
+  return {
+    listIssues: async () => [],
+    addLabels: async () => undefined,
+    removeLabels: async () => undefined,
+    comment: async () => undefined,
+    createIssue: async () => ({ number: 1, title: '', body: '', labels: [], state: 'open' }),
+    closeIssue: async () => undefined,
+    openPullRequest: async () => ({ number: 1, url: '', head: '', base: '' }),
+    listPullRequests: async () => [],
+    mergePullRequest: async () => undefined,
+    listChecks: async () => [],
+    failedLog: async () => '',
+  };
+}
+
+function fence(actions) {
+  return ['```roundtable-directives', JSON.stringify({ actions }), '```'].join('\n');
+}
+
+function makeHarness(responder) {
+  const calls = [];
+  let seq = 0;
+  return {
+    calls,
+    binding: {
+      model: 'fake-model',
+      worktree: process.cwd(),
+      contextThresholdTokens: 1000,
+      adapter: {
+        name: 'fake',
+        run: async () => ({ ok: true, code: 0, stdout: '', stderr: '' }),
+        runSession: async (req) => {
+          seq += 1;
+          calls.push({ prompt: req.prompt, resume: req.resume, sessionId: req.sessionId });
+          const reply = responder(req, seq);
+          if (typeof reply === 'object' && reply.ok === false) {
+            return {
+              ok: false,
+              sessionId: req.sessionId,
+              error: reply.error,
+              tokens: { input: 0, output: 0, total: 0 },
+            };
+          }
+          return {
+            ok: true,
+            sessionId: req.sessionId,
+            text: reply,
+            tokens: { input: 200, output: 100, total: 300 },
+          };
+        },
+      },
+    },
+  };
+}
+
+test('replace_memory rewrites memory.md, writes memory.md.bak, preserves existing dates, and redacts secrets', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-mem-replace-'));
+  try {
+    const day1 = new Date(2026, 11, 8, 12, 0, 0).getTime();
+    const day2 = new Date(2026, 11, 11, 12, 0, 0).getTime();
+    await appendSupervisorMemory(home, 'Old stale note', day1);
+    await appendSupervisorMemory(home, 'Keep this rule', day1);
+
+    const memPath = supervisorMemoryPath(home);
+    const bakPath = supervisorMemoryBackupPath(home);
+    const before = readFileSync(memPath, 'utf8');
+
+    const res = await replaceSupervisorMemory(
+      home,
+      [
+        '[2026-12-08] Keep this rule',
+        'New decision with token=ghp_secret1234567890',
+      ],
+      day2,
+    );
+    assert.deepEqual(res, { ok: true });
+    assert.equal(readFileSync(bakPath, 'utf8'), before);
+
+    const after = readFileSync(memPath, 'utf8');
+    assert.doesNotMatch(after, /Old stale note/);
+    assert.match(after, /- \[2026-12-08\] Keep this rule/);
+    assert.match(after, /- \[2026-12-11\] New decision with \[redacted\]/);
+    assert.doesNotMatch(after, /ghp_secret1234567890/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('empty replace_memory on non-empty memory is refused and surfaces Memory feedback once', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-mem-empty-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const day = new Date(2026, 11, 11, 12, 0, 0).getTime();
+    await appendSupervisorMemory(home, 'Owner rule: never force push.', day);
+    const before = readFileSync(supervisorMemoryPath(home), 'utf8');
+
+    const harness = makeHarness((_req, callIndex) => {
+      if (callIndex === 1) return fence([{ type: 'replace_memory', notes: [] }]);
+      return fence([{ type: 'hold' }]);
+    });
+
+    await deliverSupervisorWake({
+      home,
+      events: [{ id: 'tick:1', kind: 'tick', body: {} }],
+      status: 'idle',
+      deps: { binding: harness.binding, openForge: async () => fakeForge(), now: () => day },
+    });
+
+    assert.equal(readFileSync(supervisorMemoryPath(home), 'utf8'), before);
+    assert.equal(existsSync(supervisorMemoryBackupPath(home)), false);
+
+    // Turn 2 receives Memory feedback
+    await deliverSupervisorWake({
+      home,
+      events: [{ id: 'tick:2', kind: 'tick', body: {} }],
+      status: 'idle',
+      deps: { binding: harness.binding, openForge: async () => fakeForge(), now: () => day },
+    });
+    assert.match(harness.calls[1].prompt, /Memory feedback:/);
+    assert.match(harness.calls[1].prompt, /empty notes list/);
+
+    // Turn 3 no longer receives Memory feedback
+    await deliverSupervisorWake({
+      home,
+      events: [{ id: 'tick:3', kind: 'tick', body: {} }],
+      status: 'idle',
+      deps: { binding: harness.binding, openForge: async () => fakeForge(), now: () => day },
+    });
+    assert.doesNotMatch(harness.calls[2].prompt, /Memory feedback:/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('writes exceeding 6000 chars are refused, leave file unchanged, and inject Memory feedback once', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-mem-cap-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const day = new Date(2026, 11, 11, 12, 0, 0).getTime();
+    // Fill memory close to 6000 chars using 13 notes of ~450 chars each (~5850 chars)
+    const seedNotes = Array.from({ length: 13 }, (_, i) => `Note ${i}: ` + 'a'.repeat(420));
+    const seedRes = await replaceSupervisorMemory(home, seedNotes, day);
+    assert.deepEqual(seedRes, { ok: true });
+    const before = readFileSync(supervisorMemoryPath(home), 'utf8');
+    assert.ok(before.length > 5500 && before.length <= MEMORY_MAX_CHARS);
+
+    const rejectedText = 'This extra note will push memory over the 6000 char cap: ' + 'z'.repeat(300);
+    const harness = makeHarness((_req, callIndex) => {
+      if (callIndex === 1) return fence([{ type: 'remember', note: rejectedText }]);
+      return fence([{ type: 'hold' }]);
+    });
+
+    await runSupervisorChat({
+      home,
+      message: 'Save that note',
+      deps: { binding: harness.binding, openForge: async () => fakeForge(), now: () => day },
+    });
+
+    // File is unchanged
+    assert.equal(readFileSync(supervisorMemoryPath(home), 'utf8'), before);
+
+    // Next turn sees Memory feedback with reason and rejected text
+    await deliverSupervisorWake({
+      home,
+      events: [{ id: 'tick:1', kind: 'tick', body: {} }],
+      status: 'idle',
+      deps: { binding: harness.binding, openForge: async () => fakeForge(), now: () => day },
+    });
+    assert.match(harness.calls[1].prompt, /Memory feedback:/);
+    assert.match(harness.calls[1].prompt, /exceeds cap/);
+    assert.match(harness.calls[1].prompt, /This extra note will push memory over the 6000 char cap/);
+
+    // Following turn no longer shows Memory feedback
+    await deliverSupervisorWake({
+      home,
+      events: [{ id: 'tick:2', kind: 'tick', body: {} }],
+      status: 'idle',
+      deps: { binding: harness.binding, openForge: async () => fakeForge(), now: () => day },
+    });
+    assert.doesNotMatch(harness.calls[2].prompt, /Memory feedback:/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('replace_memory and remember in the same turn execute in output order', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-mem-order-'));
+  try {
+    const day = new Date(2026, 11, 11, 12, 0, 0).getTime();
+    await appendSupervisorMemory(home, 'Stale note', day);
+
+    const parsed = parseSupervisorDirectives(fence([
+      { type: 'replace_memory', notes: ['Kept note'] },
+      { type: 'remember', note: 'Appended note' },
+    ]));
+    await executeSupervisorActions(parsed, { home, now: () => day });
+
+    const mem1 = await readSupervisorMemory(home);
+    assert.doesNotMatch(mem1, /Stale note/);
+    assert.match(mem1, /Kept note/);
+    assert.match(mem1, /Appended note/);
+
+    // Reverse order: remember first, then replace_memory overwrites it
+    const reversed = parseSupervisorDirectives(fence([
+      { type: 'remember', note: 'Dropped by replace' },
+      { type: 'replace_memory', notes: ['Final note'] },
+    ]));
+    await executeSupervisorActions(reversed, { home, now: () => day });
+
+    const mem2 = await readSupervisorMemory(home);
+    assert.doesNotMatch(mem2, /Dropped by replace/);
+    assert.match(mem2, /Final note/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('buildSupervisorPrompt shows usage heading and adds cleanup hint at >= 4800 chars', () => {
+  const under = buildSupervisorPrompt({
+    role: 'Role',
+    status: 'idle',
+    memory: 'x'.repeat(MEMORY_WARN_CHARS - 1),
+    events: [],
+    pending: [],
+    transcript: [],
+    mode: 'wake',
+  });
+  assert.match(under, new RegExp(`Persistent memory \\(${MEMORY_WARN_CHARS - 1}/${MEMORY_MAX_CHARS} chars\\):`));
+  assert.doesNotMatch(under, /replace_memory/);
+
+  const atLimit = buildSupervisorPrompt({
+    role: 'Role',
+    status: 'idle',
+    memory: 'x'.repeat(MEMORY_WARN_CHARS),
+    events: [],
+    pending: [],
+    transcript: [],
+    mode: 'wake',
+  });
+  assert.match(atLimit, new RegExp(`Persistent memory \\(${MEMORY_WARN_CHARS}/${MEMORY_MAX_CHARS} chars\\):`));
+  assert.match(atLimit, /replace_memory/);
+});
+
+test('first turn after rotation includes Memory review: and later turns do not (and failed first turn retains it)', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-mem-review-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const day = new Date(2026, 11, 11, 12, 0, 0).getTime();
+    await appendSupervisorMemory(home, 'Keep PRs small.', day);
+
+    let failNext = false;
+    let tokensToReturn = 1500;
+    const calls = [];
+    const binding = {
+      model: 'fake-model',
+      worktree: process.cwd(),
+      contextThresholdTokens: 1000,
+      adapter: {
+        name: 'fake',
+        run: async () => ({ ok: true, code: 0, stdout: '', stderr: '' }),
+        runSession: async (req) => {
+          calls.push(req.prompt);
+          if (failNext) {
+            failNext = false;
+            return {
+              ok: false,
+              sessionId: req.sessionId,
+              error: 'transient failure',
+              tokens: { input: 0, output: 0, total: 0 },
+            };
+          }
+          return {
+            ok: true,
+            sessionId: req.sessionId,
+            text: fence([{ type: 'hold' }]),
+            tokens: { input: tokensToReturn, output: 10, total: tokensToReturn + 10 },
+          };
+        },
+      },
+    };
+
+    // Turn 1 (fresh session with memory): includes Memory review:, returns 1510 tokens (> 1000 threshold)
+    await deliverSupervisorWake({
+      home,
+      events: [{ id: 'tick:1', kind: 'tick', body: {} }],
+      status: 'idle',
+      deps: { binding, openForge: async () => fakeForge(), now: () => day },
+    });
+    assert.match(calls[0], /Memory review:/);
+
+    // Turn 2: contextTokens (1510) > threshold (1000) -> rotates! Simulate failed first turn after rotation.
+    failNext = true;
+    await assert.rejects(
+      deliverSupervisorWake({
+        home,
+        events: [{ id: 'tick:2', kind: 'tick', body: {} }],
+        status: 'idle',
+        deps: { binding, openForge: async () => fakeForge(), now: () => day },
+      }),
+      /transient failure/,
+    );
+    assert.match(calls[1], /Memory review:/);
+    const failedSession = await loadSupervisorSession(home);
+    assert.equal(failedSession?.turnCount, 0);
+
+    // Retry first turn of rotated session -> still has Memory review:, returns low tokens (300)
+    tokensToReturn = 290;
+    await deliverSupervisorWake({
+      home,
+      events: [{ id: 'tick:3', kind: 'tick', body: {} }],
+      status: 'idle',
+      deps: { binding, openForge: async () => fakeForge(), now: () => day },
+    });
+    assert.match(calls[2], /Memory review:/);
+
+    // Turn 2 of rotated session -> does NOT include Memory review:
+    await deliverSupervisorWake({
+      home,
+      events: [{ id: 'tick:4', kind: 'tick', body: {} }],
+      status: 'idle',
+      deps: { binding, openForge: async () => fakeForge(), now: () => day },
+    });
+    assert.doesNotMatch(calls[3], /Memory review:/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('memory notes over 500 chars keep the beginning while global clipRedacted keeps the tail', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-mem-clip-'));
+  try {
+    const longNote = 'START_MARKER ' + 'm'.repeat(520) + ' END_MARKER';
+    assert.match(clipRedacted(longNote, 500), /END_MARKER$/);
+    assert.doesNotMatch(clipRedacted(longNote, 500), /^START_MARKER/);
+
+    const parsed = parseSupervisorDirectives(fence([{ type: 'remember', note: longNote }]));
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].type, 'remember');
+    if (parsed[0].type === 'remember') {
+      assert.match(parsed[0].note, /^START_MARKER/);
+      assert.doesNotMatch(parsed[0].note, /END_MARKER/);
+      assert.ok(parsed[0].note.length <= 500);
+    }
+
+    await appendSupervisorMemory(home, longNote, new Date(2026, 11, 11, 12, 0, 0).getTime());
+    const stored = await readSupervisorMemory(home);
+    assert.match(stored, /START_MARKER/);
+    assert.doesNotMatch(stored, /END_MARKER/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('memory dates use local date instead of UTC (after 16:00 Pacific)', () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-mem-tz-'));
+  try {
+    // 2026-12-11T17:00:00-08:00 is 2026-12-12T01:00:00Z in UTC
+    const ms = Date.parse('2026-12-11T17:00:00-08:00');
+    const script = `
+      import { appendSupervisorMemory, readSupervisorMemory } from './runtime/supervisor-control.ts';
+      await appendSupervisorMemory(${JSON.stringify(home)}, 'Evening Pacific note', ${ms});
+      console.log(await readSupervisorMemory(${JSON.stringify(home)}));
+    `;
+    const output = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: process.cwd(),
+      env: { ...process.env, TZ: 'America/Los_Angeles' },
+      encoding: 'utf8',
+    });
+    assert.match(output, /- \[2026-12-11\] Evening Pacific note/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('supervisor-session.md includes memory rules', async () => {
+  const prompt = await loadSupervisorRolePrompt();
+  assert.match(prompt, /owner decisions, bans, preferences/i);
+  assert.match(prompt, /Never edit `memory\.md` with shell tools/i);
+  assert.match(prompt, /never delete rules the owner set as long-term/i);
+});
