@@ -517,6 +517,7 @@ export type SupervisorSnapshot = {
   goCount: number;
   queuedRtGoCount: number;
   queueEmpty: boolean;
+  hasCiWaitLanes: boolean;
   activeLanes: ActiveLaneInfo[];
   candidates: CandidateIssue[];
   stalledLanes: StalledLane[];
@@ -538,6 +539,7 @@ export async function collectSupervisorSnapshot(
   let idleLanes = 0;
   let goCount = 0;
   let queuedRtGoCount = 0;
+  let hasCiWaitLanes = false;
   const activeLanes: ActiveLaneInfo[] = [];
   const candidates: CandidateIssue[] = [];
   const stalledLanes: StalledLane[] = [];
@@ -566,6 +568,9 @@ export async function collectSupervisorSnapshot(
           idleLanes += 1;
         } else {
           allLanesIdle = false;
+          if (lane.stage === 'ci-wait') {
+            hasCiWaitLanes = true;
+          }
         }
         const stageKey = `${project.slug}:${lane.id}`;
         activeStageKeys.add(stageKey);
@@ -590,10 +595,11 @@ export async function collectSupervisorSnapshot(
             stalledMs: stall.stalledMs,
           });
         }
+        let headSha: string | null = lane.head ?? null;
         let ciPhase: 'pending' | 'red' | 'green' | null = null;
         if (lane.issue != null && lane.pr != null && forge) {
           try {
-            const headSha = lane.head ?? (await forge.findPull(laneBranch(lane.issue)))?.headSha ?? null;
+            headSha = lane.head ?? (await forge.findPull(laneBranch(lane.issue)))?.headSha ?? null;
             if (headSha) {
               ciPhase = checksPhase(await forge.checks(headSha), requiredChecks);
             }
@@ -606,6 +612,7 @@ export async function collectSupervisorSnapshot(
           issue: lane.issue ?? null,
           stage: lane.stage ?? null,
           pr: lane.pr ?? null,
+          headSha,
           ciPhase,
           stalled: stall.stalled,
         };
@@ -698,6 +705,7 @@ export async function collectSupervisorSnapshot(
     goCount,
     queuedRtGoCount,
     queueEmpty: allLanesIdle && goCount === 0,
+    hasCiWaitLanes,
     activeLanes,
     candidates,
     stalledLanes,
