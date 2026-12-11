@@ -51,7 +51,8 @@ const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'ins
 const USAGE = `usage: roundtable <command> [--workspace <path>]
   init [--workspace <path>] [--e2e-command <cmd>] [--required-check <name>]...
                                   write .roundtable/settings.json and an empty state directory
-  add <repo-path-or-owner/repo>   register a project and migrate settings once
+  add <repo-path-or-owner/repo> [--supervisor <name>]
+                                  register a project and migrate settings once
   install --sha <sha> --repo <checkout> [--releases <dir>]
                                   extract a pin and point current/active at it (idempotent)
   launchd-plist --workspace <ws> [--releases <dir>]
@@ -61,20 +62,27 @@ const USAGE = `usage: roundtable <command> [--workspace <path>]
   doctor [--workspace <path>]     validate settings, harness, and production dependencies (exit 78 on failure)
   run [--workspace <path>]        doctor, then the queue-draining daemon
   supervise                       keep the supervisor session alive (liveness, crash-restart, pin upgrade)
-  chat [<message>] [--workspace <path>] [--harness <name>] [--model <name>] [--effort <level>] [--reset] [--stop] [--history]
+  chat [<message>] [--supervisor <name>] [--workspace <path>] [--harness <name>] [--model <name>] [--effort <level>] [--reset] [--stop] [--history] [--status]
                                   open, resume, or message the persistent supervisor session
   supervisor                      alias of chat
+  supervisor add <name> [--harness <name>] [--model <name>] [--effort <level>] [--worktree <path>] [--webhook-url <url>]
+                                  register a named supervisor and optionally write its config
+  supervisor list [--json]        list registered supervisors and their bound projects
+  supervisor bind <project> [<supervisor>]
+                                  bind a registered project to a supervisor
+  supervisor unbind <project>     unbind a project back to the default supervisor
   inbox serve [--host <ip>] [--port <n>] [--secret <s|env>]
                                   run the local HTTP webhook receiver for supervisor-inbox
-  inbox send --text <msg> [--channel <ch>] [--sender <id>] [--external-id <id>] [--issue <n>] [--slug <name>] [--json]
+  inbox send --text <msg> [--supervisor <name>] [--channel <ch>] [--sender <id>] [--external-id <id>] [--issue <n>] [--slug <name>] [--json]
                                   record a deduplicated inbound message in the supervisor inbox
-  inbox list [--pending] [--json]
+  inbox list [--supervisor <name>] [--pending] [--json]
                                   list supervisor inbox notices
-  outbox list [--status <pending|delivered|dead_letter>] [--channel <ch>] [--json]
+  outbox list [--supervisor <name>] [--status <pending|delivered|dead_letter>] [--channel <ch>] [--json]
                                   list supervisor outbox entries
-  outbox flush [--channel <ch>]   deliver pending supervisor outbox entries via configured webhooks
+  outbox flush [--supervisor <name>] [--channel <ch>]
+                                  deliver pending supervisor outbox entries via configured webhooks
   rollback [--workspace <path>]   restore the previous pin after a failed upgrade (oneshot)
-  status                          list every project and lane
+  status [--supervisor <name>]    list every project and lane
   status [--workspace <path>]     print the pinned version, the last journal record, and counters (starts no role)
 `;
 
@@ -458,6 +466,7 @@ type SupervisorChatOptions = {
   stdout: NodeJS.WriteStream;
   stderr: NodeJS.WriteStream;
   spawnFn: ProcessSpawn;
+  supervisor?: string;
   workspaceFlag?: string;
   prompt: string;
   harness?: string;
@@ -466,6 +475,7 @@ type SupervisorChatOptions = {
   reset?: boolean;
   stop?: boolean;
   history?: boolean;
+  status?: boolean;
   supervisorAdapter?: HarnessAdapter;
   supervisorBinding?: SupervisorBinding;
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
@@ -473,32 +483,90 @@ type SupervisorChatOptions = {
   fetch?: WebhookFetch;
 };
 
+async function readSupervisorConfigRow(path: string): Promise<Record<string, unknown> | null> {
+  try {
+    const parsed = JSON.parse(await readFile(path, 'utf8')) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function stringField(row: Record<string, unknown> | null, key: string): string {
+  return row && typeof row[key] === 'string' ? (row[key] as string).trim() : '';
+}
+
+async function resolveProjectSlug(home: string, cwd: string, target: string): Promise<string> {
+  const { loadRegistry, slugFor } = await import('./registry.ts');
+  const registry = await loadRegistry(home);
+  const bySlug = registry.projects.find((p) => p.slug === target);
+  if (bySlug) return bySlug.slug;
+  const slashIdx = target.indexOf('/');
+  if (slashIdx > 0 && slashIdx < target.length - 1 && !target.includes('\\')) {
+    const [owner, repo] = [target.slice(0, slashIdx), target.slice(slashIdx + 1)];
+    const candidate = slugFor(owner, repo);
+    const byOwnerRepo = registry.projects.find((p) => p.slug === candidate || `${p.owner}/${p.repo}` === target);
+    if (byOwnerRepo) return byOwnerRepo.slug;
+  }
+  const abs = resolve(cwd, target);
+  const byCheckout = registry.projects.find((p) => resolve(p.checkout) === abs);
+  if (byCheckout) return byCheckout.slug;
+  return target;
+}
+
 async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Promise<number> {
   if (opts.history) {
     const { formatChatHistory, readTranscript } = await import('./supervisor-control.ts');
-    const history = formatChatHistory(await readTranscript(opts.home));
+    const history = formatChatHistory(await readTranscript(opts.home, opts.supervisor));
     opts.stdout.write(history ? `${history}\n` : 'supervisor session history: (empty)\n');
     return 0;
   }
   const { createSupervisorSessionRunner, resetSupervisorSession } = await import('./supervisor-session.ts');
   if (opts.reset) {
-    await resetSupervisorSession(opts.home);
+    await resetSupervisorSession(opts.home, opts.supervisor);
     opts.stdout.write('supervisor session reset\n');
     return 0;
   }
 
-  const { loadRegistry, loadSupervisorSession } = await import('./registry.ts');
+  const {
+    DEFAULT_SUPERVISOR,
+    loadRegistry,
+    loadSupervisorSession,
+    projectsForSupervisor,
+    supervisorConfigPath,
+  } = await import('./registry.ts');
+  if (opts.status) {
+    const session = await loadSupervisorSession(opts.home, opts.supervisor);
+    const { formatRegistryStatus } = await import('./supervisor.ts');
+    if (session) {
+      opts.stdout.write(
+        `supervisor session: ${session.sessionId} (status=${session.status}, turns=${session.turnCount}, harness=${session.harness ?? 'unknown'}, model=${session.model ?? 'unknown'})\n`,
+      );
+    } else {
+      opts.stdout.write('supervisor session: none\n');
+    }
+    opts.stdout.write((await formatRegistryStatus(opts.home, { supervisor: opts.supervisor })).replaceAll(opts.home, '~'));
+    return 0;
+  }
+
   const { loadGlobalConfig, loadProjectConfig } = await import('./project-config.ts');
   const { createHarness } = await import('./harness.ts');
 
-  const [existing, registry, globalConfig] = await Promise.all([
-    loadSupervisorSession(opts.home),
+  const isNamed = opts.supervisor !== undefined && opts.supervisor !== DEFAULT_SUPERVISOR;
+  const [existing, registry, ownedProjects, globalConfig, baseConfigRow, namedConfigRow] = await Promise.all([
+    loadSupervisorSession(opts.home, opts.supervisor),
     loadRegistry(opts.home),
+    projectsForSupervisor(opts.home, opts.supervisor),
     loadGlobalConfig(opts.home).catch(() => ({})),
+    readSupervisorConfigRow(supervisorConfigPath(opts.home, DEFAULT_SUPERVISOR)),
+    isNamed ? readSupervisorConfigRow(supervisorConfigPath(opts.home, opts.supervisor)) : Promise.resolve(null),
   ]);
+  const configWorktree = (isNamed ? stringField(namedConfigRow, 'worktree') : '') || stringField(baseConfigRow, 'worktree');
   const worktree = opts.workspaceFlag
     ? await resolveWorkspace(opts.cwd, opts.workspaceFlag)
-    : (registry.projects[0]?.checkout ?? opts.cwd);
+    : (ownedProjects[0]?.checkout || configWorktree || registry.projects[0]?.checkout || opts.cwd);
 
   let projectConfig;
   try {
@@ -508,17 +576,22 @@ async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Prom
   }
 
   const roleConfig = pickSupervisorRole(projectConfig, globalConfig);
-  const harness = opts.harness?.trim() || existing?.harness || roleConfig?.harness || 'agy';
-  const model = opts.model?.trim() || existing?.model || roleConfig?.model || 'gemini-2.5-pro';
-  const effort = opts.effort?.trim() || roleConfig?.effort;
+  const configHarness = stringField(namedConfigRow, 'harness') || stringField(baseConfigRow, 'harness');
+  const configModel = stringField(namedConfigRow, 'model') || stringField(baseConfigRow, 'model');
+  const configEffort = stringField(namedConfigRow, 'effort') || stringField(baseConfigRow, 'effort');
+  const configCommand = stringField(namedConfigRow, 'command') || stringField(baseConfigRow, 'command');
+  const harness = opts.harness?.trim() || existing?.harness || configHarness || roleConfig?.harness || 'agy';
+  const model = opts.model?.trim() || existing?.model || configModel || roleConfig?.model || 'gemini-2.5-pro';
+  const effort = opts.effort?.trim() || configEffort || roleConfig?.effort;
   const adapter = opts.supervisorBinding?.adapter ?? opts.supervisorAdapter ?? createHarness({
-    role: { harness, model, effort, command: roleConfig?.command, jsonSchema: roleConfig?.jsonSchema },
+    role: { harness, model, effort, command: configCommand || roleConfig?.command, jsonSchema: roleConfig?.jsonSchema },
     spawn: opts.spawnFn,
     env: opts.env,
   });
 
   const runner = createSupervisorSessionRunner({
     home: opts.home,
+    supervisor: opts.supervisor,
     adapter,
     worktree,
     model,
@@ -537,7 +610,7 @@ async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Prom
     opts.stdout.write(
       `supervisor session: ${session.sessionId} (${resumed ? 'resumed' : 'opened'}, status=${session.status}, turns=${session.turnCount}, harness=${session.harness ?? harness}, model=${session.model ?? model})\n`,
     );
-    opts.stdout.write((await formatRegistryStatus(opts.home)).replaceAll(opts.home, '~'));
+    opts.stdout.write((await formatRegistryStatus(opts.home, { supervisor: opts.supervisor })).replaceAll(opts.home, '~'));
     return 0;
   }
 
@@ -545,21 +618,32 @@ async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Prom
   const { createDefaultOutboxSink } = await import('./outbox.ts');
   const { runSupervisorChat: talk } = await import('./supervisor-control.ts');
   const { formatRegistryStatus } = await import('./supervisor.ts');
-  const outbox = opts.outbox ?? createDefaultOutboxSink(opts.home, { env: opts.env, fetch: opts.fetch });
+  const outbox = opts.outbox ?? createDefaultOutboxSink(opts.home, {
+    supervisor: opts.supervisor,
+    env: opts.env,
+    fetch: opts.fetch,
+  });
   try {
     const result = await talk({
       home: opts.home,
+      supervisor: opts.supervisor,
       message: opts.prompt,
-      status: await formatRegistryStatus(opts.home),
+      status: await formatRegistryStatus(opts.home, { supervisor: opts.supervisor }),
       deps: {
         binding,
+        supervisor: opts.supervisor,
         spawn: opts.spawnFn,
         env: opts.env,
         openForge: opts.openForge,
         outbox,
         advance: async () => {
           const { runRegisteredCycles } = await import('./supervisor.ts');
-          return runRegisteredCycles(opts.home, { home: opts.home, env: opts.env, spawn: opts.spawnFn });
+          return runRegisteredCycles(opts.home, {
+            home: opts.home,
+            supervisor: opts.supervisor,
+            env: opts.env,
+            spawn: opts.spawnFn,
+          });
         },
       },
     });
@@ -606,6 +690,9 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         harness: { type: 'string' },
         model: { type: 'string' },
         effort: { type: 'string' },
+        supervisor: { type: 'string' },
+        worktree: { type: 'string' },
+        'webhook-url': { type: 'string' },
         message: { type: 'string', short: 'm' },
         reset: { type: 'boolean', default: false },
         stop: { type: 'boolean', default: false },
@@ -620,7 +707,9 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         issue: { type: 'string' },
         slug: { type: 'string' },
         pending: { type: 'boolean', default: false },
-        status: { type: 'string' },
+        status: cmd === 'chat' || cmd === 'supervisor'
+          ? { type: 'boolean', default: false }
+          : { type: 'string' },
         json: { type: 'boolean', default: false },
       },
       allowPositionals: true,
@@ -632,6 +721,23 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
   }
 
   const workspaceFlag = parsed.values.workspace ?? parsed.values.repo;
+
+  async function resolveSupervisorFlag(): Promise<{ ok: true; supervisor?: string } | { ok: false; code: number }> {
+    const raw = parsed.values.supervisor;
+    if (raw === undefined) return { ok: true, supervisor: undefined };
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      stderr.write(`roundtable ${cmd}: --supervisor must not be empty\n`);
+      return { ok: false, code: 2 };
+    }
+    try {
+      const { assertSafeSupervisorName } = await import('./registry.ts');
+      return { ok: true, supervisor: assertSafeSupervisorName(trimmed) };
+    } catch (err) {
+      stderr.write(`roundtable ${cmd}: ${err instanceof Error ? err.message : String(err)}\n`);
+      return { ok: false, code: 2 };
+    }
+  }
 
   const commands: Record<string, () => Promise<number>> = {
     async init() {
@@ -687,6 +793,8 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         stderr.write('roundtable add: repository path or owner/repo is required\n');
         return 2;
       }
+      const supFlag = await resolveSupervisorFlag();
+      if (!supFlag.ok) return supFlag.code;
       const checkout = await resolveAddCheckout(cwd, arg);
       const { execFile } = await import('node:child_process');
       const { promisify } = await import('node:util');
@@ -697,7 +805,11 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         stderr.write('roundtable add: origin remote is required\n');
         return 1;
       }
-      const { slugFromRemote, slugFor, addProject } = await import('./registry.ts');
+      const { slugFromRemote, slugFor, addProject, hasSupervisor } = await import('./registry.ts');
+      if (supFlag.supervisor && !(await hasSupervisor(home, supFlag.supervisor))) {
+        stderr.write(`roundtable add: unknown supervisor: ${supFlag.supervisor}\n`);
+        return 1;
+      }
       const { migrateWorkspaceSettings } = await import('./project-config.ts');
       const names = slugFromRemote(remote);
       if (!names) {
@@ -710,6 +822,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         owner: names.owner,
         repo: names.repo,
         checkout,
+        ...(supFlag.supervisor ? { supervisor: supFlag.supervisor } : {}),
       });
       if (migrated) stdout.write('wrote .roundtable.yml\n');
       stdout.write(`registered ${names.owner}/${names.repo}\n`);
@@ -732,6 +845,8 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       });
     },
     async chat() {
+      const supFlag = await resolveSupervisorFlag();
+      if (!supFlag.ok) return supFlag.code;
       return runSupervisorChat(cmd, {
         home,
         cwd,
@@ -739,6 +854,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         stdout,
         stderr,
         spawnFn,
+        supervisor: supFlag.supervisor,
         workspaceFlag,
         prompt: (parsed.values.message ?? parsed.positionals.slice(1).join(' ')).trim(),
         harness: parsed.values.harness,
@@ -747,6 +863,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         reset: parsed.values.reset,
         stop: parsed.values.stop,
         history: parsed.values.history,
+        status: Boolean(parsed.values.status),
         supervisorAdapter: deps.supervisorAdapter,
         supervisorBinding: deps.supervisorBinding,
         openForge: deps.openForge,
@@ -755,6 +872,131 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       });
     },
     async supervisor() {
+      const sub = parsed.positionals[1];
+      if (sub === 'add') {
+        const name = parsed.positionals[2]?.trim();
+        if (!name) {
+          stderr.write('roundtable supervisor add: supervisor name is required\n');
+          return 2;
+        }
+        if (parsed.positionals.length > 3) {
+          stderr.write(`roundtable supervisor add: unexpected positional argument "${parsed.positionals[3]}"\n`);
+          return 2;
+        }
+        const { addSupervisor, assertSafeSupervisorName, supervisorConfigPath } = await import('./registry.ts');
+        let safeName: string;
+        try {
+          safeName = assertSafeSupervisorName(name);
+        } catch (err) {
+          stderr.write(`roundtable supervisor add: ${err instanceof Error ? err.message : String(err)}\n`);
+          return 2;
+        }
+        const record = await addSupervisor(home, safeName);
+        const harness = parsed.values.harness?.trim();
+        const model = parsed.values.model?.trim();
+        const effort = parsed.values.effort?.trim();
+        const worktreeRaw = parsed.values.worktree?.trim();
+        const webhookUrl = parsed.values['webhook-url']?.trim();
+        const hasConfigFlags = Boolean(harness || model || effort || worktreeRaw || webhookUrl);
+        let savedConfig: Record<string, unknown> | undefined;
+        if (hasConfigFlags) {
+          const cfgPath = supervisorConfigPath(home, safeName);
+          const existing = (await readSupervisorConfigRow(cfgPath)) ?? {};
+          if (harness) existing.harness = harness;
+          if (model) existing.model = model;
+          if (effort) existing.effort = effort;
+          if (worktreeRaw) existing.worktree = resolve(cwd, worktreeRaw);
+          if (webhookUrl) existing.webhookUrl = webhookUrl;
+          await mkdir(dirname(cfgPath), { recursive: true });
+          await writeFile(cfgPath, `${JSON.stringify(existing, null, 2)}\n`);
+          savedConfig = existing;
+        }
+        if (parsed.values.json) {
+          stdout.write(`${JSON.stringify({ ...record, ...(savedConfig ? { config: savedConfig } : {}) })}\n`);
+        } else {
+          stdout.write(`added supervisor ${record.name}\n`);
+        }
+        return 0;
+      }
+      if (sub === 'list') {
+        if (parsed.positionals.length > 2) {
+          stderr.write(`roundtable supervisor list: unexpected positional argument "${parsed.positionals[2]}"\n`);
+          return 2;
+        }
+        const { DEFAULT_SUPERVISOR, groupProjectsBySupervisor, listSupervisors } = await import('./registry.ts');
+        const [supervisors, grouped] = await Promise.all([
+          listSupervisors(home),
+          groupProjectsBySupervisor(home),
+        ]);
+        const rows = supervisors.map((s) => ({
+          name: s.name,
+          addedAt: s.addedAt,
+          projects: (grouped.get(s.name) ?? []).map((p) => p.slug),
+        }));
+        if (grouped.has(DEFAULT_SUPERVISOR) && !rows.some((r) => r.name === DEFAULT_SUPERVISOR)) {
+          rows.unshift({
+            name: DEFAULT_SUPERVISOR,
+            addedAt: '',
+            projects: grouped.get(DEFAULT_SUPERVISOR)!.map((p) => p.slug),
+          });
+        }
+        if (parsed.values.json) {
+          stdout.write(`${JSON.stringify(rows)}\n`);
+          return 0;
+        }
+        if (!rows.length) {
+          stdout.write('supervisors: none\n');
+          return 0;
+        }
+        for (const row of rows) {
+          const projectsLabel = row.projects.length ? row.projects.join(',') : 'none';
+          stdout.write(`${row.name}  projects=${projectsLabel}\n`);
+        }
+        return 0;
+      }
+      if (sub === 'bind') {
+        const projectArg = parsed.positionals[2]?.trim();
+        if (!projectArg) {
+          stderr.write('roundtable supervisor bind: project is required\n');
+          return 2;
+        }
+        if (parsed.positionals.length > 4) {
+          stderr.write(`roundtable supervisor bind: unexpected positional argument "${parsed.positionals[4]}"\n`);
+          return 2;
+        }
+        const supFlag = await resolveSupervisorFlag();
+        if (!supFlag.ok) return supFlag.code;
+        const { DEFAULT_SUPERVISOR, bindProjectSupervisor, resolveProjectSupervisor } = await import('./registry.ts');
+        const targetSupervisor = parsed.positionals[3]?.trim() || supFlag.supervisor || DEFAULT_SUPERVISOR;
+        const slug = await resolveProjectSlug(home, cwd, projectArg);
+        const updated = await bindProjectSupervisor(home, slug, targetSupervisor);
+        if (parsed.values.json) {
+          stdout.write(`${JSON.stringify(updated)}\n`);
+        } else {
+          stdout.write(`bound ${updated.owner}/${updated.repo} to supervisor ${resolveProjectSupervisor(updated)}\n`);
+        }
+        return 0;
+      }
+      if (sub === 'unbind') {
+        const projectArg = parsed.positionals[2]?.trim();
+        if (!projectArg) {
+          stderr.write('roundtable supervisor unbind: project is required\n');
+          return 2;
+        }
+        if (parsed.positionals.length > 3) {
+          stderr.write(`roundtable supervisor unbind: unexpected positional argument "${parsed.positionals[3]}"\n`);
+          return 2;
+        }
+        const { unbindProjectSupervisor } = await import('./registry.ts');
+        const slug = await resolveProjectSlug(home, cwd, projectArg);
+        const updated = await unbindProjectSupervisor(home, slug);
+        if (parsed.values.json) {
+          stdout.write(`${JSON.stringify(updated)}\n`);
+        } else {
+          stdout.write(`unbound ${updated.owner}/${updated.repo}\n`);
+        }
+        return 0;
+      }
       return commands.chat();
     },
     async inbox() {
@@ -806,6 +1048,8 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         }
       }
       if (sub === 'send') {
+        const supFlag = await resolveSupervisorFlag();
+        if (!supFlag.ok) return supFlag.code;
         const text = parsed.values.text?.trim() ?? '';
         if (!text) {
           stderr.write('roundtable inbox send: --text is required\n');
@@ -829,8 +1073,9 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
             externalId: parsed.values['external-id'],
             issue,
             slug: parsed.values.slug,
+            ...(supFlag.supervisor ? { supervisor: supFlag.supervisor } : {}),
           },
-          { now: deps.now },
+          { now: deps.now, ...(supFlag.supervisor ? { supervisor: supFlag.supervisor } : {}) },
         );
         if (parsed.values.json) {
           stdout.write(`${JSON.stringify({ ...result.notice, deduplicated: result.deduplicated })}\n`);
@@ -843,8 +1088,13 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         return 0;
       }
       if (sub === 'list') {
+        const supFlag = await resolveSupervisorFlag();
+        if (!supFlag.ok) return supFlag.code;
         const { openSupervisorInbox } = await import('./supervisor-inbox.ts');
-        const inbox = openSupervisorInbox(home, { now: deps.now });
+        const inbox = openSupervisorInbox(home, {
+          now: deps.now,
+          ...(supFlag.supervisor ? { supervisor: supFlag.supervisor } : {}),
+        });
         const entries = inbox.list(parsed.values.pending ? { status: 'pending' } : {});
         if (parsed.values.json) {
           stdout.write(`${JSON.stringify(entries)}\n`);
@@ -876,6 +1126,9 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         return 2;
       }
 
+      const supFlag = await resolveSupervisorFlag();
+      if (!supFlag.ok) return supFlag.code;
+
       let channel: string | undefined;
       if (parsed.values.channel !== undefined) {
         channel = parsed.values.channel.trim();
@@ -886,11 +1139,14 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       }
 
       const { loadWebhookAdapters, openOutbox, outboxPath } = await import('./outbox.ts');
-      const outbox = openOutbox(outboxPath(home), { now: deps.now });
+      const outbox = openOutbox(outboxPath(home, supFlag.supervisor), {
+        now: deps.now,
+        ...(supFlag.supervisor ? { supervisor: supFlag.supervisor } : {}),
+      });
 
       if (sub === 'list') {
         let status: 'pending' | 'delivered' | 'dead_letter' | undefined;
-        if (parsed.values.status !== undefined) {
+        if (typeof parsed.values.status === 'string') {
           const rawStatus = parsed.values.status.trim();
           if (rawStatus !== 'pending' && rawStatus !== 'delivered' && rawStatus !== 'dead_letter') {
             stderr.write(
@@ -927,7 +1183,10 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         return 2;
       }
 
-      const adapters = await loadWebhookAdapters(home, env, { fetch: deps.fetch });
+      const adapters = await loadWebhookAdapters(home, env, {
+        fetch: deps.fetch,
+        ...(supFlag.supervisor ? { supervisor: supFlag.supervisor } : {}),
+      });
       const resolvedAdapters: Record<string, (typeof adapters)[string]> = { ...adapters };
       if (adapters.default) {
         for (const entry of outbox.pending(channel)) {
@@ -1111,8 +1370,12 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     },
     async status() {
       if (!workspaceFlag) {
+        const supFlag = await resolveSupervisorFlag();
+        if (!supFlag.ok) return supFlag.code;
         const { formatRegistryStatus } = await import('./supervisor.ts');
-        stdout.write((await formatRegistryStatus(home)).replaceAll(home, '~'));
+        stdout.write(
+          (await formatRegistryStatus(home, supFlag.supervisor ? { supervisor: supFlag.supervisor } : {})).replaceAll(home, '~'),
+        );
         return 0;
       }
       const workspace = await resolveWorkspace(cwd, workspaceFlag);

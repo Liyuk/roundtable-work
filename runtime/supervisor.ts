@@ -14,11 +14,15 @@ import { createDefaultOutboxSink, type WebhookFetch } from './outbox.ts';
 import { loadProjectConfig } from './project-config.ts';
 import {
   appendProjectLog,
+  assertSafeSupervisorName,
   dataRoot,
+  DEFAULT_SUPERVISOR,
+  groupProjectsBySupervisor,
   loadRegistry,
   loadState,
   loadSupervisorSession,
   projectDir,
+  projectsForSupervisor,
   readPendingPin,
   saveState,
   type ProjectRecord,
@@ -96,43 +100,83 @@ export function formatProjectStatus(
   return `${lines.join('\n')}\n`;
 }
 
+async function formatProjectsBlock(
+  home: string,
+  projects: ProjectRecord[],
+  nowMs: number,
+  stallMs: number,
+  supervisor?: string,
+): Promise<string[]> {
+  if (!projects.length) return ['projects: none'];
+  const stageMap = await readLaneStages(home, supervisor);
+  const blocks: string[] = [];
+  for (const project of projects) {
+    let config;
+    try {
+      config = await loadProjectConfig(project.checkout);
+    } catch {
+      config = undefined;
+    }
+    const state = await loadState(home, project.slug, config);
+    const stalledByLaneId = new Map<string, number>();
+    for (const lane of state.lanes) {
+      const stall = evaluateLaneStall(lane, stageMap[`${project.slug}:${lane.id}`], nowMs, stallMs);
+      if (stall.stalled) stalledByLaneId.set(lane.id, stall.stalledMs);
+    }
+    blocks.push(formatProjectStatus(project, state, { stalledByLaneId }).trimEnd());
+  }
+  return blocks;
+}
+
 export async function formatRegistryStatus(
   home: string,
-  options: { now?: () => number; stallMs?: number; env?: NodeJS.ProcessEnv } = {},
+  options: { now?: () => number; stallMs?: number; env?: NodeJS.ProcessEnv; supervisor?: string } = {},
 ): Promise<string> {
-  const registry = await loadRegistry(home);
   const nowMs = options.now?.() ?? Date.now();
   const stallMs = resolveStallMs(options);
-  const stageMap = await readLaneStages(home);
-  const blocks: string[] = [];
-  if (!registry.projects.length) {
-    blocks.push('projects: none');
-  } else {
-    for (const project of registry.projects) {
-      let config;
-      try {
-        config = await loadProjectConfig(project.checkout);
-      } catch {
-        config = undefined;
-      }
-      const state = await loadState(home, project.slug, config);
-      const stalledByLaneId = new Map<string, number>();
-      for (const lane of state.lanes) {
-        const stall = evaluateLaneStall(lane, stageMap[`${project.slug}:${lane.id}`], nowMs, stallMs);
-        if (stall.stalled) stalledByLaneId.set(lane.id, stall.stalledMs);
-      }
-      blocks.push(formatProjectStatus(project, state, { stalledByLaneId }).trimEnd());
+  if (options.supervisor !== undefined) {
+    const supervisor = assertSafeSupervisorName(options.supervisor);
+    const projects = await projectsForSupervisor(home, supervisor);
+    const blocks = await formatProjectsBlock(home, projects, nowMs, stallMs, supervisor);
+    const session = await loadSupervisorSession(home, supervisor);
+    if (session) {
+      blocks.push(`supervisor  ${session.status}  ${session.sessionId}  turns=${session.turnCount}`);
     }
+    return `${blocks.join('\n')}\n`;
   }
-  const session = await loadSupervisorSession(home);
-  if (session) {
-    blocks.push(`supervisor  ${session.status}  ${session.sessionId}  turns=${session.turnCount}`);
+
+  const registry = await loadRegistry(home);
+  if (!(registry.supervisors?.length)) {
+    const blocks = await formatProjectsBlock(home, registry.projects, nowMs, stallMs);
+    const session = await loadSupervisorSession(home);
+    if (session) {
+      blocks.push(`supervisor  ${session.status}  ${session.sessionId}  turns=${session.turnCount}`);
+    }
+    return `${blocks.join('\n')}\n`;
+  }
+
+  const grouped = await groupProjectsBySupervisor(home);
+  const defaultSession = await loadSupervisorSession(home, DEFAULT_SUPERVISOR);
+  if (defaultSession && !grouped.has(DEFAULT_SUPERVISOR)) {
+    grouped.set(DEFAULT_SUPERVISOR, []);
+  }
+  const blocks: string[] = [];
+  for (const [supName, projects] of grouped) {
+    blocks.push(`supervisor: ${supName}`);
+    blocks.push(...(await formatProjectsBlock(home, projects, nowMs, stallMs, supName)));
+    const session = supName === DEFAULT_SUPERVISOR
+      ? defaultSession
+      : await loadSupervisorSession(home, supName);
+    if (session) {
+      blocks.push(`supervisor  ${session.status}  ${session.sessionId}  turns=${session.turnCount}`);
+    }
   }
   return `${blocks.join('\n')}\n`;
 }
 
 export type SuperviseDeps = {
   home?: string;
+  supervisor?: string;
   env?: NodeJS.ProcessEnv;
   spawn?: ProcessSpawn;
   entryPath?: string;
@@ -462,7 +506,9 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
 
 /** Lane cycles run only when the supervisor session emits `advance`. */
 export async function runRegisteredCycles(home: string, deps: SuperviseDeps = {}): Promise<{ restart: boolean }> {
-  const projects = (await loadRegistry(home)).projects;
+  const projects = deps.supervisor !== undefined
+    ? await projectsForSupervisor(home, deps.supervisor)
+    : (await loadRegistry(home)).projects;
   let restart = false;
   for (const project of projects) {
     try {
