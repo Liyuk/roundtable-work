@@ -30,7 +30,7 @@ Parallelism is limited jointly by the actual number of processes, CPU, memory, d
 
 ## Merge Permission Mode
 
-Every squash merge goes through the single merge entry point (`runtime/lib/merge.mjs`, `createMergeEntryPoint`). Its mode is set per repository in `runtime/merge.config.json` (`{ "mergeMode": "agent" }`) and read once at startup by `runtime/lib/merge-mode.mjs`:
+Every squash merge goes through the single merge entry point (`createMergeEntryPoint`). Its mode is set per repository in `runtime/merge.config.json` (`{ "mergeMode": "agent" }`) and read once at startup:
 
 - `agent`: the entry point squash-merges after all gates, live checks, safety approval and required CI pass.
 - `owner`: all checks run, but the merge is held. Nothing is squashed and no merge record is written.
@@ -40,9 +40,9 @@ A missing, unreadable, malformed, or unknown `mergeMode` resolves to `dry-run` (
 
 ## Merge Tiers
 
-Off by default. `runtime/merge.config.json` sets `"mergeTiers": false`; only an explicit `true` turns it on (`runtime/lib/merge-mode.mjs`, `readMergeTiers`). Off, the merge path is unchanged and the daemon loads no autonomy file.
+Off by default. `runtime/merge.config.json` sets `"mergeTiers": false`; only an explicit `true` turns it on (`readMergeTiers`). Off, the merge path is unchanged and the daemon loads no autonomy file.
 
-On, both daemon merge call sites (the gated merge and the red-main revert merge) pass `tierOf`, built from `autonomyTier` (`runtime/lib/autonomy.mjs`) with the loaded autonomy config (`loadAutonomy`, tighten-only: the host file can only narrow the shipped defaults). The tier is computed after the gates and live checks and before any squash (`runtime/lib/merge-tier.mjs`):
+On, both daemon merge call sites (the gated merge and the red-main revert merge) pass `tierOf`, built from `autonomyTier` (`runtime/lib/autonomy.mjs`) with the loaded autonomy config (`loadAutonomy`, tighten-only: the host file can only narrow the shipped defaults). The tier is computed after the gates and live checks and before any squash:
 
 - `approve-first` (owner-override label, safety file, irreversible, a kind outside the allow-list, or high risk): `ApprovalRequired`. Nothing is squashed and nothing is journaled; the gated merge fails closed and the issue stays for a decision. A safety-file change is approve-first even when its safety approval is recorded. A revert is never `auto-silent`. The owner override is read from the live pull request's labels; a live pull request without labels fails closed.
 - `auto-notify`: the squash runs, then the action journal (#389) records the merge as `executed_pending_confirmation` and the outbox gets one `action-pending-confirmation` notice for the issue. Confirm or roll back through the journal's owner replies (#390).
@@ -50,11 +50,11 @@ On, both daemon merge call sites (the gated merge and the red-main revert merge)
 
 The live pull request carries no line count, so the daemon maps every non-high-risk merge to `risk:medium`. Today that makes `auto-notify` the highest tier a daemon merge can reach; `auto-silent` needs a risk signal the daemon does not yet have. With `mergeTiers` on, the work root must be named `.roundtable`, or the daemon refuses to start.
 
-Host merges through the durable outbox (#579) use the same enable key, autonomy and `mergeTierOf` (`hostMergeRefusal` in `runtime/lib/merge-tier.mjs`). `host/bin/rt-merge` passes whether `gates.json` records a high-risk reason; `host/outbox-bridge.mjs merge` reads the live pull request's files and labels with `gh pr view`, and refuses an `approve-first` merge (exit 2, `REFUSE[tier]`) before anything is enqueued or squashed. Off, it reads no pull request and merges as before. `auto-notify` host merges keep their existing `done-pending-confirmation` notice and are not written to the action journal. #570 has no host merge path in this tree.
+Host merges through the durable outbox (#579) use the same enable key, autonomy and `mergeTierOf` (`hostMergeRefusal`). `host/bin/rt-merge` passes whether `gates.json` records a high-risk reason; `host/outbox-bridge.mjs merge` reads the live pull request's files and labels with `gh pr view`, and refuses an `approve-first` merge (exit 2, `REFUSE[tier]`) before anything is enqueued or squashed. Off, it reads no pull request and merges as before. `auto-notify` host merges keep their existing `done-pending-confirmation` notice and are not written to the action journal. #570 has no host merge path in this tree.
 
 ## Technical-Plan Gate
 
-Optional gate before `execute`, set in `runtime/plan-gate.config.json` (`"enabled": false` by default). It is read once per pass by the CLI and passed to `runQueue`, so the worker and daemon paths share it. Parsing lives only in `runtime/lib/pipeline.mjs` (`parsePlan`, `executeGate`).
+Optional gate before `execute`, set in `runtime/plan-gate.config.json` (`"enabled": false` by default). It is read once per pass by the CLI and passed to `runQueue`, so the worker and daemon paths share it. Parsing lives in `parsePlan` and `executeGate`.
 
 When enabled, each developing phase first asks the handler for a plan turn (`plan: { prompt }` in the handler input). The reply must contain one fenced block:
 
@@ -70,7 +70,7 @@ When disabled (or the key is absent or not `true`), execute runs with no plan tu
 
 ## Optional e2e Stage
 
-Optional stage after a passing review, set in `runtime/e2e.config.json` (`"e2e": { "command": null, "timeoutMs": 600000 }` by default, so it is off). The CLI reads it once per pass and passes it to `runQueue`, so the worker and daemon paths share it. The skip decision and the run live in `runtime/lib/pipeline.mjs` (`runE2e`); the real shell exec is `runShell` in `runtime/lib/worktree.mjs`, next to the other subprocess integrations.
+Optional stage after a passing review, set in `runtime/e2e.config.json` (`"e2e": { "command": null, "timeoutMs": 600000 }` by default, so it is off). The CLI reads it once per pass and passes it to `runQueue`, so the worker and daemon paths share it. The skip decision and the run live in `runE2e`; the real shell exec is `runShell`, next to the other subprocess integrations.
 
 With no `command`, review success goes straight to accept and the ledger records the skip reason `e2e:not-configured`. With a `command`, it runs through the shell in the issue worktree on the final head (`git.head`), killed after `timeoutMs`. A non-zero exit or a timeout returns the line to execute as a developer retry (`e2e_failure`); a pass continues to accept.
 

@@ -83,7 +83,7 @@ The v2 control plane is a single **persistent supervisor (Chief) agent session**
 - **Thin liveness wrapper**: `launchd` (`KeepAlive`) runs `roundtable supervise` (`runtime/supervisor.ts`). On each 5-minute tick or pending inbox event, the wrapper ensures the session is alive (`ensureAlive`), delivers the event batch (`deliver`), and executes only the directives returned by the session (`advance`, `hold`, `unblock`, `block`, `upgrade`, `restart`).
 - **Control-plane I/O boundary (`Inbox -> Supervisor <-> Lanes -> Outbox`)**:
   - **Ingress (`Inbox`)**: `runtime/supervisor-inbox.ts` and `runtime/inbox.ts` maintain append-only, idempotent JSONL journals deduplicated by event ID, buffering lane blocks, `rt:ask` replies, and external triggers across wakes.
-  - **Egress (`Outbox`)**: `runtime/outbox.ts` (backed by `runtime/lib/outbox.mjs` and `runtime/lib/outbox-im.mjs`) decouples async IM/webhook notifications and status broadcasts from the hot execution path, while the 7-stage git worktree lanes (`runtime/lanes.ts`) remain directly connected to GitHub for code, CI, and PR state.
+  - **Egress (`Outbox`)**: `runtime/outbox.ts` (backed by `runtime/outbox-queue.ts` and `runtime/lib/outbox-im.mjs`) decouples async IM/webhook notifications and status broadcasts from the hot execution path, while the 7-stage git worktree lanes (`runtime/lanes.ts`) remain directly connected to GitHub for code, CI, and PR state.
 - **Context continuity**: Because the supervisor session resumes across wakes rather than running as a stateless scheduler, it retains cross-cycle context, notices repeated failure signatures, and decides when to advance lanes, self-source work, or upgrade the pin.
 - **Direct owner channel (`roundtable chat`)**: `roundtable status` shows every registered project and lane (`implement`, `local-check`, `pr`, `ci-wait`, `review`, `fix N`, `merge`). `roundtable chat` connects the owner or owner-proxy directly to the persistent supervisor session to steer priorities or resolve blocks in-session.
 
@@ -148,28 +148,28 @@ The machine-readable module catalog (checked by `npm run check:architecture-refs
 <!-- rt:module-status -->
 ```json
 [
-  { "id": "intake-requirements", "name": "Intake: requirements", "status": "implemented", "code": ["runtime/lib/intake-backlog.mjs", "runtime/lib/front-chief.mjs"], "issues": [261, 263] },
-  { "id": "intake-feedback", "name": "Intake: feedback plugins", "status": "partial", "code": ["runtime/lib/intake-sources.mjs", "runtime/lib/intake-adapters/github-issues.mjs", "runtime/intake-sources.config.json"], "issues": [207, 366, 369] },
-  { "id": "intake-webhook", "name": "Intake: webhook listener", "status": "library-only", "code": ["runtime/lib/webhook-listener.mjs", "runtime/lib/intake-triggers.mjs"], "issues": [367, 383] },
-  { "id": "intake-decision-chain", "name": "Intake: decision chain", "status": "implemented", "code": ["runtime/lib/decide.mjs", "runtime/lib/machine.mjs"], "issues": [29] },
-  { "id": "intake-intervention", "name": "Intake: human intervention", "status": "implemented", "code": ["runtime/lib/rt-commands.mjs"], "issues": [267] },
-  { "id": "inbox", "name": "Event inbox and claims", "status": "implemented", "code": ["runtime/lib/event-inbox.mjs", "runtime/lib/event-claim.mjs", "runtime/lib/daemon-loop.mjs"], "issues": [266, 268, 378, 384, 569] },
-  { "id": "timers", "name": "Due timers", "status": "implemented", "code": ["runtime/lib/event-timers.mjs", "runtime/lib/daemon-loop.mjs"], "issues": [269, 309, 384, 575, 577] },
-  { "id": "pipeline-design", "name": "Pipeline: requirements design and goal", "status": "partial", "code": ["runtime/lib/intake-backlog.mjs"], "issues": [] },
-  { "id": "pipeline-plan", "name": "Pipeline: technical plan", "status": "implemented", "code": ["runtime/lib/pipeline.mjs", "runtime/plan-gate.config.json"], "issues": [382, 607] },
-  { "id": "pipeline-decompose", "name": "Pipeline: decomposition", "status": "implemented", "code": ["runtime/lib/decisions.mjs", "runtime/lib/decompose-triggers.mjs"], "issues": [97, 331, 332] },
-  { "id": "pipeline-execute", "name": "Pipeline: execution", "status": "implemented", "code": ["runtime/lib/workers.mjs", "runtime/lib/worktree.mjs", "runtime/lib/harness.mjs", "runtime/lib/agent-adapter.mjs"], "issues": [302, 303, 311] },
-  { "id": "pipeline-review", "name": "Pipeline: review", "status": "implemented", "code": ["runtime/lib/gates.mjs", "runtime/lib/review-precondition.mjs", "runtime/lib/review-ledger.mjs"], "issues": [338, 341] },
-  { "id": "pipeline-e2e", "name": "Pipeline: e2e tests", "status": "implemented", "code": ["runtime/lib/pipeline.mjs", "runtime/e2e.config.json"], "issues": [602] },
-  { "id": "pipeline-accept", "name": "Pipeline: acceptance", "status": "implemented", "code": ["runtime/lib/accept.mjs", "runtime/lib/parent-close.mjs", "runtime/lib/aftercare.mjs"], "issues": [] },
-  { "id": "merge-tiers", "name": "Completion tiers", "status": "partial", "code": ["runtime/lib/autonomy.mjs", "runtime/lib/merge.mjs", "runtime/lib/merge-risk.mjs", "runtime/lib/merge-decision.mjs", "runtime/lib/merge-order.mjs"], "issues": [273, 312, 380] },
-  { "id": "outbox", "name": "Outbox and dispatcher", "status": "implemented", "code": ["runtime/lib/outbox.mjs", "runtime/lib/outbox-github.mjs", "runtime/lib/gh-write-proxy.mjs"], "issues": [285, 286, 385, 570, 578] },
+  { "id": "intake-requirements", "name": "Intake: requirements", "status": "implemented", "code": ["runtime/intake.ts", "runtime/split.ts"], "issues": [261, 263] },
+  { "id": "intake-feedback", "name": "Intake: feedback plugins", "status": "partial", "code": ["runtime/intake.ts", "runtime/intake-sources.config.json"], "issues": [207, 366, 369] },
+  { "id": "intake-webhook", "name": "Intake: webhook listener", "status": "implemented", "code": ["runtime/inbox-ingest.ts", "runtime/inbox.ts"], "issues": [367, 383] },
+  { "id": "intake-decision-chain", "name": "Intake: decision chain", "status": "implemented", "code": ["runtime/supervisor-control.ts", "runtime/lib/machine.mjs"], "issues": [29] },
+  { "id": "intake-intervention", "name": "Intake: human intervention", "status": "implemented", "code": ["runtime/cli.ts", "runtime/supervisor-control.ts"], "issues": [267] },
+  { "id": "inbox", "name": "Event inbox and claims", "status": "implemented", "code": ["runtime/inbox.ts", "runtime/supervisor-inbox.ts"], "issues": [266, 268, 378, 384, 569] },
+  { "id": "timers", "name": "Due timers", "status": "implemented", "code": ["runtime/supervisor.ts"], "issues": [269, 309, 384, 575, 577] },
+  { "id": "pipeline-design", "name": "Pipeline: requirements design and goal", "status": "partial", "code": ["runtime/split.ts"], "issues": [] },
+  { "id": "pipeline-plan", "name": "Pipeline: technical plan", "status": "implemented", "code": ["runtime/pipeline.ts", "runtime/plan-gate.config.json"], "issues": [382, 607] },
+  { "id": "pipeline-decompose", "name": "Pipeline: decomposition", "status": "implemented", "code": ["runtime/split.ts"], "issues": [97, 331, 332] },
+  { "id": "pipeline-execute", "name": "Pipeline: execution", "status": "implemented", "code": ["runtime/lanes.ts", "runtime/harness.ts", "runtime/lib/harness.mjs", "runtime/lib/agent-adapter.mjs"], "issues": [302, 303, 311] },
+  { "id": "pipeline-review", "name": "Pipeline: review", "status": "implemented", "code": ["runtime/pipeline.ts", "runtime/review.config.json"], "issues": [338, 341] },
+  { "id": "pipeline-e2e", "name": "Pipeline: e2e tests", "status": "implemented", "code": ["runtime/pipeline.ts", "runtime/e2e.config.json"], "issues": [602] },
+  { "id": "pipeline-accept", "name": "Pipeline: acceptance", "status": "implemented", "code": ["runtime/pipeline.ts", "runtime/aftercare.config.json"], "issues": [] },
+  { "id": "merge-tiers", "name": "Completion tiers", "status": "partial", "code": ["runtime/lib/autonomy.mjs", "runtime/lanes.ts", "runtime/merge.config.json"], "issues": [273, 312, 380] },
+  { "id": "outbox", "name": "Outbox and dispatcher", "status": "implemented", "code": ["runtime/outbox.ts", "runtime/outbox-queue.ts", "runtime/supervisor-outbox.ts"], "issues": [285, 286, 385, 570, 578] },
   { "id": "outbox-im", "name": "Outbox: IM adapters", "status": "library-only", "code": ["runtime/lib/outbox-im.mjs"], "issues": [381] },
-  { "id": "approval-realtime", "name": "Approval: real-time", "status": "partial", "code": ["runtime/lib/decision-cards.mjs", "runtime/lib/daemon-cards.mjs", "runtime/lib/merge-decision.mjs"], "issues": [262, 387] },
-  { "id": "approval-deferred", "name": "Approval: deferred, execute by default", "status": "partial", "code": ["runtime/lib/action-journal.mjs", "runtime/lib/action-replies.mjs", "runtime/lib/autonomy.mjs"], "issues": [389, 390, 579] },
-  { "id": "scheduler", "name": "Concurrent queue and dynamic scheduling", "status": "partial", "code": ["runtime/lib/workers.mjs", "runtime/lib/touch-set.mjs", "runtime/lib/series-key.mjs", "runtime/lib/liveness.mjs"], "issues": [310, 333, 308, 309, 379] },
-  { "id": "monitoring", "name": "Monitoring and justification", "status": "partial", "code": ["runtime/lib/stall.mjs", "runtime/lib/diagnose.mjs", "runtime/lib/usage-ledger.mjs"], "issues": [218, 336, 337, 340] },
-  { "id": "memory", "name": "Role memory", "status": "partial", "code": ["runtime/lib/role-memory.mjs", "runtime/lib/reflect.mjs", "runtime/lib/memory-store.mjs"], "issues": [265, 386] },
-  { "id": "daemon", "name": "Daemon cycle loop", "status": "implemented", "code": ["runtime/lib/daemon-loop.mjs", "runtime/lib/heartbeat.mjs"], "issues": [377] }
+  { "id": "approval-realtime", "name": "Approval: real-time", "status": "partial", "code": ["runtime/ask.ts", "runtime/supervisor-control.ts"], "issues": [262, 387] },
+  { "id": "approval-deferred", "name": "Approval: deferred, execute by default", "status": "partial", "code": ["runtime/completion.ts", "runtime/lib/autonomy.mjs"], "issues": [389, 390, 579] },
+  { "id": "scheduler", "name": "Concurrent queue and dynamic scheduling", "status": "partial", "code": ["runtime/lanes.ts", "runtime/supervisor.ts"], "issues": [310, 333, 308, 309, 379] },
+  { "id": "monitoring", "name": "Monitoring and justification", "status": "partial", "code": ["runtime/heartbeat.ts", "runtime/lib/usage-ledger.mjs"], "issues": [218, 336, 337, 340] },
+  { "id": "memory", "name": "Role memory", "status": "partial", "code": ["runtime/supervisor-session.ts"], "issues": [265, 386] },
+  { "id": "daemon", "name": "Daemon cycle loop", "status": "implemented", "code": ["runtime/supervisor.ts", "runtime/upgrade.ts"], "issues": [377] }
 ]
 ```
