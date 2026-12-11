@@ -9,7 +9,7 @@ import { start } from './runtime/lib/webhook-listener.mjs';
 await start({ port, root, sources: { github: { secret, eventTypes: ['issues'] } } });
 ```
 
-The host loop (`host/rt-sched.py`) uses these libraries in each cycle: due event timers fire into the inbox, the inbox is drained (`matchEvents`, `bin/rt-inbox.mjs`), and a `waiting` issue is released by an event routed to it (wait release). Timers are one-shot unless a card's body has a `cadence:` line, which makes it recurring. Unmatched events are listed for the Chief. The webhook listener is still off by default and is not started by the host; the host only reads the inbox.
+Timers are one-shot unless a card's body has a `cadence:` line, which makes it recurring. Unmatched events are listed for the Chief. The webhook listener is still off by default and is not started by the host; the host only reads the inbox.
 
 ## How the outside world gets involved
 
