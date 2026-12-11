@@ -1,7 +1,5 @@
 # Role-to-Model Routing
 
-Status: implemented in `runtime/lib/routing.mjs` and wired through `runtime/rtd.mjs`.
-
 A deployment routes each role to a harness, a model, and a model tier through one table. Role prompts do not name or ban models; the runtime appends a `Routing for this run` facts block to the rendered role prompt instead.
 
 ## Roles and tiers

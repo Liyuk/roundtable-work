@@ -34,7 +34,7 @@ Recurring failures (item 2) always stay `chief` candidates. They are never auto-
 
 The module has no caller yet: nothing writes `state/failure-records.jsonl`, so it is library-only until a failure-records producer exists. It does not run in the scheduler.
 
-The outlet is a pull request with a structural fix (a test, type or lint check). A fix path that edits a policy, prompt or skill file in place is refused by `inPlacePaths`: matching is case-insensitive, any basename containing `policy`, `prompt` or `skill` is refused, as is any `prompt(s)` or `skill(s)` directory, so `runtime/lib/prompts.mjs` is refused too (intended, conservative). A recurrence comment passes `scanHygiene` before it is posted. Nothing changes a prompt, policy or skill without its own reviewed PR.
+The outlet is a pull request with a structural fix (a test, type or lint check). A recurrence comment passes `scanHygiene` before it is posted. Nothing changes a prompt, policy or skill without its own reviewed PR.
 
 ## Output
 

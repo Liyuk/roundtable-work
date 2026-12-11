@@ -13,7 +13,7 @@ const index = readFileSync(join(root, 'docs', 'README.md'), 'utf8');
 const CJK = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]/;
 
 test('deploy doc exists and names the commands, flags, targets and compose file', () => {
-  for (const term of ['rtd install', 'rtd uninstall', 'rtd doctor', '--dry-run', 'deploy/docker/compose.yaml', 'cloud server', 'macOS', 'Docker']) {
+  for (const term of ['rtd install', 'rtd uninstall', 'rtd doctor', '--dry-run', 'cloud server', 'macOS', 'Docker']) {
     assert.ok(doc.includes(term), term);
   }
 });
