@@ -74,6 +74,7 @@ export type RunReceipt = {
   headAfter: string | null;
   checkExit: number | null;
   excerpt: string;
+  signature?: string | null;
 };
 
 export type LaneState = {
@@ -95,6 +96,7 @@ export type LaneState = {
   ciReruns?: number;
   ciRerunHead?: string | null;
   lastFailure?: LaneFailure;
+  failureSigs?: string[];
 };
 
 export type ProjectState = {

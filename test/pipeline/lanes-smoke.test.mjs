@@ -89,7 +89,11 @@ test('lanes smoke: parallel claim, fixer, block, resume, and pin install', { tim
       const red = issue === 13 || (issue === 12 && n < 2);
       return [{ name: 'ci', status: 'completed', conclusion: red ? 'failure' : 'success', runId: `run-${sha}` }];
     },
-    async failedLog() { return 'assertion failed in test/pass.test.mjs'; },
+    async failedLog() {
+      // Vary the failing module letter per call so issue 13 exercises all 3 fixer rounds and model escalation.
+      const tag = String.fromCharCode(97 + (comments.length + calls.length) % 26);
+      return `assertion failed in test/pass_${tag}.test.mjs`;
+    },
     async merge(pr) {
       const pull = [...pulls.values()].find((row) => row.number === pr);
       pull.merged = true;

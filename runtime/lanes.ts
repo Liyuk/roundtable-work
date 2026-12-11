@@ -5,7 +5,7 @@ import { stripHtmlComments } from './intake.ts';
 import { createHarness, quotaDecision, runWithPolicy, type HarnessAdapter, type HarnessOutcome } from './harness.ts';
 import type { ProjectConfig } from './project-config.ts';
 import { appendRunReceipt, resolveSupervisorForSlug, writePendingPin, type LaneState, type ProjectState, type RunReceipt } from './registry.ts';
-import { clipRedacted, diffHasSecret, oneLine, redactDiff } from './redact.ts';
+import { clipRedacted, diffHasSecret, failureSignature, failureSignatureLine, oneLine, redactDiff } from './redact.ts';
 import { assertLanePush } from './git-github.ts';
 import { settleAsks } from './ask.ts';
 import { splitOpenRequirements } from './split.ts';
@@ -237,6 +237,7 @@ function assign(lane: LaneState, issue: IssueCard, now: string): void {
   lane.ciReruns = 0;
   lane.ciRerunHead = null;
   delete lane.lastFailure;
+  delete lane.failureSigs;
 }
 
 async function release(forge: LaneForge, lane: LaneState): Promise<void> {
@@ -252,6 +253,7 @@ async function release(forge: LaneForge, lane: LaneState): Promise<void> {
   lane.ciReruns = 0;
   lane.ciRerunHead = null;
   delete lane.lastFailure;
+  delete lane.failureSigs;
 }
 
 async function block(
@@ -287,6 +289,7 @@ async function block(
   lane.alive = false;
   lane.pr = null;
   delete lane.lastFailure;
+  delete lane.failureSigs;
 }
 
 function promptFor(role: string, issue: IssueCard, extra: string): string {
@@ -441,6 +444,9 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       return fallback;
     }
   };
+  const sameFailureReason = (fixRound: number, sig: string): string => (
+    `same failure twice after fixer round ${fixRound}: ${failureSignatureLine(sig)}`
+  );
   const recordFailure = (lane: LaneState, stage: string, kind: string, rawExcerpt: string): string => {
     const excerpt = clipRedacted(redactDiff(rawExcerpt, config.sensitivePaths), 2000);
     excerpts.set(lane.id, excerpt);
@@ -452,6 +458,19 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       at: new Date(nowMs()).toISOString(),
     };
     return excerpt;
+  };
+  const recordCheckFailure = (
+    lane: LaneState,
+    stage: string,
+    kind: 'local-check' | 'ci-red' | 'secret-scan',
+    rawExcerpt: string,
+  ): { sig: string; repeated: boolean } => {
+    const sig = failureSignature(redactDiff(rawExcerpt, config.sensitivePaths));
+    const prevSig = lane.failureSigs?.[lane.failureSigs.length - 1];
+    const repeated = lane.fixRound > 0 && prevSig === sig;
+    recordFailure(lane, stage, kind, rawExcerpt);
+    lane.failureSigs = [...(lane.failureSigs ?? []), sig];
+    return { sig, repeated };
   };
   const recordReceipt = async (
     lane: LaneState,
@@ -465,6 +484,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       lane: lane.id,
       ...entry,
       excerpt: clipRedacted(redactDiff(entry.excerpt, config.sensitivePaths), 500),
+      signature: entry.signature ?? null,
     });
   };
   const effectiveModel = (role: keyof ProjectConfig['roles'], failedRounds: number): string => (
@@ -575,11 +595,19 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       if (phase === 'pending') { lane.stage = 'ci-wait'; return; }
       if (phase === 'red') {
         const failure = await describeFailedChecks(checks, config.requiredChecks, forge);
+        if (lane.stage === 'fix' && lane.fixRound > 0) {
+          recordFailure(lane, 'ci-wait', 'ci-red', failure.summary);
+          return;
+        }
+        const { sig, repeated } = recordCheckFailure(lane, 'ci-wait', 'ci-red', failure.summary);
         if (lane.fixRound >= config.maxFixRounds) {
           await blockLane(lane, `CI stayed red after ${config.maxFixRounds} fixer rounds (${failure.brief})`);
           return;
         }
-        recordFailure(lane, 'ci-wait', 'ci-red', failure.summary);
+        if (repeated) {
+          await blockOrRecover(lane, sameFailureReason(lane.fixRound, sig));
+          return;
+        }
         lane.stage = 'fix';
         return;
       }
@@ -731,6 +759,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
           headAfter: headBefore,
           checkExit: run.code,
           excerpt: msg,
+          signature: failureSignature(redactDiff(msg, config.sensitivePaths)),
         });
         return failCheck(lane, msg);
       }
@@ -751,6 +780,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
           headAfter: headBefore,
           checkExit: run.code,
           excerpt: msg,
+          signature: failureSignature(redactDiff(msg, config.sensitivePaths)),
         });
         return failCheck(lane, msg);
       }
@@ -773,9 +803,12 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
   }
 
   async function failCheck(lane: LaneState, output: string): Promise<Step> {
-    recordFailure(lane, 'local-check', 'local-check', output);
+    const { sig, repeated } = recordCheckFailure(lane, 'local-check', 'local-check', output);
     if (lane.fixRound >= config.maxFixRounds) {
       return blockOrRecover(lane, `local check stayed red (${oneLine(output, 160)})`);
+    }
+    if (repeated) {
+      return blockOrRecover(lane, sameFailureReason(lane.fixRound, sig));
     }
     lane.fixRound += 1;
     lane.failedRounds = lane.fixRound - 1;
@@ -793,10 +826,13 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     const worktree = await worktreeFor(lane);
     const diff = await git.diff(worktree, `origin/${base}`);
     if (diffHasSecret(diff)) {
-      recordFailure(lane, 'pr', 'secret-scan', 'secret scan refused the diff');
+      const { sig, repeated } = recordCheckFailure(lane, 'pr', 'secret-scan', 'secret scan refused the diff');
       if (lane.fixRound >= config.maxFixRounds) {
         await blockLane(lane, 'secret scan refused the diff');
         return 'stop';
+      }
+      if (repeated) {
+        return blockOrRecover(lane, sameFailureReason(lane.fixRound, sig));
       }
       lane.fixRound += 1;
       lane.failedRounds = lane.fixRound - 1;
@@ -863,9 +899,12 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     }
     if (phase === 'red') {
       const failure = await describeFailedChecks(checks, config.requiredChecks, forge);
-      recordFailure(lane, 'ci-wait', 'ci-red', failure.summary);
+      const { sig, repeated } = recordCheckFailure(lane, 'ci-wait', 'ci-red', failure.summary);
       if (lane.fixRound >= config.maxFixRounds) {
         return blockOrRecover(lane, `CI stayed red after ${config.maxFixRounds} fixer rounds (${failure.brief})`);
+      }
+      if (repeated) {
+        return blockOrRecover(lane, sameFailureReason(lane.fixRound, sig));
       }
       lane.fixRound += 1;
       lane.failedRounds = lane.fixRound - 1;

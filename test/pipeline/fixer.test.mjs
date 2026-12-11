@@ -8,7 +8,8 @@ import { openInbox } from '../../runtime/inbox.ts';
 import { issueBranchName, reviewJournalId, runImplementerPullRequest } from '../../runtime/pipeline.ts';
 import { runLaneCycle } from '../../runtime/lanes.ts';
 import { defaultProjectConfig } from '../../runtime/project-config.ts';
-import { emptyState } from '../../runtime/registry.ts';
+import { emptyState, loadState, projectDir } from '../../runtime/registry.ts';
+import { failureSignature } from '../../runtime/redact.ts';
 
 const SETTINGS = {
   version: 1,
@@ -335,4 +336,299 @@ test('fixer prompt redacts secrets and sensitive paths from persisted lastFailur
   assert.match(prompts[0], /AssertionError: failed check/);
   assert.doesNotMatch(prompts[0], /hunter2/);
   assert.doesNotMatch(prompts[0], new RegExp(`${'ghp_'}SECRETTOKEN999`));
+});
+
+function fakeLaneHarness(t, {
+  issueNumber,
+  maxFixRounds = 3,
+  checkCommand = 'check-cmd',
+  spawnHandler,
+  pullLookup = async () => null,
+}) {
+  const root = mkdtempSync(join(tmpdir(), `rt-lane-sig-${issueNumber}-`));
+  const home = mkdtempSync(join(tmpdir(), `rt-lane-home-${issueNumber}-`));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const config = defaultProjectConfig();
+  config.checkCommand = checkCommand;
+  config.lanes = 1;
+  config.maxFixRounds = maxFixRounds;
+  config.requiredChecks = ['ci'];
+  for (const name of ['implementer', 'reviewer', 'fixer', 'splitter']) {
+    config.roles[name] = { harness: 'command', model: 'fake-model', command: 'fake-harness', effort: 'low' };
+  }
+
+  const issue = {
+    number: issueNumber,
+    title: `Issue ${issueNumber}`,
+    body: 'Implement and pass checks.',
+    labels: ['rt:go'],
+    state: 'open',
+    createdAt: '2026-12-11T00:00:00.000Z',
+  };
+
+  const comments = [];
+  const addedLabels = [];
+  const removedLabels = [];
+  let headCounter = 0;
+
+  const forge = {
+    async listIssues() { return [issue]; },
+    async addLabels(_n, labels) {
+      addedLabels.push(...labels);
+      for (const l of labels) if (!issue.labels.includes(l)) issue.labels.push(l);
+    },
+    async removeLabels(_n, labels) {
+      removedLabels.push(...labels);
+      issue.labels = issue.labels.filter((l) => !labels.includes(l));
+    },
+    async comment(_n, body) { comments.push(body); },
+    async listComments() { return []; },
+    async closeIssue() {},
+    async findPull(branch) { return pullLookup(branch); },
+    async openPull() { return { number: issueNumber + 100 }; },
+    async checks() { return [{ name: 'ci', status: 'completed', conclusion: 'success', runId: 'ci-1' }]; },
+    async failedLog() { return ''; },
+    async merge() {},
+    async defaultBranch() { return 'main'; },
+    async defaultHead() { return 'sha-main'; },
+    async createIssue() { throw new Error('unexpected createIssue'); },
+    async diff() { return ''; },
+  };
+
+  const git = {
+    async ensureWorktree() { return root; },
+    async head() { return `sha-${headCounter}`; },
+    async ahead() { return true; },
+    async changedFiles() { return []; },
+    async commitAll() { headCounter += 1; return `sha-${headCounter}`; },
+    async diff() { return 'diff --git a/a.ts b/a.ts\n+ok\n'; },
+    async pushLane() {},
+    async updateFromDefault() { return { status: 'clean', head: `sha-${headCounter}` }; },
+  };
+
+  const spawn = (command, args, options = {}) => {
+    const handle = {
+      stdout: { on(event, fn) { if (event === 'data') handle.onOut = fn; } },
+      stderr: { on(event, fn) { if (event === 'data') handle.onErr = fn; } },
+      on(event, fn) { if (event === 'close') handle.onClose = fn; },
+      kill() {},
+    };
+    queueMicrotask(() => {
+      const res = spawnHandler(command, args, options);
+      if (res.stdout) handle.onOut?.(Buffer.from(res.stdout));
+      if (res.stderr) handle.onErr?.(Buffer.from(res.stderr));
+      handle.onClose?.(res.code ?? 0, null);
+    });
+    return handle;
+  };
+
+  return { root, home, config, issue, forge, git, spawn, comments, addedLabels, removedLabels };
+}
+
+test('lane stops after fixer round 1 when local-check repeats the same failure signature and records signature in runs.jsonl', async (t) => {
+  let fixerRuns = 0;
+  let checkRuns = 0;
+  const h = fakeLaneHarness(t, {
+    issueNumber: 1030,
+    maxFixRounds: 3,
+    spawnHandler: (command, _args, options) => {
+      if (command === 'fake-harness') {
+        const prompt = options.env?.ROUNDTABLE_PROMPT ?? '';
+        if (prompt.startsWith('Role: fixer')) fixerRuns += 1;
+        return {
+          code: 0,
+          stdout: JSON.stringify(roleResult({ runId: `run-${fixerRuns}`, verdict: null })),
+        };
+      }
+      // sh -c check-cmd
+      checkRuns += 1;
+      return {
+        code: 1,
+        stdout: `not ok ${checkRuns} - widget check (${checkRuns * 10}ms)\nAssertionError: expected ok\n`,
+        stderr: '',
+      };
+    },
+  });
+
+  const state = emptyState(1);
+  await runLaneCycle({
+    config: h.config,
+    forge: h.forge,
+    git: h.git,
+    spawn: h.spawn,
+    state,
+    save: async () => {},
+    home: h.home,
+    slug: 'acme__sig',
+  });
+
+  assert.equal(fixerRuns, 1);
+  assert.equal(checkRuns, 2);
+  assert.equal(h.comments.length, 1);
+  assert.match(h.comments[0], /same failure twice after fixer round 1: not ok # - widget check/);
+  assert.ok(h.addedLabels.includes('rt:blocked'));
+  assert.equal(state.lanes[0].stage, 'idle');
+  assert.equal(state.lanes[0].failureSigs, undefined);
+
+  const runs = readFileSync(join(projectDir(h.home, 'acme__sig'), 'logs', 'runs.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  const checkFailures = runs.filter((r) => r.stage === 'local-check' && r.status === 'error');
+  assert.equal(checkFailures.length, 2);
+  assert.equal(checkFailures[0].signature, checkFailures[1].signature);
+  assert.equal(
+    checkFailures[0].signature,
+    failureSignature('check command failed\nnot ok 1 - widget check (10ms)\nAssertionError: expected ok\n\n'),
+  );
+});
+
+test('lane gets all maxFixRounds when local-check failure changes between rounds', async (t) => {
+  let fixerRuns = 0;
+  let checkRuns = 0;
+  const h = fakeLaneHarness(t, {
+    issueNumber: 1031,
+    maxFixRounds: 3,
+    spawnHandler: (command, _args, options) => {
+      if (command === 'fake-harness') {
+        const prompt = options.env?.ROUNDTABLE_PROMPT ?? '';
+        if (prompt.startsWith('Role: fixer')) fixerRuns += 1;
+        return {
+          code: 0,
+          stdout: JSON.stringify(roleResult({ runId: `run-${fixerRuns}`, verdict: null })),
+        };
+      }
+      checkRuns += 1;
+      return {
+        code: 1,
+        stdout: `AssertionError: failure variant_${String.fromCharCode(64 + checkRuns)}\n`,
+        stderr: '',
+      };
+    },
+  });
+
+  const state = emptyState(1);
+  await runLaneCycle({
+    config: h.config,
+    forge: h.forge,
+    git: h.git,
+    spawn: h.spawn,
+    state,
+    save: async () => {},
+  });
+
+  assert.equal(fixerRuns, 3);
+  assert.equal(checkRuns, 4);
+  assert.equal(h.comments.length, 1);
+  assert.match(h.comments[0], /local check stayed red/);
+  assert.doesNotMatch(h.comments[0], /same failure twice/);
+});
+
+test('green open PR is recovered by blockOrRecover instead of blocked on repeated failure', async (t) => {
+  let fixerRuns = 0;
+  let reviewerRuns = 0;
+  let mergedPr = null;
+  const h = fakeLaneHarness(t, {
+    issueNumber: 1032,
+    maxFixRounds: 3,
+    pullLookup: async () => (fixerRuns >= 1
+      ? {
+          number: 500,
+          branch: 'rt/1032',
+          headSha: 'sha-green',
+          merged: false,
+          mergeable: 'MERGEABLE',
+          body: 'Closes #1032\n',
+        }
+      : null),
+    spawnHandler: (command, _args, options) => {
+      if (command === 'fake-harness') {
+        const prompt = options.env?.ROUNDTABLE_PROMPT ?? '';
+        if (prompt.startsWith('Role: fixer')) fixerRuns += 1;
+        if (prompt.startsWith('Role: reviewer')) {
+          reviewerRuns += 1;
+          return {
+            code: 0,
+            stdout: JSON.stringify(roleResult({ runId: 'run-rev', verdict: 'pass', head: 'sha-green' })),
+          };
+        }
+        return {
+          code: 0,
+          stdout: JSON.stringify(roleResult({ runId: `run-${fixerRuns}`, verdict: null })),
+        };
+      }
+      return {
+        code: 1,
+        stdout: 'AssertionError: persistent local failure\n',
+        stderr: '',
+      };
+    },
+  });
+  h.forge.merge = async (prNumber) => { mergedPr = prNumber; };
+
+  const state = emptyState(1);
+  await runLaneCycle({
+    config: h.config,
+    forge: h.forge,
+    git: h.git,
+    spawn: h.spawn,
+    state,
+    save: async () => {},
+  });
+
+  assert.equal(fixerRuns, 1);
+  assert.equal(reviewerRuns, 1);
+  assert.equal(mergedPr, 500);
+  assert.equal(h.comments.length, 0);
+  assert.ok(!h.addedLabels.includes('rt:blocked'));
+});
+
+test('old state.json without failureSigs loads and runs', async (t) => {
+  let fixerRuns = 0;
+  const h = fakeLaneHarness(t, {
+    issueNumber: 1033,
+    maxFixRounds: 3,
+    spawnHandler: (command, _args, options) => {
+      if (command === 'fake-harness') {
+        const prompt = options.env?.ROUNDTABLE_PROMPT ?? '';
+        if (prompt.startsWith('Role: fixer')) fixerRuns += 1;
+        return {
+          code: 0,
+          stdout: JSON.stringify(roleResult({ runId: `run-${fixerRuns}`, verdict: null })),
+        };
+      }
+      return {
+        code: 1,
+        stdout: 'AssertionError: same old failure\n',
+        stderr: '',
+      };
+    },
+  });
+
+  const slug = 'acme__legacy';
+  const dir = projectDir(h.home, slug);
+  mkdirSync(dir, { recursive: true });
+  const legacyState = emptyState(1);
+  delete legacyState.lanes[0].failureSigs;
+  writeFileSync(join(dir, 'state.json'), JSON.stringify(legacyState, null, 2));
+
+  const loaded = await loadState(h.home, slug, h.config);
+  assert.equal(loaded.lanes[0].failureSigs, undefined);
+
+  await runLaneCycle({
+    config: h.config,
+    forge: h.forge,
+    git: h.git,
+    spawn: h.spawn,
+    state: loaded,
+    save: async () => {},
+  });
+
+  assert.equal(fixerRuns, 1);
+  assert.equal(h.comments.length, 1);
+  assert.match(h.comments[0], /same failure twice after fixer round 1/);
 });

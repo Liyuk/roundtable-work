@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { diffHasSecret } from '../../runtime/redact.ts';
+import { diffHasSecret, failureSignature, failureSignatureLine } from '../../runtime/redact.ts';
 
 // Build synthetic secret tokens via concatenation so this test file's own diff passes diffHasSecret.
 const AUTH_SCHEME = 'Bea' + 'rer';
@@ -65,4 +65,46 @@ test('diffHasSecret detects newly added secrets on + lines', () => {
     `+++${TOKEN_KEY}new_token_value`,
   ].join('\n');
   assert.equal(diffHasSecret(plusPlusDiff), true);
+});
+
+test('failureSignature normalizes ANSI codes, numbers, shas, paths, durations, timestamps, and run ids', () => {
+  const outA = [
+    'TAP version 13',
+    '\x1b[31mnot ok 1 - handles widget (12.4ms)\x1b[39m',
+    '  at 2026-12-11T05:10:01.123Z in /tmp/rt-ws-111/runtime/lanes.ts:42:7',
+    '  AssertionError: expected commit abc1234def5678 to pass run-9911a2b3',
+    '  runId=550e8400-e29b-41d4-a716-446655440000',
+  ].join('\n');
+
+  const outB = [
+    'TAP version 13',
+    '\x1b[31mnot ok 7 - handles widget (987.65ms)\x1b[39m',
+    '  at 2026-12-11T09:22:33.999Z in /private/var/folders/aa/bb/T/rt-ws-999/runtime/lanes.ts:108:15',
+    '  AssertionError: expected commit deadbeef123456 to pass run-0011ff22',
+    '  runId=11111111-2222-3333-4444-555555555555',
+  ].join('\n');
+
+  const sigA = failureSignature(outA);
+  const sigB = failureSignature(outB);
+  assert.equal(sigA, sigB);
+  assert.match(sigA, /^[0-9a-f]{8}: not ok # - handles widget$/);
+  assert.equal(failureSignatureLine(sigA), 'not ok # - handles widget');
+
+  const outDifferentAssert = [
+    'TAP version 13',
+    'not ok 1 - handles widget (12.4ms)',
+    '  AssertionError: expected status to be ready',
+  ].join('\n');
+  assert.notEqual(failureSignature(outDifferentAssert), sigA);
+});
+
+test('failureSignature normalizes worktree paths and redacts secrets', () => {
+  const secretTok = 'ghp_' + 'SECRETTOKEN999';
+  const a = `Error: ${secretTok} at /Users/alice/.roundtable/projects/acme/worktrees/1030/runtime/lanes.ts:12`;
+  const b = `Error: ${secretTok} at /Users/bob/.roundtable/projects/acme/worktrees/1044/runtime/lanes.ts:99`;
+  const sigA = failureSignature(a);
+  const sigB = failureSignature(b);
+  assert.equal(sigA, sigB);
+  assert.doesNotMatch(sigA, /SECRETTOKEN999/);
+  assert.match(sigA, /runtime\/lanes\.ts:#$/);
 });
