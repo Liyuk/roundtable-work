@@ -19,7 +19,7 @@ Pass the workspace path with `--workspace <path>` where supported:
 - `roundtable run [--workspace <path>]`: doctor, then the queue-draining daemon.
 - `roundtable supervise`: keep all configured supervisor sessions alive (liveness, crash-restart, pin upgrade).
 - `roundtable chat [<message>] [--supervisor <name>] [--workspace <path>] [--harness <name>] [--model <name>] [--effort <level>] [--reset] [--stop] [--history] [--status]`: open, resume, inspect, or message a persistent supervisor session.
-- `roundtable supervisor`: alias of `chat`.
+- `roundtable supervisor [<message>] [--supervisor <name>] [--status] [--reset] [--stop] [--history]`: open an interactive TTY supervisor picker and chat REPL (`/status`, `/history`, `/exit`), or run a one-shot message / status / control action.
 - `roundtable supervisor add <name> [--harness <name>] [--model <name>] [--effort <level>] [--worktree <path>] [--webhook-url <url>]`: register a named supervisor and optionally write its config.
 - `roundtable supervisor list [--json]`: list registered supervisors and their bound projects.
 - `roundtable supervisor bind <project> [<supervisor>]`: bind a registered project to a supervisor (`default` if omitted).
