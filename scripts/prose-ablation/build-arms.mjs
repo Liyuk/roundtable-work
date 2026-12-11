@@ -8,6 +8,8 @@ import { DIRECTIVES, loadSupervisorRolePrompt, MAX_NEW_GO_PER_WAKE } from '../..
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
 const PREREG_PATH = join(import.meta.dirname, 'prereg.json');
+const PR_963_COMMIT = '9e9a3623a899fdf1c5f92e021bc0b9cb07ed1187';
+const PR_963_FALLBACK_PATCH = join(import.meta.dirname, 'fixtures', 'pr-963.patch');
 
 function git(cwd, args, input) {
   return execFileSync('git', args, {
@@ -16,6 +18,25 @@ function git(cwd, args, input) {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
   });
+}
+
+function hasCommit(cwd, rev) {
+  try {
+    git(cwd, ['cat-file', '-e', `${rev}^{commit}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function loadPrPatch(prCommit) {
+  if (hasCommit(REPO_ROOT, prCommit) && hasCommit(REPO_ROOT, `${prCommit}^`)) {
+    return git(REPO_ROOT, ['diff', `${prCommit}^..${prCommit}`]);
+  }
+  if (prCommit === PR_963_COMMIT) {
+    return readFile(PR_963_FALLBACK_PATCH, 'utf8');
+  }
+  return git(REPO_ROOT, ['diff', `${prCommit}^..${prCommit}`]);
 }
 
 function isT1ProsePath(relPath) {
@@ -89,7 +110,7 @@ export async function buildT1Base(destDir, prCommit) {
     await cp(src, dst);
   }
 
-  const prPatch = git(REPO_ROOT, ['diff', `${prCommit}^..${prCommit}`]);
+  const prPatch = await loadPrPatch(prCommit);
   git(destDir, ['init', '-b', 'main']);
   git(destDir, ['config', 'user.email', 'ablation@roundtable.local']);
   git(destDir, ['config', 'user.name', 'Prose Ablation']);
