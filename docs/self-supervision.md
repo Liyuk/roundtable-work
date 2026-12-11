@@ -86,7 +86,7 @@ Row counts refer to the intervention inventory (31 host patches, 19 operational 
 
 ### Ledger
 
-File: `<workspace>/.roundtable/state/interventions.jsonl`, append-only, one JSON object per line, schema version 1. Code: `runtime/lib/interventions.mjs` and the CLI `scripts/rt-intervention.mjs` (RT-S1).
+File: `<workspace>/.roundtable/state/interventions.jsonl`, append-only, one JSON object per line, schema version 1.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -204,7 +204,7 @@ RT-S9a, `runtime/lib/ask-policy.mjs`, exports the pure function `resolveAsk({ ca
 4. The card has a recommendation (always one of `options`, enforced by `decision-cards.mjs`) → `resolve` with `recommendation`.
 5. Otherwise → `block` (`no-default`).
 
-`scopeKind` is a closed field that the Chief fills (`acceptance-needs-files`, `criterion-unreliable`, `scope-change`, `none`). When it is missing or invalid, `inferScopeKind(question)` applies fixed keyword rules: "touch set" together with "acceptance" or "criterion" means `acceptance-needs-files`; "shared host", "other processes", "other worktrees", "global count" or "unreliable" means `criterion-unreliable`. Otherwise it is `none`. The `scope` and `direction` categories therefore stop being owner questions. This matches the Chief prompt, which already says to ask people only for `credentials` and `destructive`. RT-S9a ports the host decider rule into the Chief role prompt (`.agents/skills/roundtable-work/prompts/roles/chief.md`) word for word in meaning: *how to meet an issue's own acceptance is not an owner question; expand the touch set to what the criterion needs; replace an unreliable literal criterion with its reliable equivalent and say so in the PR*. A test asserts the prompt text.
+`scopeKind` is a closed field that the Chief fills (`acceptance-needs-files`, `criterion-unreliable`, `scope-change`, `none`). When it is missing or invalid, `inferScopeKind(question)` applies fixed keyword rules: "touch set" together with "acceptance" or "criterion" means `acceptance-needs-files`; "shared host", "other processes", "other worktrees", "global count" or "unreliable" means `criterion-unreliable`. Otherwise it is `none`. The `scope` and `direction` categories therefore stop being owner questions. This matches the Chief prompt, which already says to ask people only for `credentials` and `destructive`. A test asserts the prompt text.
 
 **Fixtures from the three real cases.** The policy must reach the answer that the supervisor gave:
 
@@ -254,7 +254,7 @@ Goal: zero unported host patches. RT-S12 reports the count, and stage S2 require
 
 ## (g) Staged plan and exit criterion
 
-Each stage is measured from the ledger, the freeze ledger, GitHub and `goals.json` by `runtime/lib/stage.mjs` and `scripts/rt-stage.mjs` (RT-S12). The checker prints the current stage, the streak and each unmet condition.
+The checker prints the current stage, the streak and each unmet condition.
 
 | Stage | The external assistant still | Entry condition | Exit criterion (measured) |
 | --- | --- | --- | --- |

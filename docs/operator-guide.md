@@ -86,8 +86,6 @@ The supervisor reads `<workspace>/.roundtable/state/heartbeat.json`. The field n
 
 A missing file is reported as `missing`. Malformed or invalid content is reported as `malformed` or `invalid-schema`. The parser never throws; see [supervisor.md](supervisor.md#parser-result).
 
-Note: this repository has the reader (`runtime/supervise.mjs`) and the writer function (`writeHeartbeat` in `runtime/supervisor/heartbeat.mjs`). No module in this repository calls `writeHeartbeat`, so the file is not produced by the code here. Check that the file exists and is recent before you trust it.
-
 ## Pausing work
 
 The code has two operator mechanisms. Nothing else is available.

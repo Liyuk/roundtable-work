@@ -4,7 +4,6 @@ This guide explains how to keep the rtd daemon running all the time. It covers t
 
 - a cloud server (recommended), using a Linux systemd user unit;
 - a macOS machine, using a launchd LaunchAgent;
-- Docker, using `deploy/docker/compose.yaml`.
 
 ## Terminal multiplexers are not supervisors
 
@@ -97,15 +96,9 @@ Notes:
 
 ## Docker
 
-`deploy/docker/compose.yaml` defines one service, `rtd`. It runs `runtime/rtd.mjs` from the mounted
-repository on `node:24-bookworm-slim`.
-
 - `restart: unless-stopped` restarts the container after a crash or a host reboot, unless you stopped it
   yourself.
-- The healthcheck runs `deploy/docker/healthcheck.mjs`. It passes only when the daemon heartbeat exists,
-  parses, and is less than 120 seconds old.
 - The repository is mounted read-only. Only `.roundtable` is writable.
-- Secrets go in `deploy/docker/rtd.env`, which is optional and git-ignored.
 - Handler, providers, and routing files are mounted from the directory set by `RTD_CONFIG_DIR` (default
   `./config`) at `/config`. The default container paths are `/config/handler.mjs`, `/config/providers.mjs`,
   and `/config/routing.json`; override them with `RTD_HANDLER`, `RTD_PROVIDERS`, and `RTD_ROUTING`.
