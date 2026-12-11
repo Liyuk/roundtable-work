@@ -153,7 +153,7 @@ test('fixer failure short-circuits to review/merge when open PR is already CI-gr
       verdict: mode === 'plan' ? 'pass' : null,
       head: null,
       artifacts: [],
-      evidence: [],
+      evidence: mode === 'plan' ? ['a.ts:1 checked'] : [],
       usage: { input: 1, output: 1, parseOk: true },
     };
   });

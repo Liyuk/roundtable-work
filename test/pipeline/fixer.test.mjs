@@ -553,7 +553,7 @@ test('green open PR is recovered by blockOrRecover instead of blocked on repeate
           reviewerRuns += 1;
           return {
             code: 0,
-            stdout: JSON.stringify(roleResult({ runId: 'run-rev', verdict: 'pass', head: 'sha-green' })),
+            stdout: JSON.stringify(roleResult({ runId: 'run-rev', verdict: 'pass', head: 'sha-green', evidence: ['runtime/lanes.ts:1 checked'] })),
           };
         }
         return {

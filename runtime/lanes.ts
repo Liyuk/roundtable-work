@@ -239,6 +239,7 @@ function assign(lane: LaneState, issue: IssueCard, now: string): void {
   lane.ciRerunHead = null;
   delete lane.lastFailure;
   delete lane.failureSigs;
+  delete lane.lastLocalCheck;
 }
 
 async function release(forge: LaneForge, lane: LaneState): Promise<void> {
@@ -255,6 +256,7 @@ async function release(forge: LaneForge, lane: LaneState): Promise<void> {
   lane.ciRerunHead = null;
   delete lane.lastFailure;
   delete lane.failureSigs;
+  delete lane.lastLocalCheck;
 }
 
 async function block(
@@ -291,6 +293,7 @@ async function block(
   lane.pr = null;
   delete lane.lastFailure;
   delete lane.failureSigs;
+  delete lane.lastLocalCheck;
 }
 
 function promptFor(role: string, issue: IssueCard, extra: string): string {
@@ -339,6 +342,42 @@ function summarizeDeletedFileBlock(block: string): string {
   const header = lines[0] ?? '';
   const deletedLines = lines.filter((line) => line.startsWith('-') && !line.startsWith('--- ')).length;
   return `${header}\n[deleted file hunk collapsed (${deletedLines} deleted lines); inspect in worktree via \`git diff\`]\n`;
+}
+
+export function summarizeDiffStat(diff: string): string {
+  if (!diff.trim()) return '0 files changed';
+  const blocks = diff.split(/(?=^diff --git )/m).filter((b) => b.startsWith('diff --git '));
+  if (!blocks.length) return '0 files changed';
+  const stats: Array<{ file: string; adds: number; dels: number; binary: boolean }> = [];
+  let totalAdds = 0;
+  let totalDels = 0;
+  for (const block of blocks) {
+    const lines = block.split('\n');
+    const headerMatch = lines[0]?.match(/^diff --git a\/(.+?) b\/(.+)$/);
+    const file = headerMatch ? headerMatch[2] : 'unknown';
+    let adds = 0;
+    let dels = 0;
+    let binary = false;
+    for (let i = 1; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (line.startsWith('Binary files ') || line === 'GIT binary patch') {
+        binary = true;
+        continue;
+      }
+      if (line.startsWith('+') && !line.startsWith('+++ ')) adds += 1;
+      else if (line.startsWith('-') && !line.startsWith('--- ')) dels += 1;
+    }
+    totalAdds += adds;
+    totalDels += dels;
+    stats.push({ file, adds, dels, binary });
+  }
+  const maxFiles = 10;
+  const shown = stats.slice(0, maxFiles).map((s) =>
+    s.binary ? ` ${s.file} | Bin` : ` ${s.file} | ${s.adds + s.dels} (+${s.adds}/-${s.dels})`,
+  );
+  if (stats.length > maxFiles) shown.push(` ... (${stats.length - maxFiles} more files)`);
+  const summary = ` ${stats.length} file${stats.length === 1 ? '' : 's'} changed, ${totalAdds} insertions(+), ${totalDels} deletions(-)`;
+  return [...shown, summary].join('\n');
 }
 
 /**
@@ -771,12 +810,17 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     const timeout = config.checkTimeoutSec;
     const headBefore = await safeHead(worktree, lane.head);
     const started = nowMs();
+    const commands: string[] = [];
+    if (tests.length) commands.push(`node --test ${tests.join(' ')}`);
+    if (config.checkCommand) commands.push(config.checkCommand);
+    const checkSummaryCommand = commands.length ? commands.join(' && ') : 'none';
     let lastExit = 0;
     if (tests.length) {
       const run = await runSpawn(deps.spawn, deps.execPath ?? process.execPath, ['--test', ...tests], worktree, timeout, deps.env);
       lastExit = run.code;
       if (run.code !== 0) {
         const msg = `local tests failed\n${run.stdout}\n${run.stderr}`;
+        lane.lastLocalCheck = { command: checkSummaryCommand, exit: run.code, head: headBefore };
         await recordReceipt(lane, {
           stage: 'local-check',
           role: 'local-check',
@@ -798,6 +842,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       lastExit = run.code;
       if (run.code !== 0) {
         const msg = `check command failed\n${run.stdout}\n${run.stderr}`;
+        lane.lastLocalCheck = { command: checkSummaryCommand, exit: run.code, head: headBefore };
         await recordReceipt(lane, {
           stage: 'local-check',
           role: 'local-check',
@@ -814,6 +859,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
         return failCheck(lane, msg);
       }
     }
+    lane.lastLocalCheck = { command: checkSummaryCommand, exit: lastExit, head: headBefore };
     await recordReceipt(lane, {
       stage: 'local-check',
       role: 'local-check',
@@ -1017,15 +1063,60 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
   async function review(lane: LaneState): Promise<Step> {
     const issue = await needIssue(lane);
     if (!issue || lane.pr == null) return 'stop';
-    const diff = boundReviewDiff(redactDiff(await forge.diff(lane.pr), config.sensitivePaths));
+    const rawDiff = redactDiff(await forge.diff(lane.pr), config.sensitivePaths);
+    const diff = boundReviewDiff(rawDiff);
     const worktree = await worktreeFor(lane);
     const timeoutSec = config.reviewTimeoutSec ?? config.checkTimeoutSec;
+
+    const localCheckLine = lane.lastLocalCheck
+      ? `${oneLine(lane.lastLocalCheck.command, 200)} (exit ${lane.lastLocalCheck.exit})`
+      : `${oneLine(config.checkCommand || 'none', 200)} (not recorded)`;
+    const checks = lane.head ? await forge.checks(lane.head) : [];
+    const checkParts: string[] = [];
+    if (config.requiredChecks.length) {
+      for (const req of config.requiredChecks) {
+        const hits = checks.filter((c) => matchesRequiredCheck(c.name, req));
+        if (!hits.length) checkParts.push(`${req}: missing`);
+        else for (const hit of hits) checkParts.push(`${hit.name}: ${hit.conclusion ?? hit.status}`);
+      }
+    } else if (checks.length) {
+      for (const c of checks) checkParts.push(`${c.name}: ${c.conclusion ?? c.status}`);
+    } else {
+      checkParts.push('none');
+    }
+    const issueListed = listedPaths(issue.body);
+    let unlistedLine = '';
+    if (issueListed.length > 0) {
+      const base = await forge.defaultBranch();
+      const changed = await git.changedFiles(worktree, `origin/${base}`);
+      const unlisted = changed.filter((file) => !isTestPath(file) && !issueListed.includes(file));
+      unlistedLine = `Unlisted non-test files: ${unlisted.length ? unlisted.join(', ') : 'none'}`;
+    }
+    const diffStat = summarizeDiffStat(rawDiff);
+    const factLines = [
+      'Facts:',
+      `- Local check: ${localCheckLine}`,
+      `- Required checks: ${checkParts.join(', ')}`,
+      ...(unlistedLine ? [`- ${unlistedLine}`] : []),
+      `- Diff stat:\n${diffStat}`,
+    ];
+    let facts = factLines.join('\n');
+    if (facts.length > 1500) {
+      facts = `${facts.slice(0, 1497)}...`;
+    }
+    const reviewInstruction = [
+      'Reply with verdict `pass` or `reject`.',
+      'For every acceptance bullet in the issue, give one evidence line naming the file or test that satisfies it.',
+      'Reject if any acceptance bullet has no evidence.',
+    ].join(' ');
+    const reviewPrompt = promptFor('reviewer', issue, `${facts}\n\n${reviewInstruction}\n\n${diff}`);
+
     const runReviewer = async () => {
       const headBefore = await safeHead(worktree, lane.head);
       const started = nowMs();
       const outcome = await runWithPolicy(harnessFor('reviewer'), {
         role: 'reviewer',
-        prompt: promptFor('reviewer', issue, `Review this diff. Reply with verdict pass or reject.\n\n${diff}`),
+        prompt: reviewPrompt,
         worktree,
         write: false,
         model: config.roles.reviewer.model,
@@ -1049,12 +1140,14 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       });
       return outcome;
     };
+    const hasEvidence = (outcome: HarnessOutcome): boolean =>
+      outcome.result.evidence.some((line) => line.trim().length > 0);
     const isEmptyReject = (outcome: HarnessOutcome): boolean =>
-      outcome.result.status === 'ok'
-      && outcome.result.verdict === 'reject'
-      && !outcome.result.evidence.some((line) => line.trim().length > 0);
+      outcome.result.status === 'ok' && outcome.result.verdict === 'reject' && !hasEvidence(outcome);
+    const isEmptyPass = (outcome: HarnessOutcome): boolean =>
+      outcome.result.status === 'ok' && outcome.result.verdict === 'pass' && !hasEvidence(outcome);
     let outcome = await runReviewer();
-    if (isEmptyReject(outcome)) outcome = await runReviewer();
+    if (isEmptyReject(outcome) || isEmptyPass(outcome)) outcome = await runReviewer();
     if (outcome.result.status !== 'ok' || outcome.result.verdict === 'block') {
       const reason = outcome.result.verdict === 'block'
         ? 'reviewer blocked'
@@ -1071,6 +1164,11 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     if (isEmptyReject(outcome)) {
       recordFailure(lane, 'review', 'empty-reject', 'reviewer rejected without evidence');
       await blockLane(lane, 'reviewer rejected without evidence');
+      return 'stop';
+    }
+    if (isEmptyPass(outcome)) {
+      recordFailure(lane, 'review', 'empty-pass', 'reviewer passed without evidence');
+      await blockLane(lane, 'reviewer passed without evidence');
       return 'stop';
     }
     if (outcome.result.verdict !== 'pass' || (lane.writerRunId && outcome.result.runId === lane.writerRunId)) {

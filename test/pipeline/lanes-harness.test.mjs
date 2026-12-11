@@ -651,7 +651,7 @@ test('runs.jsonl records implement, local-check, fix, review receipts and timeou
     if (prompt.startsWith('Role: fixer')) {
       return { code: 0, stdout: JSON.stringify({ ...okResult().structured_output, runId: 'fix-ok', verdict: null }) };
     }
-    return { code: 0, stdout: JSON.stringify({ ...okResult().structured_output, runId: 'rev-ok', verdict: 'pass' }) };
+    return { code: 0, stdout: JSON.stringify({ ...okResult().structured_output, runId: 'rev-ok', verdict: 'pass', evidence: ['runtime/lanes.ts:1 checked'] }) };
   });
 
   // Cycle 1: implementer errors -> pauses
@@ -841,6 +841,7 @@ test('per-role timeouts fall back to checkTimeoutSec and override independently'
           ...okResult().structured_output,
           runId: role === 'reviewer' ? 'rev-1' : `${role}-1`,
           verdict: role === 'reviewer' ? 'pass' : null,
+          evidence: role === 'reviewer' ? ['a.ts:1 checked'] : [],
         }),
       };
     });
@@ -932,6 +933,7 @@ test('per-role timeouts fall back to checkTimeoutSec and override independently'
             ...okResult().structured_output,
             runId: role === 'reviewer' ? 'rev-2' : `${role}-2`,
             verdict: role === 'reviewer' ? 'pass' : null,
+            evidence: role === 'reviewer' ? ['a.ts:1 checked'] : [],
           }),
         };
       });
@@ -1012,7 +1014,7 @@ test('implementer retry carries dirty worktree context after timeout and stays u
         }
         return { code: 0, stdout: JSON.stringify({ ...okResult().structured_output, runId: 'impl-ok', verdict: null }) };
       }
-      return { code: 0, stdout: JSON.stringify({ ...okResult().structured_output, runId: 'rev-ok', verdict: 'pass' }) };
+      return { code: 0, stdout: JSON.stringify({ ...okResult().structured_output, runId: 'rev-ok', verdict: 'pass', evidence: ['runtime/lanes.ts:1 checked'] }) };
     });
 
     await runLaneCycle({ config, forge, git, spawn, state, save: async () => {} });
