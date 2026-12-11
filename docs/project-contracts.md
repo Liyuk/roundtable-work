@@ -27,7 +27,7 @@ Each rule says whether the code enforces it or whether it is a convention that t
 
 Before an implementer is dispatched, Chief prepares the environment (`npm ci`, or the repository's documented equivalent) in the worktree and verifies that a temporary directory is writable. The implementer must not discover a missing dependency or a read-only temp directory itself.
 
-The preflight (`runtime/lib/preflight.mjs`) checks, in this order, and stops at the first failure. The check is wired by the trusted `--handler` module, which exports `preDispatch`; `runtime/rtd.mjs` `main()` refuses to start (exit 2) without that export. The module supplies `exec` when it calls `runPreDispatch`, so the runtime itself never spawns the prepare command:
+The preflight (`runtime/lib/preflight.mjs`) checks, in this order, and stops at the first failure. The module supplies `exec` when it calls `runPreDispatch`, so the runtime itself never spawns the prepare command:
 
 1. Every convention file named on the card exists in the worktree and resolves inside it (`missing_convention_file:<name>`, `convention_outside_worktree:<name>`).
 2. The card's `baseline` is a `MAJOR.MINOR.PATCH` version equal to the expected baseline (`baseline_invalid`, `baseline_stale`).
@@ -39,8 +39,6 @@ A failed check fails closed: the wake ends as `stop` with class `predispatch_fai
 ## Other invariants
 
 - Executors do not commit by default; the Chief commits after a review passes (convention, `.agents/skills/roundtable-work/SKILL.md`).
-- A delegation card names the target version, acceptance, allowed files and forbidden actions. Work outside the allowed files is reported, not silently kept (convention, `.agents/skills/roundtable-work/templates/assignment.md`).
-- Every Chief turn ends with one continuation decision: `continue`, `wait`, `ask`, `done` or `stop` (`.agents/skills/roundtable-work/prompts/shared.md`).
 - Frozen machine contracts (the verdict line, status words, decision words and template placeholders) must not be renamed or translated.
 
 ## Changing this file

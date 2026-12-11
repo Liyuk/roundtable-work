@@ -1,7 +1,7 @@
 # Front Chief session
 
 > [!NOTE]
-> **v1 per-workspace session (superseded in v2):** This document describes the v1 per-workspace front Chief session (`runtime/lib/front-chief.mjs`, `bin/rt-chief.mjs`), which was kept separate from the v1 observe-only supervisor (`docs/supervisor.md`). In **v2** ([docs/design/v2.md](design/v2.md)), the per-workspace front Chief is superseded by the machine-wide persistent supervisor (Chief) agent session (`~/.roundtable/supervisor-session.json`), kept alive by the `roundtable supervise` liveness/pin-upgrade wrapper (`runtime/supervisor.ts`) and reached interactively via `roundtable chat` alongside `roundtable status`.
+> **v1 per-workspace session (superseded in v2):** In **v2** ([docs/design/v2.md](design/v2.md)), the per-workspace front Chief is superseded by the machine-wide persistent supervisor (Chief) agent session (`~/.roundtable/supervisor-session.json`), kept alive by the `roundtable supervise` liveness/pin-upgrade wrapper (`runtime/supervisor.ts`) and reached interactively via `roundtable chat` alongside `roundtable status`.
 
 Purpose: one resumable front Chief session per workspace. Each start reads the task ledger, builds a capped
 prompt from it, and launches the Chief session through a launcher. Single-flight: a second start while one is
@@ -10,7 +10,6 @@ running is refused.
 ## Files
 
 - `runtime/lib/front-chief.mjs`: `buildStatus`, `renderPrompt`, `statusOf`, `startFrontChief`.
-- `bin/rt-chief.mjs`: CLI (`main` is exported; the entry runs only when executed directly).
 - `test/runtime/front-chief.test.mjs`: tests.
 
 ## Records
