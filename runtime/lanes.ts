@@ -1,4 +1,6 @@
 /** One lane takes an issue from claim through squash merge. GitHub is the resume authority. */
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { stripHtmlComments } from './intake.ts';
 import { createHarness, quotaDecision, runWithPolicy, type HarnessAdapter, type HarnessOutcome } from './harness.ts';
 import type { ProjectConfig } from './project-config.ts';
@@ -546,7 +548,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     const worktree = await worktreeFor(lane);
     const base = await forge.defaultBranch();
     const files = await git.changedFiles(worktree, `origin/${base}`);
-    const tests = files.filter(isTestPath);
+    const tests = files.filter((file) => isTestPath(file) && existsSync(join(worktree, file)));
     const timeout = config.checkTimeoutSec;
     if (tests.length) {
       const run = await runSpawn(deps.spawn, deps.execPath ?? process.execPath, ['--test', ...tests], worktree, timeout, deps.env);
