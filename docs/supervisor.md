@@ -151,5 +151,5 @@ Each finding is `{ kind, signature, taskId, evidence }` with `signature = kind:t
 The supervisor is a separate process from the front Chief session. They share no code path and no state.
 
 - **Chief state is untouched**: a run leaves `front-chief-session.json`, `front-chief.lock.d` and `task-ledger.jsonl` byte-identical. The only file read besides the fixture is the heartbeat, and the only file written is the supervisor ledger.
-- **Role injection**: each role's instructions are assembled at launch time by `assembleRolePrompt(role, { readFile })` in [role-prompt.mjs](../runtime/lib/role-prompt.mjs). `supervisor` maps to [supervisor.md](../runtime/prompts/supervisor.md), which states observe-only, no actuation, no chief-session access, and writes limited to the supervisor ledger. An unknown role throws `TypeError`.
+- **Role injection**: each role's instructions are assembled at launch time by `assembleRolePrompt(role, { readFile })` in [role-prompt.mjs](../runtime/lib/role-prompt.mjs). `chief` is the only registered role; an unknown role throws `TypeError`.
 - **No cross-injection**: the chief prompt does not contain supervisor instructions, and the supervisor prompt is never sent to the Chief session. `rt-chief` uses `assembleRolePrompt('chief')` when no `--role-prompt` flag is given; an explicit `--role-prompt` file still overrides it.
