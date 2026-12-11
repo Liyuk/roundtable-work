@@ -82,7 +82,7 @@ Fake placeholder rule: docs, fixtures and examples use fake model ids that carry
 
 - Tier and family are separate. `validateRouting` still requires a window's `reviewer` tier to be `strong`, so a deployment that runs the reviewer on a haiku model must still label that row `strong`. Whether the tier rule should be dropped is a decision for the owner, not for this change.
 - `createModelRouter` (`runtime/lib/routing.mjs`) refuses any allowed model id containing `haiku`. That guard predates this map. It blocks escalation routing (decider, cross-check) on a haiku model, and it is not changed here.
-- The runtime uses neutral labels because `test/runtime/hygiene.test.mjs` forbids the concrete family names in runtime code and runtime tests. Allowing them would be an owner decision.
+- The runtime uses neutral labels rather than concrete model family names. Allowing concrete family names would be an owner decision.
 
 ## Legacy role aliases and the alias window
 
@@ -159,11 +159,11 @@ Without `--routing`, low-risk work still runs, but high-risk work fails closed: 
 Gate 1 (one review by the `reviewer` role) runs for every change. The second pass runs **only when the diff hits a trigger**; a diff with no trigger gets Gate 1 alone. There are two checks, and the second pass runs if either reports a reason:
 
 - Host (`host/bin/rt-risk <wt> origin/<base> <issue-title>`, prints one reason line or nothing). A reason is printed when a changed path is under `scripts/`, `.github/`, `runtime/`, `.agents/skills/`, or `profiles/`, or any path has a `templates/` component; a changed file name contains `auth`, `secret`, `credential`, `token`, `deploy`, `network`, `proxy`, `webhook`, or `intake` (case-insensitive); the diff exceeds 400 changed lines (added + deleted); or the issue title contains `I18N`.
-- Runtime (`gate2Triggers` in `runtime/lib/gate2-triggers.mjs`, returns reason names). Reasons: `translation` (i18n/locale/translation folders, `.po`/`.xliff`, or per-language `name.zh.md`-style files), `protocol` (verdict, classify, decide, and review-ledger modules, and the skill templates/prompts directories), `security` (the security trigger set below), and `thin-rationale` (the Gate 1 rationale is shorter than 40 characters).
+- Runtime (`gate2Triggers`, returns reason names). Reasons: `translation` (i18n/locale/translation folders, `.po`/`.xliff`, or per-language `name.zh.md`-style files), `protocol` (verdict, classify, decide, and review-ledger modules, and the skill templates/prompts directories), `security` (the security trigger set below), and `thin-rationale` (the Gate 1 rationale is shorter than 40 characters).
 
 ## Security trigger set
 
-The `security` role runs its Gate 2 pass only when a changed path matches the trigger set in `runtime/lib/security-triggers.mjs`. A path matches when one of its tokens (split on `/`, `.`, `_`, `-`, case-insensitive) is in the set. Any match adds the reason `security` to `gate2Triggers`; no match adds nothing.
+The `security` role runs its Gate 2 pass only when a changed path matches the security trigger set. A path matches when one of its tokens (split on `/`, `.`, `_`, `-`, case-insensitive) is in the set. Any match adds the reason `security` to `gate2Triggers`; no match adds nothing.
 
 - auth: `auth`, `oauth`, `login`, `session`, `password`, `rbac`, `permission(s)`
 - network: `network`, `http`, `https`, `socket`, `proxy`, `webhook`, `listener`

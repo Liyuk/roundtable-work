@@ -62,11 +62,8 @@ test('runtime paths named in the doc exist unless they are planned work', () => 
   const paths = new Set([...doc.matchAll(/`((?:runtime|bin|scripts|deploy)\/[\w./-]+\.(?:mjs|json|service))`/g)].map((m) => m[1]));
   // Files that this document names as future work of the [RT-S] children, #337 and #391.
   const planned = new Set([
-    'runtime/lib/interventions.mjs', 'scripts/rt-intervention.mjs', 'runtime/lib/self-metrics.mjs',
-    'runtime/lib/governor.mjs', 'runtime/defaults/governor.json', 'runtime/lib/prune.mjs', 'runtime/goals.json',
-    'runtime/lib/goals.mjs', 'runtime/lib/self-review.mjs', 'runtime/lib/self-review-filer.mjs',
-    'runtime/lib/ask-policy.mjs', 'scripts/rt-host-patch.mjs', 'runtime/lib/stage.mjs', 'scripts/rt-stage.mjs',
-    'runtime/defaults/observer.json',
+    'scripts/rt-intervention.mjs', 'runtime/defaults/governor.json', 'runtime/goals.json',
+    'scripts/rt-host-patch.mjs', 'scripts/rt-stage.mjs', 'runtime/defaults/observer.json',
   ]);
   for (const path of paths) {
     if (planned.has(path)) continue;

@@ -7,10 +7,10 @@ Purpose: one resumable front Chief session per workspace. Each start reads the t
 prompt from it, and launches the Chief session through a launcher. Single-flight: a second start while one is
 running is refused.
 
-## Files
+## Files (v1, removed in v2)
 
-- `runtime/lib/front-chief.mjs`: `buildStatus`, `renderPrompt`, `statusOf`, `startFrontChief`.
-- `test/runtime/front-chief.test.mjs`: tests.
+- `front-chief.mjs`: `buildStatus`, `renderPrompt`, `statusOf`, `startFrontChief`.
+- `front-chief.test.mjs`: tests.
 
 ## Records
 

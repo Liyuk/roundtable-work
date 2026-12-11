@@ -4,8 +4,8 @@ Synthetic reviewer delivery cards for issue #173. Every card starts with the fir
 `审查结论：打回` (reject) and embeds its review ledger as a fenced `json` block. No card contains host, path, or
 personal data from a real session.
 
-`test/runtime/review-card-replay.test.mjs` extracts the ledger `findings` from each card, replays the
-card text through `runtime/lib/classify.mjs` as a reviewer event, and asserts the table below.
+The replay test (removed in v2) extracted the ledger `findings` from each card, replayed the
+card text through `classify.mjs` (removed in v2) as a reviewer event, and asserted the table below.
 
 | Card | Expected class | Decision | Reason | Developer retry |
 | --- | --- | --- | --- | --- |

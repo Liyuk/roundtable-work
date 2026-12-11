@@ -7,8 +7,6 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const scripts = (name) => fileURLToPath(new URL(`../scripts/${name}`, import.meta.url));
-const roundtable = fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
-const legacyCli = fileURLToPath(new URL('../runtime/lib/cli.mjs', import.meta.url));
 const projectPaths = fileURLToPath(new URL('../runtime/lib/project-paths.mjs', import.meta.url));
 const sandbox = mkdtempSync(join(tmpdir(), 'rtw-zero-env-'));
 after(() => rmSync(sandbox, { recursive: true, force: true }));
@@ -42,9 +40,11 @@ test('install, paths, doctor and ensureProjectRoots leave the repo clean', (t) =
   assert.ok(existsSync(join(skillRoot, '.claude/skills/roundtable-work/SKILL.md')));
   assert.ok(existsSync(join(skillRoot, '.agents/skills/roundtable-work/SKILL.md')));
 
-  const paths = JSON.parse(ok(spawnSync(process.execPath, [legacyCli, 'paths', '--json', '--repo', repo], { encoding: 'utf8', env })).stdout);
+  const paths = JSON.parse(ok(spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { resolveProjectPaths } from ${JSON.stringify(projectPaths)};
+    console.log(JSON.stringify(await resolveProjectPaths({ workspace: ${JSON.stringify(repo)} })));`], { encoding: 'utf8', env })).stdout);
   assert.equal(paths.layout, 'external');
-  ok(spawnSync(process.execPath, [legacyCli, 'doctor', '--repo', repo], { encoding: 'utf8', env }));
+  ok(spawnSync(process.execPath, [scripts('doctor.mjs'), '--target', repo], { encoding: 'utf8', env }));
 
   ok(spawnSync(process.execPath, ['--input-type=module', '-e', `
     import { resolveProjectPaths, ensureProjectRoots } from ${JSON.stringify(projectPaths)};
