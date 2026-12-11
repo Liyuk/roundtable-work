@@ -7,10 +7,15 @@ import { createHarness, type HarnessAdapter } from './harness.ts';
 import { checksPhase, laneBranch, listedPaths, type IssueCard, type LaneForge } from './lanes.ts';
 import { loadGlobalConfig, loadProjectConfig, resolveSupervisorRole, type RoleConfig } from './project-config.ts';
 import {
+  assertSafeSupervisorName,
   dataRoot,
-  loadRegistry,
+  DEFAULT_SUPERVISOR,
   loadState,
   projectDir,
+  projectsForSupervisor,
+  supervisorConfigPath,
+  supervisorDir,
+  supervisorSessionDir,
   type LaneState,
   type ProjectRecord,
 } from './registry.ts';
@@ -40,12 +45,12 @@ const PROMOTE_BLOCKED_LABELS = new Set(['rt:deferred', 'rt:ask', 'rt:blocked', '
 export type SupervisorAction =
   | { type: 'advance' }
   | { type: 'hold'; reason?: string }
-  | { type: 'unblock'; issue: number; slug?: string; reply: string; by: string }
-  | { type: 'block'; issue: number; slug?: string; reply: string; by: string }
-  | { type: 'create'; title: string; body: string; files: string[]; acceptance?: string; slug?: string }
-  | { type: 'split'; issue: number; slug?: string; children: ChildSpec[] }
-  | { type: 'promote'; issue: number; slug?: string }
-  | { type: 'close'; issue: number; slug?: string; reason: string }
+  | { type: 'unblock'; issue: number; project?: string; slug?: string; reply: string; by: string }
+  | { type: 'block'; issue: number; project?: string; slug?: string; reply: string; by: string }
+  | { type: 'create'; title: string; body: string; files: string[]; acceptance?: string; project?: string; slug?: string }
+  | { type: 'split'; issue: number; project?: string; slug?: string; children: ChildSpec[] }
+  | { type: 'promote'; issue: number; project?: string; slug?: string }
+  | { type: 'close'; issue: number; project?: string; slug?: string; reason: string }
   | { type: 'remember'; note: string }
   | { type: 'replace_memory'; notes: string[] }
   | { type: 'upgrade'; sha: string; checkout?: string }
@@ -66,27 +71,27 @@ export const DIRECTIVES = {
     summary: 'do not run a lane cycle this turn',
   },
   unblock: {
-    shape: '{"type":"unblock","issue":123,"reply":"...","by":"owner"}',
+    shape: '{"type":"unblock","issue":123,"project":"owner__repo","reply":"...","by":"owner"}',
     summary: 'resume lane with owner or owner-proxy reply',
   },
   block: {
-    shape: '{"type":"block","issue":123,"reply":"...","by":"owner"}',
+    shape: '{"type":"block","issue":123,"project":"owner__repo","reply":"...","by":"owner"}',
     summary: 'keep lane parked and mirror rt:blocked',
   },
   split: {
-    shape: '{"type":"split","issue":123,"children":[{"title":"...","body":"...","files":["path"],"acceptance":"..."}]}',
+    shape: '{"type":"split","issue":123,"project":"owner__repo","children":[{"title":"...","body":"...","files":["path"],"acceptance":"..."}]}',
     summary: 'split parent issue into rt:go child issues',
   },
   create: {
-    shape: '{"type":"create","title":"...","body":"...","files":["path"],"acceptance":"..."}',
+    shape: '{"type":"create","project":"owner__repo","title":"...","body":"...","files":["path"],"acceptance":"..."}',
     summary: 'create standalone rt:go feature or bug issue',
   },
   promote: {
-    shape: '{"type":"promote","issue":123}',
+    shape: '{"type":"promote","issue":123,"project":"owner__repo"}',
     summary: 'add rt:go to an existing open feature issue',
   },
   close: {
-    shape: '{"type":"close","issue":123,"reason":"..."}',
+    shape: '{"type":"close","issue":123,"project":"owner__repo","reason":"..."}',
     summary: 'comment reason and close superseded/completed open issue',
   },
   remember: {
@@ -119,6 +124,7 @@ export type ControlWakeResult = {
   upgradeCheckout?: string;
   skippedPromotes?: Array<{ issue: number; reason: string }>;
   skippedCloses?: Array<{ issue: number; reason: string }>;
+  skippedActions?: Array<{ type: SupervisorAction['type']; issue?: number; reason: string }>;
 };
 
 export type SupervisorBinding = {
@@ -143,6 +149,7 @@ export type OutboxEntry = {
 };
 
 export type ControlDeps = {
+  supervisor?: string;
   spawn?: ProcessSpawn;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
@@ -232,6 +239,10 @@ export function parseSupervisorDirectives(text: string): SupervisorAction[] {
   return actions;
 }
 
+function optionalTrimmedString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
 function normalizeAction(item: unknown): SupervisorAction | null {
   if (!item || typeof item !== 'object') return null;
   const row = item as Record<string, unknown>;
@@ -241,6 +252,12 @@ function normalizeAction(item: unknown): SupervisorAction | null {
   if (row.type === 'hold') {
     return { type: 'hold', ...(typeof row.reason === 'string' && row.reason ? { reason: oneLine(row.reason, 240) } : {}) };
   }
+  const project = optionalTrimmedString(row.project);
+  const slug = optionalTrimmedString(row.slug);
+  const projectScope = {
+    ...(project ? { project } : {}),
+    ...(slug ? { slug } : {}),
+  };
   if (row.type === 'unblock' || row.type === 'block') {
     const issue = positiveInt(row.issue);
     if (issue == null) return null;
@@ -251,7 +268,7 @@ function normalizeAction(item: unknown): SupervisorAction | null {
       issue,
       reply,
       by,
-      ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
+      ...projectScope,
     };
   }
   if (row.type === 'promote') {
@@ -260,7 +277,7 @@ function normalizeAction(item: unknown): SupervisorAction | null {
     return {
       type: 'promote',
       issue,
-      ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
+      ...projectScope,
     };
   }
   if (row.type === 'close') {
@@ -271,7 +288,7 @@ function normalizeAction(item: unknown): SupervisorAction | null {
       type: 'close',
       issue,
       reason,
-      ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
+      ...projectScope,
     };
   }
   if (row.type === 'create') {
@@ -280,7 +297,7 @@ function normalizeAction(item: unknown): SupervisorAction | null {
     return {
       type: 'create',
       ...spec,
-      ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
+      ...projectScope,
     };
   }
   if (row.type === 'remember') {
@@ -312,7 +329,7 @@ function normalizeAction(item: unknown): SupervisorAction | null {
       type: 'split',
       issue,
       children,
-      ...(typeof row.slug === 'string' && row.slug.trim() ? { slug: row.slug.trim() } : {}),
+      ...projectScope,
     };
   }
   if (row.type === 'upgrade') {
@@ -495,9 +512,16 @@ function laneStageSignature(lane: LaneState): string {
   return `${lane.issue}:${lane.stage}:${lane.fixRound ?? 0}:${lane.pr ?? ''}:${lane.head ?? ''}`;
 }
 
-export async function readLaneStages(home: string): Promise<LaneStageMap> {
+export function laneStagesPath(home: string, supervisor?: string): string {
+  const sup = supervisor === undefined ? DEFAULT_SUPERVISOR : assertSafeSupervisorName(supervisor);
+  return sup === DEFAULT_SUPERVISOR
+    ? join(dataRoot(home), 'supervisor-lane-stages.json')
+    : join(supervisorDir(home, sup), 'lane-stages.json');
+}
+
+export async function readLaneStages(home: string, supervisor?: string): Promise<LaneStageMap> {
   try {
-    const raw = JSON.parse(await readFile(join(dataRoot(home), 'supervisor-lane-stages.json'), 'utf8'));
+    const raw = JSON.parse(await readFile(laneStagesPath(home, supervisor), 'utf8'));
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
     const result: LaneStageMap = {};
     for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
@@ -513,10 +537,10 @@ export async function readLaneStages(home: string): Promise<LaneStageMap> {
   }
 }
 
-async function writeLaneStages(home: string, map: LaneStageMap): Promise<void> {
-  const dir = dataRoot(home);
-  await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, 'supervisor-lane-stages.json'), `${JSON.stringify(map, null, 2)}\n`, 'utf8');
+async function writeLaneStages(home: string, map: LaneStageMap, supervisor?: string): Promise<void> {
+  const path = laneStagesPath(home, supervisor);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, `${JSON.stringify(map, null, 2)}\n`, 'utf8');
 }
 
 export function evaluateLaneStall(
@@ -562,14 +586,15 @@ export type SupervisorSnapshot = {
 
 export async function collectSupervisorSnapshot(
   home: string,
-  deps: Pick<ControlDeps, 'openForge' | 'env' | 'now' | 'stallMs'> = {},
+  deps: Pick<ControlDeps, 'openForge' | 'env' | 'now' | 'stallMs' | 'supervisor'> = {},
 ): Promise<SupervisorSnapshot> {
-  const registry = await loadRegistry(home);
-  const pendingInbox = openSupervisorInbox(home, { now: deps.now }).pending();
+  const supervisor = deps.supervisor === undefined ? undefined : assertSafeSupervisorName(deps.supervisor);
+  const projects = await projectsForSupervisor(home, supervisor);
+  const pendingInbox = openSupervisorInbox(home, { now: deps.now, supervisor }).pending();
   const openForge = deps.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, deps.env));
   const nowMs = deps.now?.() ?? Date.now();
   const stallMs = resolveStallMs(deps);
-  const stageMap = await readLaneStages(home);
+  const stageMap = await readLaneStages(home, supervisor);
   let stageMapDirty = false;
   const activeStageKeys = new Set<string>();
   let allLanesIdle = true;
@@ -582,7 +607,7 @@ export async function collectSupervisorSnapshot(
   const stalledLanes: StalledLane[] = [];
   const projectFingerprints: unknown[] = [];
 
-  for (const project of registry.projects) {
+  for (const project of projects) {
     let config;
     try {
       config = await loadProjectConfig(project.checkout);
@@ -728,7 +753,7 @@ export async function collectSupervisorSnapshot(
     }
   }
   if (stageMapDirty) {
-    await writeLaneStages(home, stageMap);
+    await writeLaneStages(home, stageMap, supervisor);
   }
 
   const fingerprint = JSON.stringify({
@@ -789,6 +814,15 @@ export function formatQueueStatus(snapshot: SupervisorSnapshot): string | undefi
   return lines.join('\n');
 }
 
+async function readSupervisorConfigRow(path: string): Promise<Record<string, unknown> | null> {
+  try {
+    const parsed = JSON.parse(await readFile(path, 'utf8')) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function loadSupervisorBinding(home: string, deps: ControlDeps = {}): Promise<SupervisorBinding> {
   if (deps.binding) {
     if (!deps.binding.adapter.runSession) {
@@ -796,9 +830,10 @@ export async function loadSupervisorBinding(home: string, deps: ControlDeps = {}
     }
     return deps.binding;
   }
-  const fromFile = await bindingFromFile(home, deps);
+  const supervisor = deps.supervisor === undefined ? undefined : assertSafeSupervisorName(deps.supervisor);
+  const fromFile = await bindingFromFile(home, deps, supervisor);
   if (fromFile) return fromFile;
-  const fromProject = await bindingFromProjects(home, deps);
+  const fromProject = await bindingFromProjects(home, deps, supervisor);
   if (fromProject) return fromProject;
   throw new Error(
     'supervisor session harness is not configured. Write ~/.roundtable/supervisor.json '
@@ -807,37 +842,59 @@ export async function loadSupervisorBinding(home: string, deps: ControlDeps = {}
   );
 }
 
-async function bindingFromFile(home: string, deps: ControlDeps): Promise<SupervisorBinding | null> {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(await readFile(join(dataRoot(home), 'supervisor.json'), 'utf8'));
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== 'object') return null;
-  const row = parsed as Record<string, unknown>;
-  const harness = typeof row.harness === 'string' ? row.harness.trim() : '';
-  const model = typeof row.model === 'string' ? row.model.trim() : '';
-  const worktree = typeof row.worktree === 'string' ? row.worktree.trim() : '';
+async function bindingFromFile(
+  home: string,
+  deps: ControlDeps,
+  supervisor?: string,
+): Promise<SupervisorBinding | null> {
+  const baseRow = await readSupervisorConfigRow(supervisorConfigPath(home, DEFAULT_SUPERVISOR));
+  const isNamed = supervisor !== undefined && supervisor !== DEFAULT_SUPERVISOR;
+  const overrideRow = isNamed ? await readSupervisorConfigRow(supervisorConfigPath(home, supervisor)) : null;
+  if (!baseRow && !overrideRow) return null;
+
+  const str = (row: Record<string, unknown> | null, key: string) =>
+    row && typeof row[key] === 'string' ? (row[key] as string).trim() : '';
+  const num = (row: Record<string, unknown> | null, key: string) =>
+    row && typeof row[key] === 'number' && Number.isFinite(row[key] as number) ? row[key] as number : undefined;
+
+  const harness = str(overrideRow, 'harness') || str(baseRow, 'harness');
+  const model = str(overrideRow, 'model') || str(baseRow, 'model');
+  const owned = await projectsForSupervisor(home, supervisor);
+  const worktree = isNamed
+    ? str(overrideRow, 'worktree') || owned[0]?.checkout || str(baseRow, 'worktree')
+    : str(baseRow, 'worktree') || owned[0]?.checkout || '';
+
   if (!harness || !model || !worktree) {
     throw new Error('supervisor.json requires harness, model, and worktree');
   }
   const role: RoleConfig = { harness, model };
-  if (typeof row.effort === 'string' && row.effort.trim()) role.effort = row.effort.trim();
-  if (typeof row.command === 'string' && row.command.trim()) role.command = row.command.trim();
-  if (row.jsonSchema === true) role.jsonSchema = true;
-  const binding = bindingFromRole(role, worktree, deps, typeof row.timeoutSec === 'number' ? row.timeoutSec : undefined);
-  if (typeof row.contextThresholdTokens === 'number' && Number.isFinite(row.contextThresholdTokens) && row.contextThresholdTokens > 0) {
-    binding.contextThresholdTokens = row.contextThresholdTokens;
+  const effort = str(overrideRow, 'effort') || str(baseRow, 'effort');
+  if (effort) role.effort = effort;
+  const command = str(overrideRow, 'command') || str(baseRow, 'command');
+  if (command) role.command = command;
+  const jsonSchema = overrideRow && typeof overrideRow.jsonSchema === 'boolean'
+    ? overrideRow.jsonSchema
+    : baseRow?.jsonSchema === true;
+  if (jsonSchema) role.jsonSchema = true;
+
+  const timeoutSec = num(overrideRow, 'timeoutSec') ?? num(baseRow, 'timeoutSec');
+  const binding = bindingFromRole(role, worktree, deps, timeoutSec);
+  const threshold = num(overrideRow, 'contextThresholdTokens') ?? num(baseRow, 'contextThresholdTokens');
+  if (threshold !== undefined && threshold > 0) {
+    binding.contextThresholdTokens = threshold;
   }
   return binding;
 }
 
-async function bindingFromProjects(home: string, deps: ControlDeps): Promise<SupervisorBinding | null> {
-  const registry = await loadRegistry(home);
+async function bindingFromProjects(
+  home: string,
+  deps: ControlDeps,
+  supervisor?: string,
+): Promise<SupervisorBinding | null> {
+  const projects = await projectsForSupervisor(home, supervisor);
   const globalConfig = await loadGlobalConfig(home).catch(() => ({}));
   let fallback: { role: RoleConfig; worktree: string } | null = null;
-  for (const project of registry.projects) {
+  for (const project of projects) {
     let config;
     try {
       config = await loadProjectConfig(project.checkout);
@@ -883,8 +940,8 @@ function bindingFromRole(role: RoleConfig, worktree: string, deps: ControlDeps, 
 
 export type TranscriptLine = { at?: string; role: 'owner' | 'supervisor'; text: string };
 
-function transcriptPath(home: string): string {
-  return join(dataRoot(home), 'supervisor-session', 'transcript.jsonl');
+function transcriptPath(home: string, supervisor?: string): string {
+  return join(supervisorSessionDir(home, supervisor), 'transcript.jsonl');
 }
 
 export type MemoryWriteResult =
@@ -919,21 +976,21 @@ async function atomicWriteFile(path: string, content: string): Promise<void> {
   }
 }
 
-export function supervisorMemoryPath(home: string): string {
-  return join(dataRoot(home), 'supervisor-session', 'memory.md');
+export function supervisorMemoryPath(home: string, supervisor?: string): string {
+  return join(supervisorSessionDir(home, supervisor), 'memory.md');
 }
 
-export function supervisorMemoryBackupPath(home: string): string {
-  return join(dirname(supervisorMemoryPath(home)), 'memory.md.bak');
+export function supervisorMemoryBackupPath(home: string, supervisor?: string): string {
+  return join(dirname(supervisorMemoryPath(home, supervisor)), 'memory.md.bak');
 }
 
-export function supervisorMemoryFeedbackPath(home: string): string {
-  return join(dirname(supervisorMemoryPath(home)), 'memory-feedback.json');
+export function supervisorMemoryFeedbackPath(home: string, supervisor?: string): string {
+  return join(dirname(supervisorMemoryPath(home, supervisor)), 'memory-feedback.json');
 }
 
-export async function readSupervisorMemory(home: string): Promise<string> {
+export async function readSupervisorMemory(home: string, supervisor?: string): Promise<string> {
   try {
-    return (await readFile(supervisorMemoryPath(home), 'utf8')).trim();
+    return (await readFile(supervisorMemoryPath(home, supervisor), 'utf8')).trim();
   } catch {
     return '';
   }
@@ -943,10 +1000,11 @@ export async function appendSupervisorMemory(
   home: string,
   note: string,
   now?: (() => number) | number,
+  supervisor?: string,
 ): Promise<MemoryWriteResult> {
   const cleaned = cleanMemoryNote(note);
   if (!cleaned) return { ok: true };
-  const path = supervisorMemoryPath(home);
+  const path = supervisorMemoryPath(home, supervisor);
   await mkdir(dirname(path), { recursive: true });
   let existing = '';
   try {
@@ -983,8 +1041,9 @@ export async function replaceSupervisorMemory(
   home: string,
   notes: readonly string[],
   now?: (() => number) | number,
+  supervisor?: string,
 ): Promise<MemoryWriteResult> {
-  const path = supervisorMemoryPath(home);
+  const path = supervisorMemoryPath(home, supervisor);
   await mkdir(dirname(path), { recursive: true });
   let existing = '';
   let existed = false;
@@ -1028,15 +1087,15 @@ export async function replaceSupervisorMemory(
     };
   }
   if (existed) {
-    await atomicWriteFile(supervisorMemoryBackupPath(home), existing);
+    await atomicWriteFile(supervisorMemoryBackupPath(home, supervisor), existing);
   }
   await atomicWriteFile(path, nextContent);
   return { ok: true };
 }
 
-export async function readSupervisorMemoryFeedback(home: string): Promise<string> {
+export async function readSupervisorMemoryFeedback(home: string, supervisor?: string): Promise<string> {
   try {
-    const raw = await readFile(supervisorMemoryFeedbackPath(home), 'utf8');
+    const raw = await readFile(supervisorMemoryFeedbackPath(home, supervisor), 'utf8');
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return '';
     const lines: string[] = [];
@@ -1057,8 +1116,13 @@ export async function readSupervisorMemoryFeedback(home: string): Promise<string
   }
 }
 
-async function appendSupervisorMemoryFeedback(home: string, reason: string, rejected: string): Promise<void> {
-  const path = supervisorMemoryFeedbackPath(home);
+async function appendSupervisorMemoryFeedback(
+  home: string,
+  reason: string,
+  rejected: string,
+  supervisor?: string,
+): Promise<void> {
+  const path = supervisorMemoryFeedbackPath(home, supervisor);
   await mkdir(dirname(path), { recursive: true });
   let entries: MemoryFeedbackEntry[] = [];
   try {
@@ -1074,13 +1138,13 @@ async function appendSupervisorMemoryFeedback(home: string, reason: string, reje
   await atomicWriteFile(path, JSON.stringify(entries, null, 2));
 }
 
-async function clearSupervisorMemoryFeedback(home: string): Promise<void> {
-  await rm(supervisorMemoryFeedbackPath(home), { force: true }).catch(() => undefined);
+async function clearSupervisorMemoryFeedback(home: string, supervisor?: string): Promise<void> {
+  await rm(supervisorMemoryFeedbackPath(home, supervisor), { force: true }).catch(() => undefined);
 }
 
-export async function readTranscript(home: string): Promise<TranscriptLine[]> {
+export async function readTranscript(home: string, supervisor?: string): Promise<TranscriptLine[]> {
   try {
-    const text = await readFile(transcriptPath(home), 'utf8');
+    const text = await readFile(transcriptPath(home, supervisor), 'utf8');
     const lines: TranscriptLine[] = [];
     for (const line of text.split('\n')) {
       if (!line.trim()) continue;
@@ -1103,9 +1167,14 @@ export async function readTranscript(home: string): Promise<TranscriptLine[]> {
   }
 }
 
-async function appendTranscript(home: string, role: TranscriptLine['role'], text: string): Promise<void> {
-  const path = transcriptPath(home);
-  await mkdir(join(dataRoot(home), 'supervisor-session'), { recursive: true });
+async function appendTranscript(
+  home: string,
+  role: TranscriptLine['role'],
+  text: string,
+  supervisor?: string,
+): Promise<void> {
+  const path = transcriptPath(home, supervisor);
+  await mkdir(dirname(path), { recursive: true });
   await appendFile(path, `${JSON.stringify({ at: new Date().toISOString(), role, text: oneLine(text, 2000) })}\n`);
 }
 
@@ -1136,10 +1205,56 @@ export function formatChatHistory(lines: TranscriptLine[]): string {
     .join('\n');
 }
 
+export async function resolveActionProjects(
+  home: string,
+  action: { type: SupervisorAction['type']; project?: string; slug?: string; issue?: number },
+  options: { supervisor?: string; onNote?: (line: string) => void | Promise<void> } = {},
+): Promise<{ projects: ProjectRecord[]; skippedReason?: string }> {
+  const supName = options.supervisor === undefined ? DEFAULT_SUPERVISOR : assertSafeSupervisorName(options.supervisor);
+  const owned = await projectsForSupervisor(home, supName);
+  const rawProject = typeof action.project === 'string' ? action.project.trim() : '';
+  const rawSlug = typeof action.slug === 'string' ? action.slug.trim() : '';
+  const issueLabel = action.issue != null ? ` #${action.issue}` : '';
+
+  const refuse = async (reason: string): Promise<{ projects: ProjectRecord[]; skippedReason: string }> => {
+    await recordPromoteSkip(home, reason, options.onNote, supName);
+    return { projects: [], skippedReason: reason };
+  };
+
+  if (rawProject && rawSlug && rawProject !== rawSlug) {
+    const byProject = owned.filter((p) => p.slug === rawProject || `${p.owner}/${p.repo}` === rawProject);
+    const bySlug = owned.filter((p) => p.slug === rawSlug || `${p.owner}/${p.repo}` === rawSlug);
+    if (byProject.length !== 1 || bySlug.length !== 1 || byProject[0].slug !== bySlug[0].slug) {
+      return refuse(`${action.type}${issueLabel} refused: conflicting project "${rawProject}" and slug "${rawSlug}"`);
+    }
+  }
+
+  const target = rawProject || rawSlug;
+  if (target) {
+    const matches = owned.filter((p) => p.slug === target || `${p.owner}/${p.repo}` === target);
+    if (matches.length === 1) {
+      return { projects: matches };
+    }
+    if (matches.length > 1) {
+      return refuse(`${action.type}${issueLabel} refused: ambiguous project "${target}"`);
+    }
+    return refuse(`${action.type}${issueLabel} refused: project "${target}" is not owned by supervisor "${supName}"`);
+  }
+
+  if (owned.length === 0) {
+    return refuse(`${action.type}${issueLabel} skipped: supervisor "${supName}" owns no projects`);
+  }
+  if (owned.length === 1) {
+    return { projects: owned };
+  }
+  return refuse(`${action.type}${issueLabel} refused: supervisor "${supName}" owns ${owned.length} projects; specify "project"`);
+}
+
 export async function executeSupervisorActions(
   actions: SupervisorAction[],
   input: {
     home: string;
+    supervisor?: string;
     now?: () => number;
     advance?: () => Promise<{ restart: boolean }>;
     openForge?: (project: ProjectRecord) => Promise<LaneForge>;
@@ -1149,6 +1264,7 @@ export async function executeSupervisorActions(
     outbox?: OutboxSink;
   },
 ): Promise<ControlWakeResult> {
+  const supervisor = input.supervisor === undefined ? undefined : assertSafeSupervisorName(input.supervisor);
   let restart = false;
   let upgradeSha: string | undefined;
   let upgradeCheckout: string | undefined;
@@ -1156,19 +1272,20 @@ export async function executeSupervisorActions(
   let newGoCount = 0;
   const skippedPromotes: Array<{ issue: number; reason: string }> = [];
   const skippedCloses: Array<{ issue: number; reason: string }> = [];
+  const skippedActions: Array<{ type: SupervisorAction['type']; issue?: number; reason: string }> = [];
 
   for (const action of actions) {
     if (action.type === 'hold') continue;
     if (action.type === 'remember') {
-      const res = await appendSupervisorMemory(input.home, action.note, input.now);
+      const res = await appendSupervisorMemory(input.home, action.note, input.now, supervisor);
       if (!res.ok) {
-        await appendSupervisorMemoryFeedback(input.home, res.reason, res.rejected);
+        await appendSupervisorMemoryFeedback(input.home, res.reason, res.rejected, supervisor);
       }
     }
     if (action.type === 'replace_memory') {
-      const res = await replaceSupervisorMemory(input.home, action.notes, input.now);
+      const res = await replaceSupervisorMemory(input.home, action.notes, input.now, supervisor);
       if (!res.ok) {
-        await appendSupervisorMemoryFeedback(input.home, res.reason, res.rejected);
+        await appendSupervisorMemoryFeedback(input.home, res.reason, res.rejected, supervisor);
       }
     }
     if (action.type === 'restart') restart = true;
@@ -1181,25 +1298,38 @@ export async function executeSupervisorActions(
       if (outcome.restart) restart = true;
     }
     if (action.type === 'unblock' || action.type === 'block') {
-      await applySessionDecision(input.home, action, input);
+      const outcome = await applySessionDecision(input.home, action, { ...input, supervisor });
+      if (outcome.skippedReason) {
+        skippedActions.push({ type: action.type, issue: action.issue, reason: outcome.skippedReason });
+      }
     }
     if (action.type === 'create') {
-      newGoCount += await applyCreate(input.home, action, input, maxNewGo - newGoCount);
+      const outcome = await applyCreate(input.home, action, { ...input, supervisor }, maxNewGo - newGoCount);
+      newGoCount += outcome.created;
+      if (outcome.skippedReason) {
+        skippedActions.push({ type: 'create', reason: outcome.skippedReason });
+      }
     }
     if (action.type === 'split') {
-      newGoCount += await applySplit(input.home, action, input, maxNewGo - newGoCount);
+      const outcome = await applySplit(input.home, action, { ...input, supervisor }, maxNewGo - newGoCount);
+      newGoCount += outcome.created;
+      if (outcome.skippedReason) {
+        skippedActions.push({ type: 'split', issue: action.issue, reason: outcome.skippedReason });
+      }
     }
     if (action.type === 'promote') {
-      const outcome = await applyPromote(input.home, action, input, maxNewGo - newGoCount);
+      const outcome = await applyPromote(input.home, action, { ...input, supervisor }, maxNewGo - newGoCount);
       newGoCount += outcome.promoted;
       if (outcome.skippedReason) {
         skippedPromotes.push({ issue: action.issue, reason: outcome.skippedReason });
+        skippedActions.push({ type: 'promote', issue: action.issue, reason: outcome.skippedReason });
       }
     }
     if (action.type === 'close') {
-      const outcome = await applyClose(input.home, action, input);
+      const outcome = await applyClose(input.home, action, { ...input, supervisor });
       if (outcome.skippedReason) {
         skippedCloses.push({ issue: action.issue, reason: outcome.skippedReason });
+        skippedActions.push({ type: 'close', issue: action.issue, reason: outcome.skippedReason });
       }
     }
   }
@@ -1208,6 +1338,7 @@ export async function executeSupervisorActions(
     ...(upgradeSha ? { upgradeSha, upgradeCheckout: upgradeCheckout ?? '' } : {}),
     ...(skippedPromotes.length ? { skippedPromotes } : {}),
     ...(skippedCloses.length ? { skippedCloses } : {}),
+    ...(skippedActions.length ? { skippedActions } : {}),
   };
 }
 
@@ -1225,17 +1356,18 @@ async function applyCreate(
   home: string,
   action: Extract<SupervisorAction, { type: 'create' }>,
   input: {
+    supervisor?: string;
     openForge?: (project: ProjectRecord) => Promise<LaneForge>;
     env?: NodeJS.ProcessEnv;
     onNote?: (line: string) => void | Promise<void>;
   },
   remainingCap: number,
-): Promise<number> {
-  if (remainingCap <= 0) return 0;
-  const registry = await loadRegistry(home);
-  const projects = registry.projects.filter((project) => !action.slug || project.slug === action.slug);
+): Promise<{ created: number; skippedReason?: string }> {
+  if (remainingCap <= 0) return { created: 0 };
+  const resolved = await resolveActionProjects(home, action, { supervisor: input.supervisor, onNote: input.onNote });
+  if (!resolved.projects.length) return { created: 0, skippedReason: resolved.skippedReason };
   const openForge = input.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, input.env));
-  for (const project of projects) {
+  for (const project of resolved.projects) {
     let forge: LaneForge;
     try {
       forge = await openForge(project);
@@ -1248,22 +1380,27 @@ async function applyCreate(
       labels: ['rt:go'],
     });
     await input.onNote?.(`created #${res.number}: ${action.title}`);
-    return 1;
+    return { created: 1 };
   }
-  return 0;
+  return { created: 0 };
 }
 
 async function applySplit(
   home: string,
   action: Extract<SupervisorAction, { type: 'split' }>,
-  input: { openForge?: (project: ProjectRecord) => Promise<LaneForge>; env?: NodeJS.ProcessEnv },
+  input: {
+    supervisor?: string;
+    openForge?: (project: ProjectRecord) => Promise<LaneForge>;
+    env?: NodeJS.ProcessEnv;
+    onNote?: (line: string) => void | Promise<void>;
+  },
   remainingCap: number,
-): Promise<number> {
-  if (remainingCap <= 0) return 0;
-  const registry = await loadRegistry(home);
-  const projects = registry.projects.filter((project) => !action.slug || project.slug === action.slug);
+): Promise<{ created: number; skippedReason?: string }> {
+  if (remainingCap <= 0) return { created: 0 };
+  const resolved = await resolveActionProjects(home, action, { supervisor: input.supervisor, onNote: input.onNote });
+  if (!resolved.projects.length) return { created: 0, skippedReason: resolved.skippedReason };
   const openForge = input.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, input.env));
-  for (const project of projects) {
+  for (const project of resolved.projects) {
     let forge: LaneForge;
     try {
       forge = await openForge(project);
@@ -1272,7 +1409,7 @@ async function applySplit(
     }
     const parent = (await forge.listIssues()).find((row) => row.number === action.issue && row.state === 'open');
     if (!parent) continue;
-    if (parent.labels.some((label) => SPLIT_BLOCKED_LABELS.has(label))) return 0;
+    if (parent.labels.some((label) => SPLIT_BLOCKED_LABELS.has(label))) return { created: 0 };
     const created: number[] = [];
     for (const child of action.children.slice(0, remainingCap)) {
       const res = await forge.createIssue({
@@ -1291,9 +1428,9 @@ async function applySplit(
       }
       await forge.comment(parent.number, `Split into child issues: ${created.map((n) => `#${n}`).join(', ')}.`);
     }
-    return created.length;
+    return { created: created.length };
   }
-  return 0;
+  return { created: 0 };
 }
 
 const DEPENDENCY_LINE_RE = /^\s*(?:(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)?(?:\*\*|__|\*|_)?(?:depends on:?|blocked by:?)(?:\*\*|__|\*|_)?\s+(.+)$/i;
@@ -1371,12 +1508,13 @@ async function recordPromoteSkip(
   home: string,
   reason: string,
   onNote?: (line: string) => void | Promise<void>,
+  supervisor?: string,
 ): Promise<void> {
   if (onNote) {
     await onNote(reason);
     return;
   }
-  const dir = join(dataRoot(home), 'logs');
+  const dir = join(supervisorDir(home, supervisor), 'logs');
   await mkdir(dir, { recursive: true });
   await appendFile(join(dir, 'supervisor.log'), `${oneLine(reason, 500)}\n`);
 }
@@ -1385,6 +1523,7 @@ async function applyPromote(
   home: string,
   action: Extract<SupervisorAction, { type: 'promote' }>,
   input: {
+    supervisor?: string;
     openForge?: (project: ProjectRecord) => Promise<LaneForge>;
     env?: NodeJS.ProcessEnv;
     onNote?: (line: string) => void | Promise<void>;
@@ -1392,10 +1531,10 @@ async function applyPromote(
   remainingCap: number,
 ): Promise<{ promoted: number; skippedReason?: string }> {
   if (remainingCap <= 0) return { promoted: 0 };
-  const registry = await loadRegistry(home);
-  const projects = registry.projects.filter((project) => !action.slug || project.slug === action.slug);
+  const resolved = await resolveActionProjects(home, action, { supervisor: input.supervisor, onNote: input.onNote });
+  if (!resolved.projects.length) return { promoted: 0, skippedReason: resolved.skippedReason };
   const openForge = input.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, input.env));
-  for (const project of projects) {
+  for (const project of resolved.projects) {
     let forge: LaneForge;
     try {
       forge = await openForge(project);
@@ -1415,7 +1554,7 @@ async function applyPromote(
       const openDeps = deps.filter((dep) => openNumbers.has(dep));
       if (openDeps.length) {
         const reason = `promote #${issue.number} skipped: open dependency ${openDeps.map((n) => `#${n}`).join(', ')}`;
-        await recordPromoteSkip(home, reason, input.onNote);
+        await recordPromoteSkip(home, reason, input.onNote, input.supervisor);
         return { promoted: 0, skippedReason: reason };
       }
     }
@@ -1430,7 +1569,7 @@ async function applyPromote(
       }
       if (!commentsRecordOperatorExamPass(comments)) {
         const reason = `promote #${issue.number} skipped: unpassed operator-run/exam prerequisite (${oneLine(unpassedPrereqs[0], 120)})`;
-        await recordPromoteSkip(home, reason, input.onNote);
+        await recordPromoteSkip(home, reason, input.onNote, input.supervisor);
         return { promoted: 0, skippedReason: reason };
       }
     }
@@ -1445,15 +1584,16 @@ async function applyClose(
   home: string,
   action: Extract<SupervisorAction, { type: 'close' }>,
   input: {
+    supervisor?: string;
     openForge?: (project: ProjectRecord) => Promise<LaneForge>;
     env?: NodeJS.ProcessEnv;
     onNote?: (line: string) => void | Promise<void>;
   },
 ): Promise<{ skippedReason?: string }> {
-  const registry = await loadRegistry(home);
-  const projects = registry.projects.filter((project) => !action.slug || project.slug === action.slug);
+  const resolved = await resolveActionProjects(home, action, { supervisor: input.supervisor, onNote: input.onNote });
+  if (!resolved.projects.length) return { skippedReason: resolved.skippedReason };
   const openForge = input.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, input.env));
-  for (const project of projects) {
+  for (const project of resolved.projects) {
     let forge: LaneForge;
     try {
       forge = await openForge(project);
@@ -1474,7 +1614,7 @@ async function applyClose(
     const state = await loadState(home, project.slug, config);
     if (state.lanes.some((lane) => lane.issue === action.issue)) {
       const reason = `close #${issue.number} refused: active lane holds issue`;
-      await recordPromoteSkip(home, reason, input.onNote);
+      await recordPromoteSkip(home, reason, input.onNote, input.supervisor);
       return { skippedReason: reason };
     }
 
@@ -1489,17 +1629,21 @@ async function applySessionDecision(
   home: string,
   action: Extract<SupervisorAction, { type: 'unblock' | 'block' }>,
   input: {
+    supervisor?: string;
     now?: () => number;
     openForge?: (project: ProjectRecord) => Promise<LaneForge>;
     env?: NodeJS.ProcessEnv;
     onNote?: (line: string) => void | Promise<void>;
     outbox?: OutboxSink;
   },
-): Promise<void> {
+): Promise<{ skippedReason?: string }> {
+  const scope = await resolveActionProjects(home, action, { supervisor: input.supervisor, onNote: input.onNote });
+  if (!scope.projects.length) return { skippedReason: scope.skippedReason };
+  const targetProject = scope.projects[0];
   const now = typeof input.now === 'function' ? input.now() : typeof input.now === 'number' ? input.now : Date.now();
-  const inbox = openSupervisorInbox(home, { now: () => now });
+  const inbox = openSupervisorInbox(home, { now: () => now, supervisor: input.supervisor });
   const resolved = inbox.reply(
-    { issue: action.issue, ...(action.slug ? { slug: action.slug } : {}) },
+    { issue: action.issue, slug: targetProject.slug },
     {
       reply: action.reply,
       by: action.by,
@@ -1507,11 +1651,9 @@ async function applySessionDecision(
       resolvedAt: new Date(now).toISOString(),
     },
   );
-  const registry = await loadRegistry(home);
-  const projects = registry.projects.filter((project) => !action.slug || project.slug === action.slug);
   const openForge = input.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, input.env));
   let applied = false;
-  for (const project of projects) {
+  for (const project of scope.projects) {
     let forge: LaneForge;
     try {
       forge = await openForge(project);
@@ -1537,20 +1679,21 @@ async function applySessionDecision(
   }
   const replyId = resolved
     ? `reply:${resolved.id}`
-    : `reply:${action.type}:${action.slug ?? 'default'}:${action.issue}`;
+    : `reply:${action.type}:${targetProject.slug}:${action.issue}`;
   await emitToOutbox(input.outbox, [{
     id: replyId,
     channel: resolved?.channel ?? 'default',
     kind: 'reply',
     payload: {
       issue: action.issue,
-      ...(action.slug ? { slug: action.slug } : {}),
+      slug: targetProject.slug,
       action: action.type,
       by: action.by,
       reply: action.reply,
       ...(resolved ? { noticeId: resolved.id } : {}),
     },
   }], input.onNote);
+  return {};
 }
 
 async function mirrorUnblock(forge: LaneForge, action: Extract<SupervisorAction, { type: 'unblock' }>): Promise<boolean> {
@@ -1592,15 +1735,20 @@ export type ChatResult = {
 
 export async function runSupervisorChat(input: {
   home: string;
+  supervisor?: string;
   message?: string;
   status?: string;
   deps?: ControlDeps;
 }): Promise<ChatResult> {
   const deps = input.deps ?? {};
-  const binding = await loadSupervisorBinding(input.home, deps);
+  const rawSupervisor = input.supervisor ?? deps.supervisor;
+  const supervisor = rawSupervisor === undefined ? undefined : assertSafeSupervisorName(rawSupervisor);
+  const scopedDeps: ControlDeps = supervisor !== undefined ? { ...deps, supervisor } : deps;
+  const binding = await loadSupervisorBinding(input.home, scopedDeps);
   const now = deps.now ?? Date.now;
   const runner = createSupervisorSessionRunner({
     home: input.home,
+    supervisor,
     adapter: binding.adapter,
     worktree: binding.worktree,
     model: binding.model,
@@ -1613,7 +1761,7 @@ export async function runSupervisorChat(input: {
     write: true,
   });
   const opened = await runner.startOrResume();
-  const inbox = openSupervisorInbox(input.home, { now });
+  const inbox = openSupervisorInbox(input.home, { now, supervisor });
   const message = input.message?.trim() ?? '';
   if (!message) {
     const session = await runner.getSession();
@@ -1627,11 +1775,11 @@ export async function runSupervisorChat(input: {
       wake: {},
     };
   }
-  await appendTranscript(input.home, 'owner', message);
+  await appendTranscript(input.home, 'owner', message, supervisor);
   const role = await loadSupervisorRolePrompt();
-  const prior = await readTranscript(input.home);
-  const memory = await readSupervisorMemory(input.home);
-  const memoryFeedback = await readSupervisorMemoryFeedback(input.home);
+  const prior = await readTranscript(input.home, supervisor);
+  const memory = await readSupervisorMemory(input.home, supervisor);
+  const memoryFeedback = await readSupervisorMemoryFeedback(input.home, supervisor);
   const memoryReview = Boolean(memory.trim()) && (await runner.willStartFreshSession());
   const prompt = buildSupervisorPrompt({
     role,
@@ -1646,21 +1794,26 @@ export async function runSupervisorChat(input: {
     mode: 'owner',
   });
   const turn = await runner.sendTurn(prompt);
-  return finishTurn(input.home, turn, deps, 'owner');
+  return finishTurn(input.home, turn, scopedDeps, 'owner');
 }
 
 export async function deliverSupervisorWake(input: {
   home: string;
+  supervisor?: string;
   events: ControlEvent[];
   status: string;
   queueStatus?: string;
   deps?: ControlDeps;
 }): Promise<ControlWakeResult> {
   const deps = input.deps ?? {};
-  const binding = await loadSupervisorBinding(input.home, deps);
+  const rawSupervisor = input.supervisor ?? deps.supervisor;
+  const supervisor = rawSupervisor === undefined ? undefined : assertSafeSupervisorName(rawSupervisor);
+  const scopedDeps: ControlDeps = supervisor !== undefined ? { ...deps, supervisor } : deps;
+  const binding = await loadSupervisorBinding(input.home, scopedDeps);
   const now = deps.now ?? Date.now;
   const runner = createSupervisorSessionRunner({
     home: input.home,
+    supervisor,
     adapter: binding.adapter,
     worktree: binding.worktree,
     model: binding.model,
@@ -1673,11 +1826,11 @@ export async function deliverSupervisorWake(input: {
     write: true,
   });
   await runner.startOrResume();
-  const inbox = openSupervisorInbox(input.home, { now });
+  const inbox = openSupervisorInbox(input.home, { now, supervisor });
   const role = await loadSupervisorRolePrompt();
-  const queueStatus = input.queueStatus ?? formatQueueStatus(await collectSupervisorSnapshot(input.home, deps));
-  const memory = await readSupervisorMemory(input.home);
-  const memoryFeedback = await readSupervisorMemoryFeedback(input.home);
+  const queueStatus = input.queueStatus ?? formatQueueStatus(await collectSupervisorSnapshot(input.home, scopedDeps));
+  const memory = await readSupervisorMemory(input.home, supervisor);
+  const memoryFeedback = await readSupervisorMemoryFeedback(input.home, supervisor);
   const memoryReview = Boolean(memory.trim()) && (await runner.willStartFreshSession());
   const pending = inbox.pending();
   const inboundMessages = pending.filter((entry) => entry.kind === 'message');
@@ -1691,14 +1844,14 @@ export async function deliverSupervisorWake(input: {
     memoryReview,
     events: input.events,
     pending,
-    transcript: formatTranscript(await readTranscript(input.home)),
+    transcript: formatTranscript(await readTranscript(input.home, supervisor)),
     mode: 'wake',
   });
   const turn = await runner.sendTurn(prompt);
-  const finished = await finishTurn(input.home, turn, deps, 'wake');
+  const finished = await finishTurn(input.home, turn, scopedDeps, 'wake');
   if (inboundMessages.length) {
     const resolvedAt = new Date(now()).toISOString();
-    const ackInbox = openSupervisorInbox(input.home, { now });
+    const ackInbox = openSupervisorInbox(input.home, { now, supervisor });
     for (const msg of inboundMessages) {
       ackInbox.reply(msg.id, {
         reply: finished.text,
@@ -1743,13 +1896,15 @@ async function finishTurn(
   if (!turn.outcome.ok) {
     throw new Error(turn.outcome.error ?? 'supervisor turn failed');
   }
-  await clearSupervisorMemoryFeedback(home);
+  const supervisor = deps.supervisor === undefined ? undefined : assertSafeSupervisorName(deps.supervisor);
+  await clearSupervisorMemoryFeedback(home, supervisor);
   const text = turn.outcome.text ?? '';
-  await appendTranscript(home, 'supervisor', text || '(empty)');
+  await appendTranscript(home, 'supervisor', text || '(empty)', supervisor);
   const actions = parseSupervisorDirectives(text);
   const wake = await executeSupervisorActions(actions, {
     home,
-    now: deps.now?.(),
+    supervisor,
+    now: deps.now,
     advance: deps.advance,
     openForge: deps.openForge,
     env: deps.env,
@@ -1774,7 +1929,7 @@ async function finishTurn(
     turnCount: turn.session.turnCount,
     text,
     actions,
-    pending: openSupervisorInbox(home, { now: deps.now }).pending(),
+    pending: openSupervisorInbox(home, { now: deps.now, supervisor }).pending(),
     wake,
   };
 }

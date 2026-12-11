@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { stripHtmlComments } from './intake.ts';
 import { createHarness, quotaDecision, runWithPolicy, type HarnessAdapter, type HarnessOutcome } from './harness.ts';
 import type { ProjectConfig } from './project-config.ts';
-import { writePendingPin, type LaneState, type ProjectState } from './registry.ts';
+import { resolveSupervisorForSlug, writePendingPin, type LaneState, type ProjectState } from './registry.ts';
 import { clipRedacted, diffHasSecret, oneLine, redactDiff } from './redact.ts';
 import { assertLanePush } from './git-github.ts';
 import { settleAsks } from './ask.ts';
@@ -405,11 +405,18 @@ function runSpawn(spawn: ProcessSpawn, command: string, args: string[], cwd: str
   });
 }
 
+async function resolveCycleInbox(deps: Pick<LaneCycleDeps, 'inbox' | 'home' | 'slug' | 'now'>): Promise<SupervisorInbox | undefined> {
+  if (deps.inbox) return deps.inbox;
+  if (!deps.home) return undefined;
+  const supervisor = deps.slug ? await resolveSupervisorForSlug(deps.home, deps.slug) : undefined;
+  return openSupervisorInbox(deps.home, { now: deps.now, supervisor });
+}
+
 export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: boolean }> {
   const nowMs = () => deps.now?.() ?? Date.now();
   const log = (line: string) => deps.log?.(oneLine(line));
   const { config, forge, git, state } = deps;
-  const inbox = deps.inbox ?? (deps.home ? openSupervisorInbox(deps.home, { now: deps.now }) : undefined);
+  const inbox = await resolveCycleInbox(deps);
   const blockLane = (lane: LaneState, reason: string) => block(forge, lane, reason, inbox, deps.slug, nowMs());
   let saving: Promise<void> = Promise.resolve();
   const save = () => {
@@ -953,7 +960,7 @@ async function claimFree(
 /** Run one supervisor-directed project cycle: split open requirements, settle timed-out asks, and advance lanes. */
 export async function runProjectCycle(deps: LaneCycleDeps & { checkout: string }): Promise<{ restart: boolean }> {
   const prior = deps.beforeClaim;
-  const inbox = deps.inbox ?? (deps.home ? openSupervisorInbox(deps.home, { now: deps.now }) : undefined);
+  const inbox = await resolveCycleInbox(deps);
   const splitter = createHarness({
     role: deps.config.roles.splitter.harness ? deps.config.roles.splitter : deps.config.roles.implementer,
     spawn: deps.spawn,
