@@ -1,11 +1,32 @@
 /** Global project registry and per-project runtime data. Nothing here is written into a repo. */
 import { access, mkdir, readFile, rename, rm, writeFile, appendFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { join } from 'node:path';
+import { constants, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 import { DEFAULT_LANES, type ProjectConfig } from './project-config.ts';
 import type { UsageProbe } from './harness.ts';
+
+export const DEFAULT_SUPERVISOR = 'default';
+
+const SAFE_SUPERVISOR_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+export function assertSafeSupervisorName(name: string): string {
+  if (typeof name !== 'string' || !SAFE_SUPERVISOR_RE.test(name) || name.includes('..')) {
+    throw new Error(`invalid supervisor name: ${String(name)}`);
+  }
+  return name;
+}
+
+function resolveSupervisorName(supervisor?: string): string {
+  if (supervisor === undefined) return DEFAULT_SUPERVISOR;
+  return assertSafeSupervisorName(supervisor);
+}
+
+export type SupervisorRecord = {
+  name: string;
+  addedAt: string;
+};
 
 export type ProjectRecord = {
   slug: string;
@@ -13,9 +34,13 @@ export type ProjectRecord = {
   repo: string;
   checkout: string;
   addedAt: string;
+  supervisor?: string;
 };
 
-export type RegistryFile = { projects: ProjectRecord[] };
+export type RegistryFile = {
+  projects: ProjectRecord[];
+  supervisors?: SupervisorRecord[];
+};
 
 export type TokenUse = {
   step: string;
@@ -92,8 +117,26 @@ export function pendingPinPath(home: string): string {
   return join(dataRoot(home), 'pending-pin.json');
 }
 
-export function supervisorSessionPath(home: string): string {
-  return join(dataRoot(home), 'supervisor-session.json');
+export function supervisorDir(home: string, supervisor?: string): string {
+  const name = resolveSupervisorName(supervisor);
+  return name === DEFAULT_SUPERVISOR
+    ? dataRoot(home)
+    : join(dataRoot(home), 'supervisors', name);
+}
+
+export function supervisorSessionDir(home: string, supervisor?: string): string {
+  const name = resolveSupervisorName(supervisor);
+  return name === DEFAULT_SUPERVISOR
+    ? join(dataRoot(home), 'supervisor-session')
+    : join(dataRoot(home), 'supervisors', name);
+}
+
+export function supervisorConfigPath(home: string, supervisor?: string): string {
+  return join(supervisorDir(home, supervisor), 'supervisor.json');
+}
+
+export function supervisorSessionPath(home: string, supervisor?: string): string {
+  return join(supervisorDir(home, supervisor), 'supervisor-session.json');
 }
 
 export function slugFor(owner: string, repo: string): string {
@@ -181,17 +224,23 @@ export async function saveRegistry(home: string, registry: RegistryFile): Promis
 export async function addProject(home: string, record: Omit<ProjectRecord, 'addedAt'> & { addedAt?: string }): Promise<ProjectRecord> {
   const registry = await loadRegistry(home);
   const existing = registry.projects.find((row) => row.slug === record.slug);
+  const supervisor = record.supervisor !== undefined
+    ? assertSafeSupervisorName(record.supervisor)
+    : existing?.supervisor;
   const saved: ProjectRecord = {
     slug: record.slug,
     owner: record.owner,
     repo: record.repo,
     checkout: record.checkout,
     addedAt: existing?.addedAt ?? record.addedAt ?? new Date().toISOString(),
+    ...(supervisor && supervisor !== DEFAULT_SUPERVISOR ? { supervisor } : {}),
   };
   if (existing) {
     existing.checkout = saved.checkout;
     existing.owner = saved.owner;
     existing.repo = saved.repo;
+    if (saved.supervisor) existing.supervisor = saved.supervisor;
+    else delete existing.supervisor;
   } else {
     registry.projects.push(saved);
   }
@@ -200,6 +249,122 @@ export async function addProject(home: string, record: Omit<ProjectRecord, 'adde
   await mkdir(join(projectDir(home, saved.slug), 'worktrees'), { recursive: true });
   await mkdir(join(projectDir(home, saved.slug), 'lanes'), { recursive: true });
   return saved;
+}
+
+export function resolveProjectSupervisor(project?: Pick<ProjectRecord, 'supervisor'> | null): string {
+  if (!project?.supervisor) return DEFAULT_SUPERVISOR;
+  return assertSafeSupervisorName(project.supervisor);
+}
+
+export async function listSupervisors(home: string): Promise<SupervisorRecord[]> {
+  const registry = await loadRegistry(home);
+  return (registry.supervisors ?? []).map((row) => ({ ...row }));
+}
+
+export async function hasSupervisor(home: string, name: string): Promise<boolean> {
+  const safe = assertSafeSupervisorName(name);
+  if (safe === DEFAULT_SUPERVISOR) return true;
+  const registry = await loadRegistry(home);
+  return (registry.supervisors ?? []).some((row) => row.name === safe);
+}
+
+export async function addSupervisor(
+  home: string,
+  nameOrRecord: string | (Omit<SupervisorRecord, 'addedAt'> & { addedAt?: string }),
+): Promise<SupervisorRecord> {
+  const rawName = typeof nameOrRecord === 'string' ? nameOrRecord : nameOrRecord.name;
+  const name = assertSafeSupervisorName(rawName);
+  const addedAt = typeof nameOrRecord === 'string' ? undefined : nameOrRecord.addedAt;
+  const registry = await loadRegistry(home);
+  const supervisors = registry.supervisors ?? [];
+  const existing = supervisors.find((row) => row.name === name);
+  if (existing) return { ...existing };
+  const created: SupervisorRecord = {
+    name,
+    addedAt: addedAt ?? new Date().toISOString(),
+  };
+  registry.supervisors = [...supervisors, created];
+  await saveRegistry(home, registry);
+  return { ...created };
+}
+
+export async function findProject(home: string, slug: string): Promise<ProjectRecord | undefined> {
+  const registry = await loadRegistry(home);
+  const hit = registry.projects.find((row) => row.slug === slug);
+  return hit ? { ...hit } : undefined;
+}
+
+export async function bindProjectSupervisor(home: string, slug: string, supervisor: string): Promise<ProjectRecord> {
+  const target = assertSafeSupervisorName(supervisor);
+  const registry = await loadRegistry(home);
+  const project = registry.projects.find((row) => row.slug === slug);
+  if (!project) {
+    throw new Error(`unknown project: ${slug}`);
+  }
+  if (target !== DEFAULT_SUPERVISOR && !(registry.supervisors ?? []).some((row) => row.name === target)) {
+    throw new Error(`unknown supervisor: ${target}`);
+  }
+  const current = resolveProjectSupervisor(project);
+  if (current !== DEFAULT_SUPERVISOR && current !== target) {
+    throw new Error(`project "${slug}" is already bound to supervisor "${current}"`);
+  }
+  if (target === DEFAULT_SUPERVISOR) {
+    delete project.supervisor;
+  } else {
+    project.supervisor = target;
+  }
+  await saveRegistry(home, registry);
+  return { ...project };
+}
+
+export async function unbindProjectSupervisor(home: string, slug: string): Promise<ProjectRecord> {
+  const registry = await loadRegistry(home);
+  const project = registry.projects.find((row) => row.slug === slug);
+  if (!project) {
+    throw new Error(`unknown project: ${slug}`);
+  }
+  delete project.supervisor;
+  await saveRegistry(home, registry);
+  return { ...project };
+}
+
+export async function projectsForSupervisor(home: string, supervisor?: string): Promise<ProjectRecord[]> {
+  const target = resolveSupervisorName(supervisor);
+  const registry = await loadRegistry(home);
+  return registry.projects
+    .filter((project) => resolveProjectSupervisor(project) === target)
+    .map((project) => ({ ...project }));
+}
+
+export async function groupProjectsBySupervisor(home: string): Promise<Map<string, ProjectRecord[]>> {
+  const registry = await loadRegistry(home);
+  const grouped = new Map<string, ProjectRecord[]>();
+  for (const sup of registry.supervisors ?? []) {
+    if (!grouped.has(sup.name)) grouped.set(sup.name, []);
+  }
+  for (const project of registry.projects) {
+    const sup = resolveProjectSupervisor(project);
+    const list = grouped.get(sup) ?? [];
+    list.push({ ...project });
+    grouped.set(sup, list);
+  }
+  return grouped;
+}
+
+export async function resolveSupervisorForSlug(home: string, slug: string): Promise<string> {
+  const project = await findProject(home, slug);
+  return resolveProjectSupervisor(project);
+}
+
+export function resolveSupervisorForSlugSync(home: string, slug: string): string {
+  try {
+    const parsed = JSON.parse(readFileSync(registryPath(home), 'utf8')) as RegistryFile;
+    if (!parsed || !Array.isArray(parsed.projects)) return DEFAULT_SUPERVISOR;
+    const hit = parsed.projects.find((row) => row.slug === slug);
+    return resolveProjectSupervisor(hit);
+  } catch {
+    return DEFAULT_SUPERVISOR;
+  }
 }
 
 export async function loadState(home: string, slug: string, config?: ProjectConfig): Promise<ProjectState> {
@@ -249,9 +414,9 @@ export async function writePendingPin(home: string, pending: PendingPin | null):
 
 const VALID_SESSION_STATUSES = new Set<SupervisorSessionStatus>(['idle', 'running', 'stopped', 'error']);
 
-export async function loadSupervisorSession(home: string): Promise<SupervisorSession | null> {
+export async function loadSupervisorSession(home: string, supervisor?: string): Promise<SupervisorSession | null> {
   try {
-    const parsed = JSON.parse(await readFile(supervisorSessionPath(home), 'utf8')) as Partial<SupervisorSession>;
+    const parsed = JSON.parse(await readFile(supervisorSessionPath(home, supervisor), 'utf8')) as Partial<SupervisorSession>;
     if (!parsed || typeof parsed.sessionId !== 'string' || !parsed.sessionId) return null;
     if (typeof parsed.status !== 'string' || !VALID_SESSION_STATUSES.has(parsed.status as SupervisorSessionStatus)) return null;
     return {
@@ -272,15 +437,14 @@ export async function loadSupervisorSession(home: string): Promise<SupervisorSes
   }
 }
 
-export async function saveSupervisorSession(home: string, session: SupervisorSession): Promise<void> {
-  const root = dataRoot(home);
-  const path = supervisorSessionPath(home);
-  await mkdir(root, { recursive: true });
+export async function saveSupervisorSession(home: string, session: SupervisorSession, supervisor?: string): Promise<void> {
+  const path = supervisorSessionPath(home, supervisor);
+  await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.${randomUUID()}.tmp`;
   await writeFile(tmp, `${JSON.stringify(session, null, 2)}\n`);
   await rename(tmp, path);
 }
 
-export async function clearSupervisorSession(home: string): Promise<void> {
-  await rm(supervisorSessionPath(home), { force: true });
+export async function clearSupervisorSession(home: string, supervisor?: string): Promise<void> {
+  await rm(supervisorSessionPath(home, supervisor), { force: true });
 }

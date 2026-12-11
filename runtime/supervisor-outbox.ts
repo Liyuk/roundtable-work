@@ -1,6 +1,5 @@
 /** Webhook adapter config loading and default OutboxSink wiring for the v2 supervisor. */
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 
 import {
   createWebhookAdapter,
@@ -9,7 +8,7 @@ import {
   type OutboxAdapter,
 } from './outbox-queue.ts';
 import { oneLine } from './redact.ts';
-import { dataRoot } from './registry.ts';
+import { DEFAULT_SUPERVISOR, supervisorConfigPath } from './registry.ts';
 import type { OutboxSink } from './supervisor-control.ts';
 
 export type OutboxAdapterMap = Record<string, OutboxAdapter | undefined>;
@@ -56,32 +55,64 @@ function buildWebhookAdapter(
   });
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+async function readSupervisorConfigObject(path: string): Promise<Record<string, unknown> | null> {
+  try {
+    const parsed = JSON.parse(await readFile(path, 'utf8')) as unknown;
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function applyConfigLayer(
+  row: Record<string, unknown>,
+  adapters: OutboxAdapterMap,
+  options: { fetch?: WebhookFetch; timeoutMs?: number },
+): void {
+  const outboxObj = isPlainObject(row.outbox) ? row.outbox : null;
+  let layerHasDefaultChannel = false;
+
+  const applyChannels = (rawChannels: unknown) => {
+    if (!isPlainObject(rawChannels)) return;
+    for (const [channel, cfg] of Object.entries(rawChannels)) {
+      const parsedCfg = parseChannelConfig(cfg);
+      if (parsedCfg) {
+        adapters[channel] = buildWebhookAdapter(parsedCfg, options);
+        if (channel === 'default') layerHasDefaultChannel = true;
+      }
+    }
+  };
+
+  applyChannels(row.channels);
+  applyChannels(outboxObj?.channels);
+
+  const outboxWebhookUrl = typeof outboxObj?.webhookUrl === 'string' ? outboxObj.webhookUrl.trim() : '';
+  const topWebhookUrl = typeof row.webhookUrl === 'string' ? row.webhookUrl.trim() : '';
+  const layerWebhookUrl = outboxWebhookUrl || topWebhookUrl;
+  if (layerWebhookUrl && !layerHasDefaultChannel) {
+    adapters.default = buildWebhookAdapter({ url: layerWebhookUrl }, options);
+  }
+}
+
 export async function loadWebhookAdapters(
   home: string,
   env: NodeJS.ProcessEnv = process.env,
-  options: { fetch?: WebhookFetch; timeoutMs?: number } = {},
+  options: { fetch?: WebhookFetch; timeoutMs?: number; supervisor?: string } = {},
 ): Promise<OutboxAdapterMap> {
   const adapters: OutboxAdapterMap = {};
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(await readFile(join(dataRoot(home), 'supervisor.json'), 'utf8'));
-  } catch {
-    parsed = null;
+  const baseRow = await readSupervisorConfigObject(supervisorConfigPath(home, DEFAULT_SUPERVISOR));
+  if (baseRow) {
+    applyConfigLayer(baseRow, adapters, options);
   }
 
-  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-    const row = parsed as Record<string, unknown>;
-    if (row.channels && typeof row.channels === 'object' && !Array.isArray(row.channels)) {
-      for (const [channel, cfg] of Object.entries(row.channels as Record<string, unknown>)) {
-        const parsedCfg = parseChannelConfig(cfg);
-        if (parsedCfg) {
-          adapters[channel] = buildWebhookAdapter(parsedCfg, options);
-        }
-      }
-    }
-    const fileWebhookUrl = typeof row.webhookUrl === 'string' ? row.webhookUrl.trim() : '';
-    if (fileWebhookUrl && !adapters.default) {
-      adapters.default = buildWebhookAdapter({ url: fileWebhookUrl }, options);
+  if (options.supervisor !== undefined && options.supervisor !== DEFAULT_SUPERVISOR) {
+    const overrideRow = await readSupervisorConfigObject(supervisorConfigPath(home, options.supervisor));
+    if (overrideRow) {
+      applyConfigLayer(overrideRow, adapters, options);
     }
   }
 
@@ -96,6 +127,7 @@ export async function loadWebhookAdapters(
 export function createDefaultOutboxSink(
   home: string,
   options: {
+    supervisor?: string;
     env?: NodeJS.ProcessEnv;
     now?: () => number;
     fetch?: WebhookFetch;
@@ -103,7 +135,10 @@ export function createDefaultOutboxSink(
     onNote?: (line: string) => void | Promise<void>;
   } = {},
 ): OutboxSink {
-  const outbox = openOutbox(outboxPath(home), { now: options.now });
+  const outbox = openOutbox(outboxPath(home, options.supervisor), {
+    now: options.now,
+    supervisor: options.supervisor,
+  });
   return {
     enqueue(input) {
       return outbox.enqueue(input);
@@ -112,6 +147,7 @@ export function createDefaultOutboxSink(
       const adapters = await loadWebhookAdapters(home, options.env, {
         fetch: options.fetch,
         timeoutMs: options.timeoutMs,
+        supervisor: options.supervisor,
       });
       const resolvedAdapters: OutboxAdapterMap = { ...adapters };
       if (adapters.default) {

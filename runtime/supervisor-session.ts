@@ -7,10 +7,13 @@ import { dirname, join } from 'node:path';
 
 import { contextTokensFromUsage, type HarnessAdapter, type SessionTurnOutcome } from './harness.ts';
 import {
+  assertSafeSupervisorName,
   clearSupervisorSession,
-  dataRoot,
+  DEFAULT_SUPERVISOR,
   loadSupervisorSession,
   saveSupervisorSession,
+  supervisorConfigPath,
+  supervisorDir,
   type SupervisorSession,
 } from './registry.ts';
 
@@ -28,20 +31,31 @@ function positiveThreshold(value: unknown): number | undefined {
   return undefined;
 }
 
+async function readContextThresholdFromConfig(path: string): Promise<number | undefined> {
+  try {
+    const parsed = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>;
+    return positiveThreshold(parsed?.contextThresholdTokens);
+  } catch {
+    return undefined;
+  }
+}
+
 async function resolveContextThreshold(
   home: string,
   explicit?: number,
   env: NodeJS.ProcessEnv = process.env,
+  supervisor?: string,
 ): Promise<number> {
   const fromOption = positiveThreshold(explicit);
   if (fromOption !== undefined) return fromOption;
   const fromEnv = positiveThreshold(env.ROUNDTABLE_SUPERVISOR_CONTEXT_THRESHOLD);
   if (fromEnv !== undefined) return fromEnv;
-  try {
-    const parsed = JSON.parse(await readFile(join(dataRoot(home), 'supervisor.json'), 'utf8')) as Record<string, unknown>;
-    const fromFile = positiveThreshold(parsed?.contextThresholdTokens);
-    if (fromFile !== undefined) return fromFile;
-  } catch { /* absent or invalid config falls back to default */ }
+  const fromSupervisor = await readContextThresholdFromConfig(supervisorConfigPath(home, supervisor));
+  if (fromSupervisor !== undefined) return fromSupervisor;
+  if (supervisor && supervisor !== DEFAULT_SUPERVISOR) {
+    const fromDefault = await readContextThresholdFromConfig(supervisorConfigPath(home, DEFAULT_SUPERVISOR));
+    if (fromDefault !== undefined) return fromDefault;
+  }
   return DEFAULT_CONTEXT_THRESHOLD_TOKENS;
 }
 
@@ -49,25 +63,26 @@ async function logRotation(
   home: string,
   line: string,
   onNote?: (line: string) => void | Promise<void>,
+  supervisor?: string,
 ): Promise<void> {
   if (onNote) {
     await Promise.resolve(onNote(line)).catch(() => undefined);
     return;
   }
   try {
-    const dir = dataRoot(home);
+    const dir = supervisorDir(home, supervisor);
     await mkdir(dir, { recursive: true });
     await appendFile(join(dir, 'supervisor.log'), `${line.replace(/\s+/g, ' ').trim()}\n`);
   } catch { /* best-effort audit logging */ }
 }
 
-function turnLockDir(home: string): string {
-  return join(dataRoot(home), 'supervisor-session.lock');
+export function turnLockDir(home: string, supervisor?: string): string {
+  return join(supervisorDir(home, supervisor), 'supervisor-session.lock');
 }
 
 /** One turn at a time across processes. A lock older than the turn budget is discarded. */
-function acquireTurnLock(home: string): void {
-  const dir = turnLockDir(home);
+function acquireTurnLock(home: string, supervisor?: string): void {
+  const dir = turnLockDir(home, supervisor);
   mkdirSync(dirname(dir), { recursive: true });
   try {
     mkdirSync(dir);
@@ -87,12 +102,13 @@ function acquireTurnLock(home: string): void {
   mkdirSync(dir);
 }
 
-function releaseTurnLock(home: string): void {
-  rmSync(turnLockDir(home), { recursive: true, force: true });
+function releaseTurnLock(home: string, supervisor?: string): void {
+  rmSync(turnLockDir(home, supervisor), { recursive: true, force: true });
 }
 
 export type SupervisorSessionOptions = {
   home?: string;
+  supervisor?: string;
   adapter: HarnessAdapter;
   worktree: string;
   model: string;
@@ -129,13 +145,14 @@ export type SupervisorSessionRunner = {
 
 export function createSupervisorSessionRunner(options: SupervisorSessionOptions): SupervisorSessionRunner {
   const home = options.home ?? homedir();
+  const supervisor = options.supervisor === undefined ? undefined : assertSafeSupervisorName(options.supervisor);
   const now = options.now ?? Date.now;
   const newId = options.newId ?? randomUUID;
   const nowIso = () => new Date(now()).toISOString();
   let inFlight = false;
 
   async function startOrResume(): Promise<{ session: SupervisorSession; resumed: boolean }> {
-    const existing = await loadSupervisorSession(home);
+    const existing = await loadSupervisorSession(home, supervisor);
     if (existing) return { session: existing, resumed: true };
     const created: SupervisorSession = {
       sessionId: newId(),
@@ -147,7 +164,7 @@ export function createSupervisorSessionRunner(options: SupervisorSessionOptions)
       model: options.model,
       lastError: null,
     };
-    await saveSupervisorSession(home, created);
+    await saveSupervisorSession(home, created, supervisor);
     return { session: created, resumed: false };
   }
 
@@ -163,9 +180,9 @@ export function createSupervisorSessionRunner(options: SupervisorSessionOptions)
       let current: SupervisorSession | null = null;
       let locked = false;
       try {
-        acquireTurnLock(home);
+        acquireTurnLock(home, supervisor);
         locked = true;
-        const threshold = await resolveContextThreshold(home, options.contextThresholdTokens, options.env);
+        const threshold = await resolveContextThreshold(home, options.contextThresholdTokens, options.env, supervisor);
         const loaded = await startOrResume();
         let session = loaded.session;
         let resumed = loaded.resumed;
@@ -194,7 +211,7 @@ export function createSupervisorSessionRunner(options: SupervisorSessionOptions)
         session.status = 'running';
         session.harness = options.adapter.name;
         session.model = model;
-        await saveSupervisorSession(home, session);
+        await saveSupervisorSession(home, session, supervisor);
 
         const outcome = await options.adapter.runSession({
           sessionId: session.sessionId,
@@ -219,12 +236,13 @@ export function createSupervisorSessionRunner(options: SupervisorSessionOptions)
           session.status = 'error';
           session.lastError = outcome.error ?? 'supervisor turn failed';
         }
-        await saveSupervisorSession(home, session);
+        await saveSupervisorSession(home, session, supervisor);
         if (rotatedFrom) {
           await logRotation(
             home,
             `supervisor session rotated: old=${rotatedFrom.sessionId} new=${session.sessionId} size=${rotatedFrom.contextTokens} threshold=${threshold}`,
             options.onNote,
+            supervisor,
           );
         }
         return { session: { ...session }, outcome, resumed, rotated: rotatedFrom !== null };
@@ -233,25 +251,25 @@ export function createSupervisorSessionRunner(options: SupervisorSessionOptions)
           current.status = 'error';
           current.lastTurnAt = nowIso();
           current.lastError = err instanceof Error ? err.message : String(err);
-          await saveSupervisorSession(home, current).catch(() => undefined);
+          await saveSupervisorSession(home, current, supervisor).catch(() => undefined);
         }
         throw err;
       } finally {
-        if (locked) releaseTurnLock(home);
+        if (locked) releaseTurnLock(home, supervisor);
         inFlight = false;
       }
     },
 
     async stop() {
-      const existing = await loadSupervisorSession(home);
+      const existing = await loadSupervisorSession(home, supervisor);
       if (!existing) return null;
       const stopped: SupervisorSession = { ...existing, status: 'stopped' };
-      await saveSupervisorSession(home, stopped);
+      await saveSupervisorSession(home, stopped, supervisor);
       return stopped;
     },
 
     getSession() {
-      return loadSupervisorSession(home);
+      return loadSupervisorSession(home, supervisor);
     },
   };
 }
@@ -263,6 +281,6 @@ export async function runSupervisorTurn(
   return runner.sendTurn(options.prompt);
 }
 
-export async function resetSupervisorSession(home = homedir()): Promise<void> {
-  await clearSupervisorSession(home);
+export async function resetSupervisorSession(home = homedir(), supervisor?: string): Promise<void> {
+  await clearSupervisorSession(home, supervisor);
 }

@@ -1,11 +1,13 @@
 /** Supervisor-session inbox: lane blocks and asks the owner answers in the session. */
+import { randomUUID } from 'node:crypto';
 import { closeSync, fsyncSync, mkdirSync, openSync, writeSync } from 'node:fs';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import type { Ask } from './ask.ts';
 import { readJsonlJournal } from './inbox.ts';
 import type { LaneForge } from './lanes.ts';
-import { dataRoot } from './registry.ts';
+import { supervisorSessionDir } from './registry.ts';
 
 export type InboxEntryKind = 'block' | 'ask' | 'message';
 export type InboxEntryStatus = 'pending' | 'resolved';
@@ -82,8 +84,49 @@ type JournalLine =
   | { type: 'resolve'; id: string; resolution: SupervisorInboxResolution }
   | { type: 'applied'; id: string; appliedAt: string };
 
-export function supervisorInboxPath(home: string): string {
-  return join(dataRoot(home), 'supervisor-session', 'inbox.jsonl');
+export type SupervisorInboxCursor = {
+  lastId?: string | null;
+  updatedAt: string;
+  [key: string]: unknown;
+};
+
+export function supervisorInboxPath(home: string, supervisor?: string): string {
+  return join(supervisorSessionDir(home, supervisor), 'inbox.jsonl');
+}
+
+export function supervisorInboxCursorPath(home: string, supervisor?: string): string {
+  return join(supervisorSessionDir(home, supervisor), 'inbox-cursor.json');
+}
+
+export async function loadSupervisorInboxCursor(
+  home: string,
+  supervisor?: string,
+): Promise<SupervisorInboxCursor | null> {
+  try {
+    const parsed = JSON.parse(await readFile(supervisorInboxCursorPath(home, supervisor), 'utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const row = parsed as Record<string, unknown>;
+    if (typeof row.updatedAt !== 'string') return null;
+    return { ...row, updatedAt: row.updatedAt } as SupervisorInboxCursor;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSupervisorInboxCursor(
+  home: string,
+  cursor: SupervisorInboxCursor,
+  supervisor?: string,
+): Promise<void> {
+  const path = supervisorInboxCursorPath(home, supervisor);
+  await mkdir(dirname(path), { recursive: true });
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(cursor, null, 2)}\n`);
+  await rename(tmp, path);
+}
+
+export async function clearSupervisorInboxCursor(home: string, supervisor?: string): Promise<void> {
+  await rm(supervisorInboxCursorPath(home, supervisor), { force: true });
 }
 
 function cloneNotice(entry: SupervisorNotice): SupervisorNotice {
@@ -252,8 +295,11 @@ function createStore(file: string | null, initial: JournalLine[], nowMs: () => n
   };
 }
 
-export function openSupervisorInbox(home: string, options: { now?: () => number } = {}): SupervisorInbox {
-  const file = supervisorInboxPath(home);
+export function openSupervisorInbox(
+  home: string,
+  options: { now?: () => number; supervisor?: string } = {},
+): SupervisorInbox {
+  const file = supervisorInboxPath(home, options.supervisor);
   const lines = readJsonlJournal(file, parseJournalLine);
   return createStore(file, lines, options.now ?? Date.now);
 }
