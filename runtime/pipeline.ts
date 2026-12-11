@@ -1001,16 +1001,11 @@ const ROLE_RESULT_SCHEMA = {
     head: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     artifacts: { type: 'array', items: { type: 'string' } },
     evidence: { type: 'array', items: { type: 'string' } },
-    usage: {
-      anyOf: [
-        { type: 'null' },
-        {
-          type: 'object',
-          required: ['input', 'output', 'parseOk'],
-          properties: { input: { type: 'number' }, output: { type: 'number' }, parseOk: { type: 'boolean' } },
-        },
-      ],
-    },
+    usage: { anyOf: [{ type: 'null' }, {
+      type: 'object',
+      required: ['input', 'output', 'parseOk'],
+      properties: { input: { type: 'number' }, output: { type: 'number' }, parseOk: { type: 'boolean' } },
+    }] },
   },
 };
 
