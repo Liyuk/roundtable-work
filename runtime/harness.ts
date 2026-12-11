@@ -96,9 +96,22 @@ export function tokensFromUsage(value: unknown): TokenUse {
   const input = num(rec.input_tokens ?? rec.input);
   const output = num(rec.output_tokens ?? rec.output);
   const thinking = num(rec.thinking_tokens ?? rec.thinking);
-  const cacheRead = num(rec.cache_read_tokens ?? rec.cacheRead);
+  const cacheRead = num(
+    rec.cache_read_tokens
+      ?? rec.cache_read_input_tokens
+      ?? rec.cached_input_tokens
+      ?? rec.cached_tokens
+      ?? rec.cacheRead,
+  );
   const total = num(rec.total_tokens ?? rec.total) || input + output + thinking;
   return { input, output, thinking, cacheRead, total };
+}
+
+/** Estimate conversation context size in tokens from a turn's token usage. */
+export function contextTokensFromUsage(tokens?: TokenUse | null): number {
+  if (!tokens) return 0;
+  const sumWithCache = (tokens.input ?? 0) + (tokens.cacheRead ?? 0) + (tokens.output ?? 0) + (tokens.thinking ?? 0);
+  return Math.max(tokens.total ?? 0, sumWithCache);
 }
 
 export function roleUsage(tokens: TokenUse, parseOk: boolean): NonNullable<RoleResult['usage']> {

@@ -118,6 +118,7 @@ export type SupervisorBinding = {
   effort?: string;
   worktree: string;
   timeoutSec?: number;
+  contextThresholdTokens?: number;
 };
 
 export interface OutboxSink {
@@ -142,6 +143,7 @@ export type ControlDeps = {
   advance?: () => Promise<{ restart: boolean }>;
   onNote?: (line: string) => void | Promise<void>;
   outbox?: OutboxSink;
+  contextThresholdTokens?: number;
 };
 
 async function emitToOutbox(
@@ -789,7 +791,11 @@ async function bindingFromFile(home: string, deps: ControlDeps): Promise<Supervi
   if (typeof row.effort === 'string' && row.effort.trim()) role.effort = row.effort.trim();
   if (typeof row.command === 'string' && row.command.trim()) role.command = row.command.trim();
   if (row.jsonSchema === true) role.jsonSchema = true;
-  return bindingFromRole(role, worktree, deps, typeof row.timeoutSec === 'number' ? row.timeoutSec : undefined);
+  const binding = bindingFromRole(role, worktree, deps, typeof row.timeoutSec === 'number' ? row.timeoutSec : undefined);
+  if (typeof row.contextThresholdTokens === 'number' && Number.isFinite(row.contextThresholdTokens) && row.contextThresholdTokens > 0) {
+    binding.contextThresholdTokens = row.contextThresholdTokens;
+  }
+  return binding;
 }
 
 async function bindingFromProjects(home: string, deps: ControlDeps): Promise<SupervisorBinding | null> {
@@ -1411,6 +1417,9 @@ export async function runSupervisorChat(input: {
     model: binding.model,
     effort: binding.effort,
     timeoutSec: binding.timeoutSec,
+    contextThresholdTokens: deps.contextThresholdTokens ?? binding.contextThresholdTokens,
+    env: deps.env,
+    onNote: deps.onNote,
     now,
     write: true,
   });
@@ -1464,6 +1473,9 @@ export async function deliverSupervisorWake(input: {
     model: binding.model,
     effort: binding.effort,
     timeoutSec: binding.timeoutSec,
+    contextThresholdTokens: deps.contextThresholdTokens ?? binding.contextThresholdTokens,
+    env: deps.env,
+    onNote: deps.onNote,
     now,
     write: true,
   });
