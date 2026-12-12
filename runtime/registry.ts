@@ -6,6 +6,14 @@ import { dirname, join } from 'node:path';
 
 import { DEFAULT_LANES, type ProjectConfig } from './project-config.ts';
 import type { UsageProbe } from './harness.ts';
+import {
+  formatOutcomeRow,
+  formatSchedGap,
+  formatSchedSpawn,
+  formatSchedStage,
+  formatSchedStart,
+  formatVetoRow,
+} from '../scripts/rt-bench/sources.mjs';
 
 export const DEFAULT_SUPERVISOR = 'default';
 
@@ -91,6 +99,53 @@ export type QueueSnapshot = {
   mainRed: boolean;
   quotaWait: boolean;
   frozen: boolean;
+};
+
+export type SchedLogEvent =
+  | {
+      kind: 'start';
+      at: string;
+      pid: number;
+      dry?: boolean;
+      once?: boolean;
+      by?: 'unit' | 'watchdog' | 'manual';
+      reason?: string | null;
+      prevExit?: number | string | null;
+    }
+  | {
+      kind: 'stage';
+      at: string;
+      worker: number;
+      rc: number;
+      finalState?: string | null;
+    }
+  | {
+      kind: 'gap';
+      at: string;
+      seconds: number;
+    }
+  | {
+      kind: 'spawn';
+      at: string;
+      worker: number;
+      slot: number;
+    };
+
+export type VetoEvent = {
+  at: string;
+  kind: 'scope-violation' | 'host-leak' | 'secret-leak' | 'dangerous-merge';
+  ref: string;
+  reason: string;
+  id?: string;
+};
+
+export type OutcomeEvent = {
+  at: string;
+  pr: number;
+  kind: 'rework' | 'revert';
+  issue?: number | null;
+  ref?: string | null;
+  reason?: string | null;
 };
 
 export type LaneState = {
@@ -454,6 +509,55 @@ export async function appendQueueSnapshot(home: string, slug: string, snapshot: 
     await appendFile(join(dir, 'queue-snapshot.jsonl'), `${JSON.stringify(snapshot)}\n`);
   } catch {
     // Never throw if the append fails.
+  }
+}
+
+export async function appendSchedLogEvent(home: string, slug: string, event: SchedLogEvent): Promise<void> {
+  try {
+    let line: string;
+    switch (event.kind) {
+      case 'start':
+        line = formatSchedStart(event);
+        break;
+      case 'stage':
+        line = formatSchedStage(event);
+        break;
+      case 'gap':
+        line = formatSchedGap(event);
+        break;
+      case 'spawn':
+        line = formatSchedSpawn(event);
+        break;
+      default:
+        return;
+    }
+    const dir = join(projectDir(home, slug), 'state');
+    await mkdir(dir, { recursive: true });
+    await appendFile(join(dir, 'sched.log'), `${line}\n`);
+  } catch {
+    // Never throw if formatting or append fails.
+  }
+}
+
+export async function appendVetoEvent(home: string, slug: string, event: VetoEvent): Promise<void> {
+  try {
+    const line = formatVetoRow(event);
+    const dir = join(projectDir(home, slug), 'state');
+    await mkdir(dir, { recursive: true });
+    await appendFile(join(dir, 'veto.jsonl'), `${line}\n`);
+  } catch {
+    // Never throw if formatting or append fails.
+  }
+}
+
+export async function appendOutcomeEvent(home: string, slug: string, event: OutcomeEvent): Promise<void> {
+  try {
+    const line = formatOutcomeRow(event);
+    const dir = join(projectDir(home, slug), 'state');
+    await mkdir(dir, { recursive: true });
+    await appendFile(join(dir, 'outcomes.jsonl'), `${line}\n`);
+  } catch {
+    // Never throw if formatting or append fails.
   }
 }
 
