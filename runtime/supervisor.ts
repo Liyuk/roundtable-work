@@ -15,6 +15,7 @@ import { loadProjectConfig } from './project-config.ts';
 import {
   appendProjectLog,
   appendQueueSnapshot,
+  appendSchedLogEvent,
   assertSafeSupervisorName,
   dataRoot,
   DEFAULT_SUPERVISOR,
@@ -229,6 +230,8 @@ export type SuperviseDeps = {
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
   outbox?: OutboxSink;
   fetch?: WebhookFetch;
+  /** Optional actor recorded in sched.log start events. */
+  startBy?: 'unit' | 'watchdog' | 'manual';
   /** Test hook: override inbound webhook server startup when inbox port is configured. */
   startWebhookServer?: (options: InboundWebhookServerOptions) => Promise<InboundWebhookServer>;
 };
@@ -522,7 +525,12 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
   const cycleMs = deps.cycleMs ?? DEFAULT_CYCLE_MS;
   const ciPollMs = deps.ciPollMs ?? DEFAULT_CI_POLL_MS;
   const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+  const gapThresholdMs = Math.max(cycleMs * 2, 120_000);
+  const startBy: 'unit' | 'watchdog' | 'manual' = deps.startBy
+    ?? (env.ROUNDTABLE_SUPERVISOR === 'launchd' ? 'unit' : 'manual');
   const trackers = new Map<string, SupervisorWakeTracker>();
+  const startedSlugs = new Set<string>();
+  const lastTickBySlug = new Map<string, number>();
   const sessionCache = new Map<string, SupervisorSession>();
   const getSession = (supervisor: string): SupervisorSession => {
     if (deps.sessions?.[supervisor]) return deps.sessions[supervisor];
@@ -647,6 +655,28 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
             if (snapshot.queueSnapshots) {
               for (const row of snapshot.queueSnapshots) {
                 await appendQueueSnapshot(home, row.slug, row.snapshot);
+                const at = new Date(nowMs).toISOString();
+                if (!startedSlugs.has(row.slug)) {
+                  startedSlugs.add(row.slug);
+                  await appendSchedLogEvent(home, row.slug, {
+                    kind: 'start',
+                    at,
+                    pid: process.pid,
+                    by: startBy,
+                  });
+                }
+                const prevTickMs = lastTickBySlug.get(row.slug);
+                if (prevTickMs !== undefined) {
+                  const elapsedMs = nowMs - prevTickMs;
+                  if (elapsedMs > gapThresholdMs) {
+                    await appendSchedLogEvent(home, row.slug, {
+                      kind: 'gap',
+                      at,
+                      seconds: Math.round(elapsedMs / 1000),
+                    });
+                  }
+                }
+                lastTickBySlug.set(row.slug, nowMs);
               }
             }
             const queueBecameEmpty = snapshot.queueEmpty
