@@ -152,7 +152,12 @@ export function snapshot(results, scores, sources, now) {
   return {
     at: new Date(now).toISOString(),
     window: results[0].window,
-    ids: Object.fromEntries(results.map((r) => [r.id, { value: r.value, level: r.level, measurable: r.measurable }])),
+    ids: Object.fromEntries(results.map((r) => [
+      r.id,
+      typeof r.proxy === 'boolean'
+        ? { value: r.value, level: r.level, measurable: r.measurable, proxy: r.proxy }
+        : { value: r.value, level: r.level, measurable: r.measurable },
+    ])),
     dimensions: scores,
     sources: Object.fromEntries(Object.entries(sources).map(([name, s]) => [name, s.asOf === undefined ? null : new Date(s.asOf).toISOString()])),
   };
@@ -161,9 +166,9 @@ export function snapshot(results, scores, sources, now) {
 export function summaryTable(row) {
   const lines = ['| Dim | Sub-metric | Current value | Level | Level-5 target |', '|---|---|---|---|---|'];
   for (const [id, name, format, target] of ROWS) {
-    const { value, level, measurable } = row.ids[id];
+    const { value, level, measurable, proxy: isProxy } = row.ids[id];
     const shown = measurable ? format(value) : 'n/m';
-    const proxy = id === 'L5' && measurable ? ' (proxy)' : '';
+    const proxy = id === 'L5' && measurable && isProxy === true ? ' (proxy)' : '';
     lines.push(`| ${id[0]} | ${id} ${name} | ${shown}${proxy} | ${level} | ${target} |`);
   }
   const d = row.dimensions;
