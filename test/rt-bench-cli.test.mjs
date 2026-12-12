@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { collect, main } from '../scripts/rt-bench.mjs';
+import { collect, main, snapshot, summaryTable } from '../scripts/rt-bench.mjs';
 
 // Fixture window: production start 2026-11-11T08:00Z, NOW 2026-11-17T00:00Z, so the window is 136 h.
 const NOW = '2026-11-17T00:00:00.000Z';
@@ -86,7 +86,10 @@ test('daily writes exactly one row with the snapshot schema and 30 ids', async (
   const row = JSON.parse(lines[0]);
   assert.deepEqual(Object.keys(row).sort(), ['at', 'dimensions', 'ids', 'sources', 'window']);
   assert.deepEqual(Object.keys(row.ids), IDS);
-  for (const id of IDS) assert.deepEqual(Object.keys(row.ids[id]).sort(), ['level', 'measurable', 'value']);
+  for (const id of IDS) {
+    assert.deepEqual(Object.keys(row.ids[id]).sort(), id === 'L5' ? ['level', 'measurable', 'proxy', 'value'] : ['level', 'measurable', 'value']);
+  }
+  assert.equal(row.ids.L5.proxy, true);
   assert.equal(row.at, NOW);
   assert.equal(row.ids.U3.value, 2);
   assert.equal(row.ids.U3.measurable, true);
@@ -231,4 +234,61 @@ test('collect prefers interventions.jsonl over interventions.tsv when both exist
   const sources = await collect(io, proj, { projectDir: proj });
   assert.equal(sources.interventions.asOf, Date.parse(jsonlAt));
   assert.deepEqual(sources.interventions.events.map((e) => [e.kind, e.ref]), [['liveness', '#99']]);
+});
+
+test('snapshot preserves boolean proxy on L5 and omits non-boolean proxy', () => {
+  const window = { start: '2026-11-11T08:00:00.000Z', end: NOW };
+  const makeResults = (l5Extra) => IDS.map((id) => (
+    id === 'L5'
+      ? { id, value: 2.5, level: 4, measurable: true, window, ...l5Extra }
+      : { id, value: 0, level: 0, measurable: false, window }
+  ));
+  const scores = { U: 0, L: 0, I: 0, D: 0, overall: 0 };
+
+  const withFalse = snapshot(makeResults({ proxy: false }), scores, {}, Date.parse(NOW));
+  assert.equal(withFalse.ids.L5.proxy, false);
+
+  const withTrue = snapshot(makeResults({ proxy: true }), scores, {}, Date.parse(NOW));
+  assert.equal(withTrue.ids.L5.proxy, true);
+
+  const withOmitted = snapshot(makeResults({}), scores, {}, Date.parse(NOW));
+  assert.equal('proxy' in withOmitted.ids.L5, false);
+
+  const withNonBool = snapshot(makeResults({ proxy: 'yes' }), scores, {}, Date.parse(NOW));
+  assert.equal('proxy' in withNonBool.ids.L5, false);
+});
+
+test('summaryTable appends (proxy) on L5 only when proxy === true', () => {
+  const makeRow = (l5) => ({
+    ids: Object.fromEntries(IDS.map((id) => [id, id === 'L5' ? l5 : { value: 0, level: 0, measurable: false }])),
+    dimensions: { U: 0, L: 0, I: 0, D: 0, overall: 0 },
+  });
+  const l5Line = (row) => summaryTable(row).split('\n').find((line) => line.includes('| L5 idle hours |'));
+
+  assert.equal(l5Line(makeRow({ value: 2.5, level: 4, measurable: true, proxy: false })), '| L | L5 idle hours | 2.5 h | 4 | ≤1 h |');
+  assert.equal(l5Line(makeRow({ value: 2.5, level: 4, measurable: true, proxy: true })), '| L | L5 idle hours | 2.5 h (proxy) | 4 | ≤1 h |');
+  assert.equal(l5Line(makeRow({ value: 2.5, level: 4, measurable: true })), '| L | L5 idle hours | 2.5 h | 4 | ≤1 h |');
+});
+
+test('daily and summary preserve proxy=false from fresh queue-snapshot.jsonl and proxy=true from sched.log fallback', async () => {
+  const queueFiles = {
+    ...fixtureFiles,
+    [join(STATE, 'queue-snapshot.jsonl')]: [
+      JSON.stringify({ at: '2026-11-16T20:00:00.000Z', running: 0, claimable: 0 }),
+      JSON.stringify({ at: '2026-11-16T22:00:00.000Z', running: 1, claimable: 0 }),
+    ].join('\n') + '\n',
+  };
+
+  const dailyQueue = memoryIo(queueFiles);
+  assert.equal(await main(['--daily', '--workspace', WS, '--now', NOW], dailyQueue), 0);
+  const queueRow = JSON.parse(dailyQueue.files[join(STATE, 'bench.jsonl')]);
+  assert.equal(queueRow.ids.L5.proxy, false);
+
+  const summaryQueue = memoryIo(queueFiles);
+  assert.equal(await main(['--summary', '--workspace', WS, '--now', NOW], summaryQueue), 0);
+  assert.equal(summaryQueue.out.split('\n').find((l) => l.includes('| L5 idle hours |')), '| L | L5 idle hours | 2.0 h | 4 | ≤1 h |');
+
+  const summaryFallback = memoryIo(fixtureFiles);
+  assert.equal(await main(['--summary', '--workspace', WS, '--now', NOW], summaryFallback), 0);
+  assert.match(summaryFallback.out.split('\n').find((l) => l.includes('| L5 idle hours |')), /\(proxy\) \|/);
 });
