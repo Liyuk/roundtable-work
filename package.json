@@ -12,7 +12,7 @@
     "LICENSE",
     "README.md"
   ],
-  "description": "An agent-guided setup and operating model for autonomous collaborative work.",
+  "description": "A 7x24 self-upgrading engineering loop driven by a persistent supervisor session and parallel execution lanes.",
   "license": "MIT",
   "type": "module",
   "engines": {
