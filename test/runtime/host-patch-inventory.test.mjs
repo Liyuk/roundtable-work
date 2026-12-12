@@ -58,18 +58,18 @@ test('a row with neither a test reference nor a reason is reported', async () =>
 
 test('a reference to a missing file or a missing test name is reported', async () => {
   const found = await problems(table(
-    '| x | behavior | `runtime/lib/missing.mjs` + `test/runtime/lock.test.mjs` :: lock: stale takeover is mutually exclusive across real processes: one winner per round, never two holders |',
-    '| y | behavior | `runtime/lib/lock.mjs` + `test/runtime/lock.test.mjs` :: no such test name |',
+    '| x | behavior | `runtime/lib/missing.mjs` + `test/runtime/routing.test.mjs` :: routes each work type through its configured model |',
+    '| y | behavior | `runtime/lib/routing.mjs` + `test/runtime/routing.test.mjs` :: no such test name |',
   ));
   assert.deepEqual(found, [
     'x: missing file runtime/lib/missing.mjs',
-    'y: test name not found in test/runtime/lock.test.mjs',
+    'y: test name not found in test/runtime/routing.test.mjs',
   ]);
 });
 
 test('a valid test reference and a not-ported or superseded reason both pass', async () => {
   assert.deepEqual(await problems(table(
-    '| a | behavior | `runtime/lib/lock.mjs` + `test/runtime/lock.test.mjs` :: lock: stale takeover is mutually exclusive across real processes: one winner per round, never two holders |',
+    '| a | behavior | `runtime/lib/routing.mjs` + `test/runtime/routing.test.mjs` :: routes each work type through its configured model |',
     '| b | behavior | not needed after cutover: no runtime counterpart |',
     '| d | behavior | not ported: pending #12 |',
     '| c | behavior | superseded by #288 rule 10 |',

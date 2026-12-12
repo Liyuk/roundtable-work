@@ -38,7 +38,7 @@ Note: the v1 `test/runtime/host-patch-inventory.test.mjs` check was removed in v
 | cirerun | Re-run only cancelled required CI, then hold. | not needed after cutover: v1 gates.mjs removed in v2 |
 | mainrerun | Main-red CI re-run goes through the real gh; success is logged only when the re-run is accepted. | not needed after cutover: host/ deleted in #842; v2 reverts red default branch (#854) |
 | ciwait | Only pending required CI is a resumable hold; every other not-green answer fails closed. | not needed after cutover: v1 gates.mjs removed in v2 |
-| mergelock | Only one holder at a time may own the merge lock. | `runtime/lib/lock.mjs` + `test/runtime/lock.test.mjs` :: lock: stale takeover is mutually exclusive across real processes: one winner per round, never two holders |
+| mergelock | Only one holder at a time may own the merge lock. | not needed after cutover: v1 epoch lock removed in #1047 |
 | nopr-close | Close an issue that has no pull request. | not ported: no close-without-PR path in the runtime (parent-close covers decomposition parents only); tracked by #428 |
 | recordretry | Read-back retry for a safety record. | not needed after cutover: v1 gates.mjs removed in v2 |
 | safetyfmt | Format of the safety record. | not ported: the rule lives in the rt-work script, which is not in this repository; tracked by #428 |
