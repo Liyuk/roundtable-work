@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { readInterventions, readInterventionsJsonl, readJsonRows, readRunsUsage } from './rt-bench/sources.mjs';
 import { readSchedLog } from './rt-bench/sched-log.mjs';
+import { deriveRepo, emptyGitHub, readGitHub } from './rt-bench/github.mjs';
 import { computeU } from './rt-bench/metrics-u.mjs';
 import { computeLI } from './rt-bench/metrics-li.mjs';
 import { computeLSelf } from './rt-bench/metrics-l-self.mjs';
@@ -77,6 +78,15 @@ export async function collect(io, workspace, opts = {}) {
   const source = (r, kind) => ({ asOf: asOf(r), events: (r?.events ?? []).filter((e) => !kind || e.kind === kind) });
   const usageRows = runsText === null ? readJsonRows(usageText ?? '') : readRunsUsage(runsText);
   const vetoEvents = readJsonRows(vetoText ?? '').events.filter((e) => VETO_KINDS.includes(e.kind));
+  const repo = opts.noGithub ? null : deriveRepo({ repo: opts.repo, projectDir: opts.projectDir });
+  let github = emptyGitHub();
+  if (repo) {
+    try {
+      github = await readGitHub({ repo, run: opts.githubRun });
+    } catch (err) {
+      io.stderr?.(`rt-bench: github reader failed for ${repo}: ${err.message}\n`);
+    }
+  }
   return {
     interventions: source(iv),
     sched: source(log),
@@ -87,6 +97,7 @@ export async function collect(io, workspace, opts = {}) {
     usage: source(usageRows),
     queueSnapshot: source(readJsonRows(queueText ?? '')),
     vetoes: { asOf: vetoEvents.length ? Math.max(...vetoEvents.map((e) => Date.parse(e.at))) : undefined, events: vetoEvents },
+    github,
   };
 }
 
@@ -164,7 +175,7 @@ const realIo = {
   stderr: (text) => process.stderr.write(text),
 };
 
-const USAGE = 'usage: rt-bench.mjs (--daily | --summary) [--workspace DIR] [--project-dir DIR] [--state-dir DIR] [--now ISO] [--metrics-dir DIR]\n';
+const USAGE = 'usage: rt-bench.mjs (--daily | --summary) [--workspace DIR] [--project-dir DIR] [--state-dir DIR] [--repo OWNER/NAME] [--no-github] [--now ISO] [--metrics-dir DIR]\n';
 
 export async function main(argv, io = realIo) {
   let values;
@@ -178,6 +189,8 @@ export async function main(argv, io = realIo) {
         workspace: { type: 'string', default: process.cwd() },
         'project-dir': { type: 'string' },
         'state-dir': { type: 'string' },
+        repo: { type: 'string' },
+        'no-github': { type: 'boolean' },
         now: { type: 'string' },
         'metrics-dir': { type: 'string' },
       },
@@ -191,7 +204,13 @@ export async function main(argv, io = realIo) {
     io.stderr(USAGE);
     return 2;
   }
-  const opts = { projectDir: values['project-dir'], stateDir: values['state-dir'] };
+  const opts = {
+    projectDir: values['project-dir'],
+    stateDir: values['state-dir'],
+    repo: values.repo,
+    noGithub: values['no-github'],
+    githubRun: io.githubRun,
+  };
   const { stateDir } = await resolveLedgerDirs(io, values.workspace, opts);
   const sources = await collect(io, values.workspace, opts);
   const { results, scores } = runBench(sources, now);
