@@ -79,8 +79,61 @@ export function readInterventionsJsonl(text) {
       ...(row.internalized !== undefined ? { internalized: row.internalized } : {}),
       ...(row.kind !== undefined ? { eventKind: row.kind } : {}),
       ...(row.id !== undefined ? { id: row.id } : {}),
+      ...(row.redLine !== undefined ? { redLine: row.redLine } : {}),
     };
   });
+}
+
+// Derive D2 wait spans from normalized interventions ({ asOf?, lastSeen?, events }).
+// Pairs chronological `eventKind === 'pause'` rows with matching `eventKind === 'resume'`
+// rows by `ref` (FIFO per ref). Unmatched pauses stay open (`endedAt: null`).
+export function waitsFromInterventions(interventions) {
+  const events = Array.isArray(interventions?.events) ? interventions.events : [];
+  const timed = events
+    .map((e) => ({ e, ms: Date.parse(e?.at) }))
+    .filter(({ ms }) => Number.isFinite(ms))
+    .sort((a, b) => a.ms - b.ms);
+
+  const spans = [];
+  const openByRef = new Map();
+  for (const { e, ms } of timed) {
+    if (!e.ref) continue;
+    if (e.eventKind === 'pause') {
+      const refText = String(e.ref).trim();
+      const m = /^#?(\d+)$/.exec(refText);
+      const span = {
+        issue: m ? Number(m[1]) : null,
+        label: refText,
+        startedAt: new Date(ms).toISOString(),
+        endedAt: null,
+        redLine: Boolean(e.redLine),
+      };
+      spans.push(span);
+      let queue = openByRef.get(e.ref);
+      if (!queue) {
+        queue = [];
+        openByRef.set(e.ref, queue);
+      }
+      queue.push(span);
+    } else if (e.eventKind === 'resume') {
+      const queue = openByRef.get(e.ref);
+      if (queue && queue.length > 0) {
+        const span = queue.shift();
+        span.endedAt = new Date(ms).toISOString();
+      }
+    }
+  }
+
+  let asOf;
+  if (Number.isFinite(interventions?.asOf)) {
+    asOf = interventions.asOf;
+  } else if (typeof interventions?.lastSeen === 'string' && Number.isFinite(Date.parse(interventions.lastSeen))) {
+    asOf = Date.parse(interventions.lastSeen);
+  } else if (timed.length > 0) {
+    asOf = timed.at(-1).ms;
+  }
+
+  return { asOf, spans };
 }
 
 export function readMerges(text) {
