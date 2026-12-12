@@ -13,14 +13,17 @@ import { splitOpenRequirements } from './split.ts';
 import { applyInboxResolutions, openSupervisorInbox, type SupervisorInbox } from './supervisor-inbox.ts';
 import type { ProcessSpawn } from './types.ts';
 
-export const PR_SIGN_OFF = '— 鹿目圆';
+export function prSignOff(env: NodeJS.ProcessEnv = process.env): string {
+  return (env.RT_PR_SIGN_OFF ?? '').trim();
+}
 
 export function laneBranch(issue: number): string {
   return `rt/${issue}`;
 }
 
-export function pullRequestBody(issue: number): string {
-  return `Closes #${issue}\n\n${PR_SIGN_OFF}\n`;
+export function pullRequestBody(issue: number, env: NodeJS.ProcessEnv = process.env): string {
+  const signOff = prSignOff(env);
+  return signOff ? `Closes #${issue}\n\n${signOff}\n` : `Closes #${issue}\n`;
 }
 
 export function blockedNote(reason: string): string {

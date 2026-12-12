@@ -173,10 +173,19 @@ test('lane push refuses the default branch and any branch other than rt/<n>', ()
   assert.throws(() => assertLanePush('feature', 'main'), /rt\/<issue>/);
 });
 
-test('pull request body closes the issue and ends with the sign-off', () => {
-  const body = pullRequestBody(12);
-  assert.match(body, /Closes #12/);
-  assert.equal(body.trim().split('\n').at(-1), '— 鹿目圆');
+test('pull request body closes the issue and uses RT_PR_SIGN_OFF when set', () => {
+  const prev = process.env.RT_PR_SIGN_OFF;
+  try {
+    delete process.env.RT_PR_SIGN_OFF;
+    assert.equal(pullRequestBody(12), 'Closes #12\n');
+    process.env.RT_PR_SIGN_OFF = '  — Example  ';
+    const body = pullRequestBody(12);
+    assert.equal(body, 'Closes #12\n\n— Example\n');
+    assert.equal(body.trim().split('\n').at(-1), '— Example');
+  } finally {
+    if (prev === undefined) delete process.env.RT_PR_SIGN_OFF;
+    else process.env.RT_PR_SIGN_OFF = prev;
+  }
 });
 
 test('listed paths come from a Files line and from path tokens', () => {
