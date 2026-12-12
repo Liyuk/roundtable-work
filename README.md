@@ -1,141 +1,68 @@
 # Roundtable Work
 
-**Help a team of agents understand a goal, keep making progress, and deliver verifiable results.**
+Roundtable Work (`roundtable-work`) is a self-upgrading autonomous engineering loop driven by a persistent supervisor session and parallel git-worktree lanes. It treats GitHub issues as the queue, ships every change through pull requests and required CI, keeps running under a host supervisor, and talks back through a direct chat command instead of parking work silently.
 
-Roundtable Work (`roundtable-work`) is a portable, self-contained engineering loop. One Chief owns the goal and the judgment calls and decides the next step; role sessions (developer, fixer, reviewer, researcher) carry out the work and hand results back through a common set of tickets, assignment cards, delivery cards, and continuation records. The loop's rules live in this repository, so it does not depend on an external assistant service; it does need an agent harness (Claude Code, Codex, pi, or another CLI) to run the sessions. It is distilled from the user's working conventions and research, and from the public prototype of dsh-superagent.
+This repository self-hosts on Roundtable Work. As of this commit, `gh pr list --repo Liyuk/roundtable-work --state merged --limit 1000 --json headRefName,number` reports 460 merged pull requests (428 from `rt/*` branches).
 
-**Status: v0.2.** The installable skill (instructions, templates, and install script) is the default product. The repository also contains an experimental runtime in `runtime/`. It is not installed by the install script, and its behavior is not a default install promise (see [Installable skill and experimental runtime](#installable-skill-and-experimental-runtime)). Nothing in this repository runs as a resident service after installation.
+## What v2 is
 
-## Install for a Harness
+- **Persistent supervisor session**: one Chief session per supervisor (`roundtable supervise` keeps it alive and restarts on crash or pin upgrade) retains context across wakes, unblocks lanes in-session, and answers `roundtable chat`.
+- **Parallel lanes**: each registered project runs up to 3–4 concurrent lanes on `rt/<N>` branches through `implement` -> `local-check` -> `pr` -> `ci-wait` -> `review` -> `fix` -> `merge`.
+- **Roles and harnesses**: roles return a structured `RoleResult` via `agy`, `grok`, or the generic `command` adapter; a passing review must come from a different `runId` than the implementer or fixer on that head.
+- **GitHub issues as the queue**: open issues labelled `rt:go` are claimed (`rt:wip`), requirements (`rt:requirement`) are split into child issues, and async escalations mirror to `rt:ask` (with a default and timeout) or `rt:blocked`.
 
-Node.js 24 is required. Install Roundtable Work once, globally, from a clone of this repository:
+See [docs/architecture.md](docs/architecture.md) for the control plane and module catalog, and [docs/design/v2.md](docs/design/v2.md) for layout, config, and lifecycle details.
+
+## Requirements
+
+- **Node.js** `>=24 <25` (matches `engines.node` in [package.json](package.json)).
+- **GitHub CLI (`gh`)** signed in on the host; the repository stores no credentials.
+- **An agent harness**: `agy`, `grok`, or any CLI configured through the `command` adapter in `.roundtable.yml`.
+- **Host supervisor**: macOS `launchd` is the tested host. The units under [deploy/systemd/](deploy/systemd/) are templates and are not installed automatically.
+
+## Quickstart
+
+Clone the repository, install a pinned release, register a project, and start the macOS `launchd` supervisor:
 
 ```bash
 git clone https://github.com/Liyuk/roundtable-work.git
 cd roundtable-work
-node scripts/install.mjs --target /path/to/repo --dry-run
-node scripts/install.mjs --target /path/to/repo
-roundtable doctor --repo /path/to/repo
+node bin/roundtable.ts install --sha "$(git rev-parse HEAD)" --repo .
+node bin/roundtable.ts add /path/to/your/repo
+node bin/roundtable.ts launchd-plist --global --log-dir ~/.roundtable/logs > ~/Library/LaunchAgents/io.roundtable.supervisor.plist
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.roundtable.supervisor.plist
+node bin/roundtable.ts status
+node bin/roundtable.ts chat "What is queued?"
 ```
 
-`node scripts/install.mjs --target <repo>` writes nothing into the repo. It:
+Every command above is part of `node bin/roundtable.ts` (or `launchctl bootstrap` from [docs/deploy.md](docs/deploy.md)). Add a `.roundtable.yml` in the target repository to set `checkCommand`, `lanes`, `requiredChecks`, and `roles` (see [docs/design/v2.md](docs/design/v2.md)).
 
-- installs the skill into your user skill directories (`.claude/skills/roundtable-work/` and `.agents/skills/roundtable-work/` under your home directory, or under `--skill-root <dir>`), so any harness started in any repository can discover it;
-- creates the per-project config and state roots outside the repository (`~/.config/rtd/` and `~/.local/state/roundtable/`, or their `RTW_*` and `XDG_*` overrides). Per-project config, state, logs, tickets, memory, and worktrees live there.
+To run the supervisor in the foreground instead of under `launchd`, run `node bin/roundtable.ts supervise`. For `launchd` removal, use `launchctl bootout gui/$(id -u)/io.roundtable.supervisor`.
 
-Two options change what is written:
+## How it is measured
 
-| Option | Effect |
-| --- | --- |
-| `--in-repo` | Also writes `<repo>/.roundtable/project.json` (a pin of the project id). Adds `.roundtable/limits.json` only when you pass tightening limits. Nothing else is written into the repository |
-| `--workspace-skill` | Copies the skill, `rt-*.md` subagents, and `.roundtable/{team,policy}.md` into the repository, as older versions did. The flag is deprecated and prints `DEPRECATED: --workspace-skill writes into the repository` |
+- **Autonomy benchmark (`rt-bench`)**: scores Unsupervised, Self-loop, Self-iteration, and Self-decision metrics from state ledgers (see [docs/autonomy-benchmark.md](docs/autonomy-benchmark.md)).
+  ```bash
+  node scripts/rt-bench.mjs --summary --state-dir ~/.roundtable/projects/<owner>__<repo>/state
+  ```
+- **Prose ablation (`prose-ablation`)**: runs controlled prompt-ablation arms with blinded judge packets (`--dry-run` uses the stub agent).
+  ```bash
+  node scripts/prose-ablation/run.mjs --dry-run
+  ```
 
-`--skill-root <dir>` sets the base for the user skill directories and is used in tests. `--dry-run` only prints the plan.
-
-The `roundtable` command (the package bin; from a clone, `bin/roundtable`) is the entry any harness can call with `--repo <absolute path>` (default: the current directory):
-
-| Command | Purpose |
-| --- | --- |
-| `roundtable paths [--json]` | Prints the resolved project paths; the machine contract for adapters |
-| `roundtable status [--repo <path>]` | Prints the heartbeat summary; exits 1 when there is no valid heartbeat |
-| `roundtable doctor` | Prints the doctor report; creates no files |
-| `roundtable run` | Runs the Roundtable loop in the foreground, with external state only |
-| `roundtable migrate --repo <path>` | Moves an older in-repo `.roundtable/state/` to the external layout |
-| `roundtable skill install [--with-agents]` / `roundtable skill uninstall` | Installs or removes the skill in the user skill directories only |
-
-`roundtable init` creates the loop home and a limits file with detected defaults (existing files are kept).
-
-Installing only writes files. It does not copy `runtime/`, and it does not start any process. Nothing in the repository is changed, so a public repository stays clean.
-
-### Ephemeral load (no install in the target)
-
-This section is unchanged by the external layout. To run against a repository that has not installed Roundtable Work, load it into a temp dir for one command:
-
-```bash
-node scripts/ephemeral.mjs --target /path/to/repo -- sh -c 'ls "$RT_HOME/.roundtable"'
-```
-
-The command runs in the target with `RT_HOME` pointing at a temp dir holding the skill, `runtime/`, `scripts/`, and the default `.roundtable/` config and state. The temp dir is removed when the command exits, including on failure. The target gets no install files or `install.json`; only git worktree metadata from the command is pruned afterwards. The temp dir must be outside the target. Runtime rule files are still read from the repo root you pass to `rtd`.
-
-Then start the harness in the workspace:
-
-- **Claude Code**: run `claude` in the workspace and confirm that `roundtable-work` is in the skill list. Then say "Use roundtable-work to drive this: <goal and acceptance>". The Chief will use the `Agent` tool to assign work to the `rt-*` subagents and use another subagent for independent review.
-- **Codex**: run `codex` in the workspace; the skill is discovered from `.agents/skills/`. You can also say directly "Read `.agents/skills/roundtable-work/SKILL.md` and follow it to drive this: <goal>".
-- **Other harnesses**: have the agent read `SKILL.md`. Without a sub-session tool, it degrades to a single session and labels the review as a self-check.
-
-For first use, we suggest saying "Use roundtable-work to configure the team" so the agent checks the harness's capabilities and fills in `policy.md`.
-
-To try it inside this repository: run `npm run setup -- --target .` (the generated `.claude/`, `.agents/`, and `.roundtable/` files are not under version control).
-
-## Configuration
-
-There is no single shipped configuration file, and no model is set as a default. Configuration lives in three places:
-
-- **Deployment policy** (`.roundtable/policy.md`, `team.md`): authorizations, budget, roles, and stop conditions. They live in the per-project overlay directory outside the repository (`projects/<id>/team.md`, `policy.md` under the config root); an in-repo `.roundtable/` copy is a read-only fallback. You own them; installing never overwrites them. The templates set defaults such as 2 attempts per assignment and 2 review rejection rounds, after which only blocking findings stop the work and the rest are listed in the PR body.
-- **Routing table** (a JSON file passed as `rtd --routing FILE`): maps each role (`chief`, `researcher`, `developer`, `fixer`, `reviewer`, `verifier`, `security`) to a harness, a model, and a tier, for one time window.
-- **Environment keys** for the runtime's model router (`RT_ALLOWED_MODELS`, `RT_MODEL`, `RT_REVIEWER_MODEL`, `RT_CROSSCHECK_MODEL`, `RT_DECIDER_MODEL`, and others). `RT_ALLOWED_MODELS` is required; there is no built-in default.
-
-Roles and tiers in the routing table are the only routing source for prompts. Model names that appear in older practice records are not configuration.
-
-- **Reviewer**: Gate 1 is given the reviewer role's model from the routing table and runs as a separate process.
-- **Cross-check (optional)**: Gate 2 runs only for high-risk or triggered diffs, and uses the `reviewer` role. The code does not choose a harness for it.
-- **Escalation (optional)**: the decider model (`RT_DECIDER_MODEL`) is used only when a handler exports an escalation adapter, for example after a Gate 2 disagreement. Its attempt budget is `RT_DECIDE_MAX` (default 2).
-- **GitHub access**: the runtime calls the `gh` command with the login already present on the host (`scripts/github-read.mjs`). The repository stores no credentials. A GitHub run is in shadow mode unless `--live` is given.
-
-## How the owner uses it
-
-- **File work as issues.** Open a feature or bug issue and label it `type:feature` or `type:bug`. The runtime admits an issue only when it has: a Goal; acceptance criteria with `run:` followed by a backtick-quoted command, and an `expected:` line; an Out of scope section; a Dependencies section; and a Size estimate with `lines:` and `files:` (at most 400 lines and 5 files). Otherwise the runtime does not admit it and reports the missing fields. Loop-created issues (`rt:self`, `rt:followup`) also need `rt:go`. Issues by other authors are ignored.
-- **Labels that control the queue.** `rt:hold` pauses an issue. `rt:owner` and `rt:deferred` exclude it. `rt:proposed` keeps it out until `rt:approved` is added.
-- **How asks work.** When the runtime needs a decision, it posts a comment with the `<!-- rt:ask -->` marker, adds `rt:ask`, and states one question in one of four categories: scope, credentials, destructive, or direction. It resumes only after the owner replies on that issue, and removes `rt:ask`. Items out of scope use `rt:blocked` instead.
-- **Auto-merge after gates.** A change is merged only after Gate 0 (deterministic diff policy, hygiene scan, and sandboxed tests), Gate 1 (independent review), Gate 2 (cross-check, for high-risk work), and green required CI. A single merge entry point then squash-merges it after rechecking the pull request head and the recorded gate evidence. A change to a safety file also needs a recorded owner approval. Merge is never an ask category.
-
-These steps are implemented in the experimental runtime (below). They run only when that runtime is started with a handler and providers.
-
-## Architecture
-
-- **Gate 0**: the diff policy, the hygiene scan, and test execution in a sandbox. Any rejection or block fails the gate.
-- **Gate 1**: the reviewer runs as a separate OS process (default `pi -p`, set with `RT_REVIEWER_COMMAND`). Its first line must be the verdict `Verdict: pass | reject | block`; any other first line is blocked. A single-session review never passes Gate 1.
-- **Gate 2**: a cross-check for high-risk work and for diffs that trigger it. A disagreement goes to the escalation adapter, not back to the developer.
-- **Auto-claim and recovery**: a claim is the `rt:running` label plus the `<!-- rt:claim -->` marker, guarded by a per-issue lock with a time-to-live. Stale claims are recovered.
-- **Parallel work**: `--workers N` (default 2) runs issues in parallel, each with its own lock and, in GitHub runs, its own worktree. Work on the same series or with dependencies is not run in parallel.
-
-## Installable skill and experimental runtime
-
-These are two different things. Only the first is installed by default.
-
-| | Installable skill | Experimental runtime (`runtime/`) |
-| --- | --- | --- |
-| Installed by `scripts/install.mjs` | Yes | No |
-| Starts a process | No | Only when an operator runs it |
-| Behavior promised by default | Yes, as instructions, templates, and subagents that a harness follows | No. Prototype behavior, not a default install promise |
-
-**How the runtime is started.** `rtd.mjs` runs one pass over the queue and exits. Each runnable issue gets at most one wake in that pass. An example invocation, with placeholders:
-
-```bash
-node runtime/rtd.mjs --work-root <work-root> --github --repo <owner/repo> --repo-root <repo> \
-  --handler <handler-module> --providers <providers-module> --routing <routing-file>
-```
-
-- It needs a **trusted handler module** (operator code that performs each phase through a harness) and a **providers module** (gate, GitHub, and git providers). Neither is confined to the work root. A GitHub run needs the `gh` login on the host and `--routing`.
-- It needs an **external wake**: something outside `rtd` (a scheduler, a timer, or an operator) must run it again. Nothing in this repository schedules it.
-- **Install does not start a daemon.** The systemd units in `deploy/systemd/` are templates. They are not installed or enabled by any script, and `rtd.service` has no `[Install]` section. The owner replaces every `<placeholder>`, then enables the unit.
-- **Daemon state path.** For an external layout the daemon's work root is the anchor `<state base>/projects/<projectId>/`, with state in `state/` and service logs in `logs/`. A legacy in-repo layout uses `<repo>/.roundtable/state/` and `<repo>/.roundtable/logs/`.
-- Shadow mode is the default for GitHub runs. Add `--live` only for intended writes.
-
-**Not a default promise.** The following are unverified, unwired, or owner-only, and should not be relied on: background wake-up after a turn ends; the heartbeat producer; rollback to a release that already exists (the CLI points `current` only at a newly exported commit); resuming a Codex session by stored id; event-driven intake (`outbox`, event timers, and event inbox modules are not wired into `rtd`); and any release tag, host cut-over, or lingering setting, which are owner steps.
+No benchmark scores are listed here yet; run the commands above against real ledger data once collected.
 
 ## Project contracts
 
-Project contracts and invariants, including the identity-key rules for issues, claims, sessions, roles, and pull requests, are in [docs/project-contracts.md](docs/project-contracts.md). Assignment cards and review checklists should cite it by path and section.
+Project contracts and invariants—including identity-key rules for issues, claims, sessions, roles, and pull requests—are in [docs/project-contracts.md](docs/project-contracts.md).
 
 ## Core principles
 
-- People provide direction and authorization; the team decides the next step on its own within scope, and interrupts people only when a judgment is truly needed.
-- The end of a turn does not mean the goal is complete; sent, claimed, executed, delivered, and accepted are different facts. Every turn ends with a continuation record: `continue / wait / ask / done / stop`.
-- Personas and prompts describe behavior; permissions, budget, task state, and safety boundaries are enforced by the harness and the runtime.
-- Proactive discovery and improvement are allowed, but only with a source, authorization, a budget, deduplication, acceptance criteria, and explicit stop conditions.
-- Reuse the harness's existing capabilities; each piece of work has exactly one authority for scheduling and state.
+- People set direction and authorization; the supervisor acts within scope and interrupts only when a judgment call is truly needed.
+- Sent, claimed, executed, delivered, and accepted are distinct states tracked outside the model's prose.
+- Prompts guide behavior; permissions, budgets, safety checks, and merge rules are enforced by code and CI.
+- Each piece of work has one authority for scheduling and state, and every change ships through a pull request.
 
-## Project maintenance
+## Maintenance and license
 
-Use Node.js 24 to run `npm ci` and `npm test`: the tests cover the install script and diagnostics, and check local Markdown links and that the skill directory does not link outside itself. `npm run doctor` is a read-only check of Node, Git, and candidate harness commands; add `--target <workspace>` to check the installation result, and `--json` to output machine-readable results. Diagnostics do not check model login and cannot prove that background wake-up or persistent delegation works. The project is licensed under the [MIT License](LICENSE).
+Use Node.js 24 to run `npm ci`, `npm test`, and `npm run check`. These verify the runtime, leak checks, Markdown links, and architecture references. `npm run doctor` checks Node, Git, and candidate harness commands. Licensed under the [MIT License](LICENSE).
