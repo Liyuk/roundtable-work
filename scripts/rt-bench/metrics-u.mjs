@@ -29,7 +29,8 @@ export function computeU({ now, productionStart = PRODUCTION_START, sources }) {
   const start = Math.max(now - WINDOW, productionStart);
   const W = (events = [], from = start) => events.filter((e) => t(e) >= from && t(e) <= now).sort(byTime);
 
-  const queue = [...S.queue.events].sort(byTime);
+  const queueEvents = S.queue.events?.length ? S.queue.events : (S.queueSnapshot?.events ?? []);
+  const queue = [...queueEvents].sort(byTime);
   const idle = queue.flatMap((q, i) => (q.running === 0 && q.claimable === 0 ? [[t(q), i + 1 < queue.length ? t(queue[i + 1]) : now]] : []));
   const excluded = [...S.pauses.events.map((e) => [Date.parse(e.start), Date.parse(e.end)]), ...idle].sort((a, b) => a[0] - b[0]);
   // Effective ms in [from, to]: the span minus the union of excluded intervals.

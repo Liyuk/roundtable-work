@@ -339,8 +339,8 @@ The loop must start writing these. All timestamps are UTC, and every text field 
 | `intervention`, written by the host loop (`.roundtable/state/interventions.jsonl`) | v, id, at, category, ref, reason, internalized, source, kind, followUp | U1, U2, U4, D1, L4, global |
 | `self` entries (same ledger) | source=self, category, ref, reason | U6 |
 | `freeze` (`.roundtable/state/freeze-ledger.jsonl`) | start, end, wallGapS, monoGapS, bootId, kind (host-freeze or scheduler-stall) | U1, U2, U4 |
-| `sched-start` | at, pid, by (unit, watchdog or manual), reason, prevExit | U3, U4 |
-| `stage-end` | at, issue, stage, rc, finalState, activeSec, wallSec, cause | U5 |
+| `sched-start` (`state/sched.log`) | `YYYY-MM-DD HH:MM:SS UTC rt-sched start pid=<n> dry=False once=False by=<unit\|watchdog\|manual> [reason=...] [prevExit=...]` | U3, U4 |
+| `stage-end` (`state/sched.log`, or fallback from `logs/runs.jsonl`) | `YYYY-MM-DD HH:MM:SS UTC worker #<n> exited rc=<rc> [state=<finalState>]` | U5 |
 | `merge`, extending merges.log | pr, issue, origin (owner, decomposition, gate-finding, self-review, failure-repeat or metric-breach), parent, revertOf | L1, L3, D4, D5 |
 | `issue-filed` / `issue-closed` | issue, source, origin, fingerprint, evidence[], rule; closeReason, pr, acceptanceEvidence | L1–L4 |
 | `queue-snapshot` (per cycle, `.roundtable/state/queue-snapshot.jsonl`) | at, running, claimable, depBlocked, mainRed, quotaWait, frozen | L5, C3 |
@@ -350,8 +350,29 @@ The loop must start writing these. All timestamps are UTC, and every text field 
 | `usage` (`.roundtable/state/usage.jsonl`) | at, issue, role, model, inTok, outTok, rc, parseOk, cost (optional) | I4, I5 (tokens per merged PR), C1–C3 |
 | `wait` | at, issue, state, waitingOn, redLine, questionKey, endedAt, endedBy (owner, external, self or timeout) | D2, D3 |
 | `decision` | at, issue, kind, verdict (resolve, ask-owner, stop, invalid, fallback or timeout-default), by, rolledBack | D1, D3, D4 |
-| `outcome` (rework or revert per PR; path not yet set) | at, pr, kind (rework or revert) | Q1, Q2 |
+| `outcome` (`state/outcomes.jsonl`) | v, at, pr, kind (rework or revert), issue?, ref?, reason? | Q1, Q2 |
 | `bench` snapshot (`.roundtable/state/bench.jsonl`) | at, window, per-ID value, level, source freshness | regression rule, Q3 |
+
+### Emitted v2 ledger formats
+
+Pure formatters live in `scripts/rt-bench/sources.mjs` and append helpers (`appendSchedStart`, `appendSchedStage`, `appendSchedGap`, `appendSchedSpawn`, `appendVeto`, `appendOutcome`) live in `scripts/rt-bench.mjs`.
+
+- **`state/sched.log`** (parsed by `scripts/rt-bench/sched-log.mjs`; UTC timestamps):
+  - Start: `YYYY-MM-DD HH:MM:SS UTC rt-sched start pid=<pid> dry=<True|False> once=<True|False> by=<unit|watchdog|manual> [reason="..."] [prevExit=<n>]`
+  - Stage exit: `YYYY-MM-DD HH:MM:SS UTC worker #<worker> exited rc=<rc> [state=<finalState>]`
+  - Cycle gap: `YYYY-MM-DD HH:MM:SS UTC WARN scheduler cycle gap <seconds>s`
+  - Spawn: `YYYY-MM-DD HH:MM:SS UTC spawned worker #<worker> slot=<slot>`
+  - When `sched.log` is absent, `collect()` falls back to `logs/runs.jsonl` (`readRunsStages`) for U5 stage-end events (`timeout` -> `rc=124`, `killed`/`sigterm` -> `rc=-15`, numeric `checkExit` -> `rc=checkExit`, `ok` -> `0`, otherwise `1`).
+- **`state/veto.jsonl`** (section 12; closed `kind` list: `scope-violation`, `host-leak`, `secret-leak`, `dangerous-merge`):
+  - `{"v":1,"id":"<id>","at":"<ISO UTC>","kind":"<closed kind>","ref":"<ref>","reason":"<one-line reason>"}`
+  - Unknown kinds, non-JSON lines, and rows without a parsable `at` are skipped and counted as malformed by `readVetoJsonl`.
+- **`state/outcomes.jsonl`** (section 10; closed `kind` list: `rework`, `revert`):
+  - `{"v":1,"at":"<ISO UTC>","pr":<positive int>,"kind":"<rework|revert>"}` (optional `issue`, `ref`, `reason`)
+  - Parsed by `readOutcomesJsonl` and wired into `collect().outcomes` for Q1 and Q2.
+- **`state/interventions.jsonl` -> U6 (`self`)**:
+  - Entries with `source: "self"` are projected into `collect().self` so U6 measures 24 h slice coverage when the ledger is present.
+- **`state/queue-snapshot.jsonl` -> U1/U2 effective time**:
+  - `computeU` falls back to `sources.queueSnapshot` when `sources.queue` is not passed directly.
 
 ## 10. Output quality (Q)
 
