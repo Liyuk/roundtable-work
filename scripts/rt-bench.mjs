@@ -4,7 +4,7 @@ import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { readInterventions, readJsonRows, readRunsUsage } from './rt-bench/sources.mjs';
+import { readInterventions, readInterventionsJsonl, readJsonRows, readRunsUsage } from './rt-bench/sources.mjs';
 import { readSchedLog } from './rt-bench/sched-log.mjs';
 import { computeU } from './rt-bench/metrics-u.mjs';
 import { computeLI } from './rt-bench/metrics-li.mjs';
@@ -60,13 +60,18 @@ export async function resolveLedgerDirs(io, workspace, { projectDir, stateDir } 
 // Normalized sources: { asOf (epoch ms, undefined when no events), events }.
 export async function collect(io, workspace, opts = {}) {
   const { stateDir: state, runsText } = await resolveLedgerDirs(io, workspace, opts);
-  const ivText = await io.readText(join(state, 'interventions.tsv'));
+  const ivJsonlText = await io.readText(join(state, 'interventions.jsonl'));
+  const ivText = ivJsonlText === null ? await io.readText(join(state, 'interventions.tsv')) : null;
   const logText = await io.readText(join(state, 'sched.log'));
   const benchText = await io.readText(join(state, 'bench.jsonl'));
   const usageText = runsText === null ? await io.readText(join(state, 'usage.jsonl')) : null;
   const queueText = await io.readText(join(state, 'queue-snapshot.jsonl'));
   const vetoText = await io.readText(join(state, 'veto.jsonl'));
-  const iv = ivText === null ? null : readInterventions(ivText);
+  const iv = ivJsonlText !== null
+    ? readInterventionsJsonl(ivJsonlText)
+    : ivText === null
+      ? null
+      : readInterventions(ivText);
   const log = logText === null ? null : readSchedLog(logText);
   const asOf = (r) => (r?.lastSeen ? Date.parse(r.lastSeen) : undefined);
   const source = (r, kind) => ({ asOf: asOf(r), events: (r?.events ?? []).filter((e) => !kind || e.kind === kind) });

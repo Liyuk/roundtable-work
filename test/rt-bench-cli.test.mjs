@@ -190,3 +190,45 @@ test('--daily with --workspace pointing at a v2 project dir writes bench.jsonl u
   const row = JSON.parse(io.files[join(proj, 'state', 'bench.jsonl')]);
   assert.equal(row.sources.usage, runAt);
 });
+
+test('collect reads interventions.jsonl without TSV and feeds metrics-u and metrics-d', async () => {
+  const proj = '/fixture/v2-iv-jsonl';
+  const stateDir = join(proj, 'state');
+  const t1 = '2026-11-16T10:00:00.000Z';
+  const t2 = '2026-11-16T22:00:00.000Z';
+  const ivJsonl = [
+    JSON.stringify({ v: 1, id: 'iv:a', at: t1, category: 'decision', ref: '#55', reason: 'owner blocked', internalized: 'no', source: 'owner', kind: 'pause' }),
+    JSON.stringify({ v: 1, id: 'iv:b', at: t2, category: 'decision', ref: '#55', reason: 'owner resumed', internalized: 'no', source: 'owner', kind: 'resume' }),
+  ].join('\n') + '\n';
+  const io = memoryIo({
+    [join(stateDir, 'interventions.jsonl')]: ivJsonl,
+  });
+  const sources = await collect(io, proj, { projectDir: proj });
+  assert.equal(sources.interventions.asOf, Date.parse(t2));
+  assert.equal(sources.interventions.events.length, 2);
+  assert.equal(sources.interventions.events[0].kind, 'decision');
+  assert.equal(sources.interventions.events[0].eventKind, 'pause');
+  assert.equal(sources.interventions.events[1].eventKind, 'resume');
+
+  assert.equal(await main(['--daily', '--project-dir', proj, '--now', NOW], io), 0);
+  const row = JSON.parse(io.files[join(stateDir, 'bench.jsonl')]);
+  assert.equal(row.sources.interventions, t2);
+  assert.equal(row.ids.U1.measurable, true);
+  assert.equal(row.ids.D1.measurable, true);
+  assert.equal(row.ids.D1.value, 2);
+});
+
+test('collect prefers interventions.jsonl over interventions.tsv when both exist', async () => {
+  const proj = '/fixture/v2-iv-both';
+  const stateDir = join(proj, 'state');
+  const jsonlAt = '2026-11-16T23:00:00.000Z';
+  const io = memoryIo({
+    [join(stateDir, 'interventions.jsonl')]: JSON.stringify({
+      v: 1, id: 'iv:new', at: jsonlAt, category: 'liveness', ref: '#99', reason: 'ci red', internalized: 'no', source: 'self', kind: 'pause',
+    }) + '\n',
+    [join(stateDir, 'interventions.tsv')]: INTERVENTIONS,
+  });
+  const sources = await collect(io, proj, { projectDir: proj });
+  assert.equal(sources.interventions.asOf, Date.parse(jsonlAt));
+  assert.deepEqual(sources.interventions.events.map((e) => [e.kind, e.ref]), [['liveness', '#99']]);
+});

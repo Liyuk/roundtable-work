@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { stripHtmlComments } from './intake.ts';
 import { createHarness, quotaDecision, runWithPolicy, type HarnessAdapter, type HarnessOutcome } from './harness.ts';
 import type { ProjectConfig } from './project-config.ts';
-import { appendRunReceipt, resolveSupervisorForSlug, writePendingPin, type LaneState, type ProjectState, type RunReceipt } from './registry.ts';
+import { appendRunReceipt, projectDir, resolveSupervisorForSlug, writePendingPin, type LaneState, type ProjectState, type RunReceipt } from './registry.ts';
+import { recordIntervention } from './lib/interventions.mjs';
 import { clipRedacted, diffHasSecret, failureSignature, failureSignatureLine, oneLine, redactDiff } from './redact.ts';
 import { assertLanePush } from './git-github.ts';
 import { settleAsks } from './ask.ts';
@@ -266,6 +267,8 @@ async function block(
   inbox?: SupervisorInbox,
   slug?: string,
   now?: number,
+  stateDir?: string,
+  category: 'liveness' | 'decision' = 'liveness',
 ): Promise<void> {
   const issue = lane.issue;
   const title = lane.title;
@@ -285,6 +288,18 @@ async function block(
       reason: oneLine(reason),
       createdAt: now != null ? new Date(now).toISOString() : undefined,
     });
+    if (stateDir) {
+      recordIntervention({
+        stateDir,
+        category,
+        ref: `#${issue}`,
+        reason,
+        source: 'self',
+        kind: 'pause',
+        internalized: 'no',
+        at: now != null ? new Date(now).toISOString() : undefined,
+      });
+    }
   }
   lane.issue = null;
   lane.title = '';
@@ -492,7 +507,10 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
   const log = (line: string) => deps.log?.(oneLine(line));
   const { config, forge, git, state } = deps;
   const inbox = await resolveCycleInbox(deps);
-  const blockLane = (lane: LaneState, reason: string) => block(forge, lane, reason, inbox, deps.slug, nowMs());
+  const interventionStateDir = deps.home && deps.slug ? join(projectDir(deps.home, deps.slug), 'state') : undefined;
+  const blockLane = (lane: LaneState, reason: string, category: 'liveness' | 'decision' = 'liveness') => (
+    block(forge, lane, reason, inbox, deps.slug, nowMs(), interventionStateDir, category)
+  );
   let saving: Promise<void> = Promise.resolve();
   const save = () => {
     saving = saving.then(() => deps.save());
@@ -903,7 +921,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     if (diffHasSecret(diff)) {
       const { sig, repeated } = recordCheckFailure(lane, 'pr', 'secret-scan', 'secret scan refused the diff');
       if (lane.fixRound >= config.maxFixRounds) {
-        await blockLane(lane, 'secret scan refused the diff');
+        await blockLane(lane, 'secret scan refused the diff', 'decision');
         return 'stop';
       }
       if (repeated) {
@@ -1158,23 +1176,23 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
         outcome.result.status !== 'ok' ? outcome.result.status : 'block',
         outcome.result.evidence.join('\n') || reason,
       );
-      await blockLane(lane, reason);
+      await blockLane(lane, reason, 'decision');
       return 'stop';
     }
     if (isEmptyReject(outcome)) {
       recordFailure(lane, 'review', 'empty-reject', 'reviewer rejected without evidence');
-      await blockLane(lane, 'reviewer rejected without evidence');
+      await blockLane(lane, 'reviewer rejected without evidence', 'decision');
       return 'stop';
     }
     if (isEmptyPass(outcome)) {
       recordFailure(lane, 'review', 'empty-pass', 'reviewer passed without evidence');
-      await blockLane(lane, 'reviewer passed without evidence');
+      await blockLane(lane, 'reviewer passed without evidence', 'decision');
       return 'stop';
     }
     if (outcome.result.verdict !== 'pass' || (lane.writerRunId && outcome.result.runId === lane.writerRunId)) {
       recordFailure(lane, 'review', 'review-reject', outcome.result.evidence.join('\n') || 'review rejected');
       if (lane.fixRound >= config.maxFixRounds) {
-        await blockLane(lane, 'review rejected after 3 fixer rounds');
+        await blockLane(lane, 'review rejected after 3 fixer rounds', 'decision');
         return 'stop';
       }
       lane.fixRound += 1;
