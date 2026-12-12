@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 
 import { createHarness, type HarnessAdapter } from './harness.ts';
 import { checksPhase, laneBranch, listedPaths, type IssueCard, type LaneForge } from './lanes.ts';
+import { recordIntervention } from './lib/interventions.mjs';
 import { loadGlobalConfig, loadProjectConfig, resolveSupervisorRole, type RoleConfig } from './project-config.ts';
 import {
   assertSafeSupervisorName,
@@ -1683,6 +1684,7 @@ async function applySessionDecision(
     } catch {
       continue;
     }
+    let projectApplied = false;
     if (resolved) {
       const outcome = await applyInboxResolutions({
         inbox,
@@ -1690,11 +1692,24 @@ async function applySessionDecision(
         slug: project.slug,
         now,
       });
-      if (outcome.resumed.includes(action.issue) || outcome.blocked.includes(action.issue)) applied = true;
+      projectApplied = outcome.resumed.includes(action.issue) || outcome.blocked.includes(action.issue);
     } else if (action.type === 'unblock') {
-      applied = await mirrorUnblock(forge, action) || applied;
+      projectApplied = await mirrorUnblock(forge, action);
     } else {
-      applied = await mirrorBlock(forge, action) || applied;
+      projectApplied = await mirrorBlock(forge, action);
+    }
+    if (projectApplied) {
+      applied = true;
+      recordIntervention({
+        stateDir: join(projectDir(home, project.slug), 'state'),
+        category: 'decision',
+        ref: `#${action.issue}`,
+        reason: action.reply,
+        source: interventionSource(action.by),
+        kind: action.type === 'unblock' ? 'resume' : 'pause',
+        internalized: 'no',
+        at: new Date(now).toISOString(),
+      });
     }
   }
   if (!applied && !resolved) {
@@ -1717,6 +1732,13 @@ async function applySessionDecision(
     },
   }], input.onNote);
   return {};
+}
+
+function interventionSource(by: string): 'owner' | 'external' | 'self' {
+  const normalized = by.trim().toLowerCase();
+  if (normalized === 'self') return 'self';
+  if (normalized === 'external') return 'external';
+  return 'owner';
 }
 
 async function mirrorUnblock(forge: LaneForge, action: Extract<SupervisorAction, { type: 'unblock' }>): Promise<boolean> {

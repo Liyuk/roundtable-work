@@ -56,6 +56,33 @@ export function readInterventions(text) {
   });
 }
 
+// JSONL intervention rows (docs/autonomy-benchmark.md section 9):
+//   { v, id, at, category, ref, reason, internalized, source, kind?, followUp? }
+// Maps `category` into `kind` (what metrics-u / metrics-d expect) and preserves the
+// original pause/resume `kind` as `eventKind` when present.
+export function readInterventionsJsonl(text) {
+  return readRows(text, (raw) => {
+    let row;
+    try {
+      row = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    const ms = Date.parse(row?.at);
+    if (!Number.isFinite(ms) || !row.category || !row.ref) return null;
+    return {
+      at: new Date(ms).toISOString(),
+      kind: row.category,
+      ref: row.ref,
+      ...(row.source !== undefined ? { source: row.source } : {}),
+      ...(row.reason !== undefined ? { reason: row.reason } : {}),
+      ...(row.internalized !== undefined ? { internalized: row.internalized } : {}),
+      ...(row.kind !== undefined ? { eventKind: row.kind } : {}),
+      ...(row.id !== undefined ? { id: row.id } : {}),
+    };
+  });
+}
+
 export function readMerges(text) {
   return readRows(text, (raw) => {
     const [stamp, ref] = raw.split('\t');

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readInterventions, readJsonRows, readMerges, readRunsUsage } from '../scripts/rt-bench/sources.mjs';
+import { readInterventions, readInterventionsJsonl, readJsonRows, readMerges, readRunsUsage } from '../scripts/rt-bench/sources.mjs';
 
 // Layouts are defined in the header of scripts/rt-bench/sources.mjs. Expected instants are literals
 // worked out by hand from the US Pacific rules (PST UTC-8, PDT UTC-7) and UTC+8 for CST.
@@ -132,4 +132,37 @@ test('readRunsUsage derives usage rows from runs.jsonl and skips tokens: null ro
     ],
   );
   assert.equal(lastSeen, '2026-12-11T13:15:00.000Z');
+});
+
+test('readInterventionsJsonl maps category to kind, preserves eventKind, and counts malformed rows', () => {
+  const text = [
+    JSON.stringify({
+      v: 1, id: 'iv:1', at: '2026-11-15T18:00:00.000Z', category: 'decision', ref: '#391',
+      reason: 'owner blocked', internalized: 'no', source: 'owner', kind: 'pause',
+    }),
+    JSON.stringify({
+      v: 1, id: 'iv:2', at: '2026-11-16T02:00:00+00:00', category: 'liveness', ref: '#400',
+      reason: 'CI stayed red', internalized: 'no', source: 'self', kind: 'pause',
+    }),
+    JSON.stringify({
+      v: 1, id: 'iv:3', at: '2026-11-16T04:00:00.000Z', category: 'decision', ref: '#391',
+      reason: 'owner unblocked', internalized: 'no', source: 'owner', kind: 'resume',
+    }),
+    'not json',
+    JSON.stringify({ at: '2026-11-16T05:00:00.000Z', ref: '#1' }), // missing category
+    JSON.stringify({ at: '2026-11-16T05:00:00.000Z', category: 'decision' }), // missing ref
+    JSON.stringify({ category: 'decision', ref: '#2' }), // missing at
+    '',
+  ].join('\n');
+  const { events, malformed, lastSeen } = readInterventionsJsonl(text);
+  assert.equal(malformed, 4);
+  assert.equal(lastSeen, '2026-11-16T04:00:00.000Z');
+  assert.deepEqual(
+    events.map(({ at, kind, ref, source, eventKind, id }) => ({ at, kind, ref, source, eventKind, id })),
+    [
+      { at: '2026-11-15T18:00:00.000Z', kind: 'decision', ref: '#391', source: 'owner', eventKind: 'pause', id: 'iv:1' },
+      { at: '2026-11-16T02:00:00.000Z', kind: 'liveness', ref: '#400', source: 'self', eventKind: 'pause', id: 'iv:2' },
+      { at: '2026-11-16T04:00:00.000Z', kind: 'decision', ref: '#391', source: 'owner', eventKind: 'resume', id: 'iv:3' },
+    ],
+  );
 });

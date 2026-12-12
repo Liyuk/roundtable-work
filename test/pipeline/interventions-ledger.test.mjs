@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { runLaneCycle } from '../../runtime/lanes.ts';
+import { defaultProjectConfig } from '../../runtime/project-config.ts';
+import { addProject, emptyState, projectDir } from '../../runtime/registry.ts';
+import { executeSupervisorActions } from '../../runtime/supervisor-control.ts';
+import { collect } from '../../scripts/rt-bench.mjs';
+
+const realIo = {
+  async readText(path) {
+    try {
+      return await readFile(path, 'utf8');
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return null;
+      throw err;
+    }
+  },
+};
+
+function makeForge(issues = [], extra = {}) {
+  return {
+    listIssues: async () => issues,
+    addLabels: async () => {},
+    removeLabels: async () => {},
+    comment: async () => {},
+    listComments: async () => [],
+    closeIssue: async () => {},
+    findPull: async () => null,
+    openPull: async () => ({ number: 1 }),
+    checks: async () => [],
+    failedLog: async () => '',
+    merge: async () => {},
+    defaultBranch: async () => 'main',
+    defaultHead: async () => 'abc123',
+    createIssue: async () => ({ number: 1 }),
+    diff: async () => '',
+    ...extra,
+  };
+}
+
+function makeGit() {
+  return {
+    ensureWorktree: async () => '/tmp/wt',
+    head: async () => 'headsha',
+    ahead: async () => false,
+    changedFiles: async () => [],
+    commitAll: async () => 'headsha',
+    diff: async () => '',
+    pushLane: async () => {},
+    updateFromDefault: async () => ({ status: 'clean', head: 'headsha' }),
+    status: async () => ({ dirty: [], stat: '' }),
+  };
+}
+
+function readLedger(path) {
+  return readFileSync(path, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+}
+
+test('blockLane appends a pause row with ref #<n> and source self to interventions.jsonl', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-iv-lane-'));
+  try {
+    const slug = 'acme__lane';
+    const dir = projectDir(home, slug);
+    const ivPath = join(dir, 'state', 'interventions.jsonl');
+    const t0 = Date.parse('2026-12-11T20:00:00.000Z');
+    const state = emptyState(1);
+    const lane = state.lanes[0];
+    lane.issue = 42;
+    lane.title = 'Fix flaky check';
+    lane.stage = 'ci-wait';
+    lane.pr = 100;
+    lane.head = 'headsha';
+    lane.fixRound = 3;
+    const config = defaultProjectConfig('acme__lane', 'main');
+    config.requiredChecks = ['ci'];
+    config.maxFixRounds = 3;
+
+    await runLaneCycle({
+      home,
+      slug,
+      config,
+      state,
+      save: async () => {},
+      now: () => t0,
+      git: makeGit(),
+      spawn: () => { throw new Error('unexpected spawn'); },
+      forge: makeForge(
+        [{ number: 42, title: 'Fix flaky check', body: '', labels: ['rt:go', 'rt:wip'], state: 'open' }],
+        {
+          findPull: async () => ({ number: 100, headSha: 'headsha', state: 'open', draft: false }),
+          checks: async () => [{ name: 'ci', status: 'completed', conclusion: 'failure', runId: '1' }],
+          failedLog: async () => 'FAIL test/example.test.mjs',
+        },
+      ),
+    });
+
+    assert.equal(existsSync(ivPath), true);
+    const rows = readLedger(ivPath);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].v, 1);
+    assert.equal(rows[0].at, '2026-12-11T20:00:00.000Z');
+    assert.equal(rows[0].ref, '#42');
+    assert.equal(rows[0].kind, 'pause');
+    assert.equal(rows[0].source, 'self');
+    assert.equal(rows[0].category, 'liveness');
+    assert.equal(rows[0].internalized, 'no');
+    assert.match(rows[0].reason, /CI stayed red/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('supervisor block and unblock append pause/resume rows readable by rt-bench collect', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-iv-sup-'));
+  const checkout = mkdtempSync(join(tmpdir(), 'rt-iv-repo-'));
+  try {
+    const slug = 'acme__sup';
+    await addProject(home, { slug, owner: 'acme', repo: 'sup', checkout });
+    const dir = projectDir(home, slug);
+    const ivPath = join(dir, 'state', 'interventions.jsonl');
+
+    let issueLabels = ['rt:go', 'rt:wip'];
+    const forge = makeForge(
+      [{ number: 77, title: 'Needs decision', body: '', labels: issueLabels, state: 'open' }],
+      {
+        listIssues: async () => [{ number: 77, title: 'Needs decision', body: '', labels: [...issueLabels], state: 'open' }],
+        addLabels: async (_issue, labels) => {
+          for (const l of labels) if (!issueLabels.includes(l)) issueLabels.push(l);
+        },
+        removeLabels: async (_issue, labels) => {
+          issueLabels = issueLabels.filter((l) => !labels.includes(l));
+        },
+      },
+    );
+
+    const t1 = Date.parse('2026-12-11T21:00:00.000Z');
+    await executeSupervisorActions(
+      [{ type: 'block', issue: 77, project: slug, reply: 'wait for schema from /Users/alice/secret', by: 'owner' }],
+      { home, now: () => t1, openForge: async () => forge },
+    );
+
+    const t2 = Date.parse('2026-12-11T22:00:00.000Z');
+    await executeSupervisorActions(
+      [{ type: 'unblock', issue: 77, project: slug, reply: 'schema agreed, proceed', by: 'external' }],
+      { home, now: () => t2, openForge: async () => forge },
+    );
+
+    const rows = readLedger(ivPath);
+    assert.equal(rows.length, 2);
+
+    assert.equal(rows[0].at, '2026-12-11T21:00:00.000Z');
+    assert.equal(rows[0].category, 'decision');
+    assert.equal(rows[0].ref, '#77');
+    assert.equal(rows[0].kind, 'pause');
+    assert.equal(rows[0].source, 'owner');
+    assert.equal(rows[0].reason.includes('/Users/'), false);
+
+    assert.equal(rows[1].at, '2026-12-11T22:00:00.000Z');
+    assert.equal(rows[1].category, 'decision');
+    assert.equal(rows[1].ref, '#77');
+    assert.equal(rows[1].kind, 'resume');
+    assert.equal(rows[1].source, 'external');
+    assert.equal(rows[1].reason, 'schema agreed, proceed');
+
+    const sources = await collect(realIo, checkout, { projectDir: dir });
+    assert.equal(sources.interventions.asOf, t2);
+    assert.equal(sources.interventions.events.length, 2);
+    assert.deepEqual(
+      sources.interventions.events.map((e) => [e.kind, e.eventKind, e.ref, e.source]),
+      [
+        ['decision', 'pause', '#77', 'owner'],
+        ['decision', 'resume', '#77', 'external'],
+      ],
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(checkout, { recursive: true, force: true });
+  }
+});
