@@ -1,5 +1,5 @@
 // rt-bench GitHub source reader. Fetches issues and merged PRs via `gh` (execFile, no shell)
-// and normalizes them to the shape expected by metrics-li.mjs, metrics-l-self.mjs, metrics-q.mjs and metrics-cost.mjs.
+// and normalizes them to the shape expected by metrics-li.mjs, metrics-l-self.mjs, metrics-q.mjs, metrics-d.mjs and metrics-cost.mjs.
 import { execFile } from 'node:child_process';
 import { basename } from 'node:path';
 import { promisify } from 'node:util';
@@ -44,11 +44,20 @@ function normalizeIssue(issue) {
   };
 }
 
+function normalizeAuthor(author) {
+  return {
+    login: typeof author?.login === 'string' ? author.login : null,
+    isBot: author?.is_bot === true || author?.isBot === true,
+  };
+}
+
 function normalizePr(pr) {
   return {
     number: pr.number,
     title: typeof pr.title === 'string' ? pr.title : '',
     mergedAt: pr.mergedAt ?? null,
+    headRefName: typeof pr.headRefName === 'string' ? pr.headRefName : null,
+    author: normalizeAuthor(pr.author),
     closes: Array.isArray(pr.closingIssuesReferences)
       ? pr.closingIssuesReferences
         .map((r) => (typeof r === 'number' ? r : r?.number))
@@ -58,13 +67,38 @@ function normalizePr(pr) {
   };
 }
 
+function classifyMergeBy(pr) {
+  if (typeof pr.headRefName === 'string' && pr.headRefName.startsWith('rt/')) return 'loop';
+  const login = typeof pr.author?.login === 'string' ? pr.author.login : '';
+  if (pr.author?.isBot === true || pr.author?.is_bot === true || login.endsWith('[bot]')) return 'bot';
+  return 'human';
+}
+
+export function mergesFromGitHub(github) {
+  const prs = Array.isArray(github?.prs) ? github.prs : [];
+  const events = [];
+  for (const pr of prs) {
+    if (pr?.mergedAt == null) continue;
+    const event = {
+      at: pr.mergedAt,
+      pr: pr.number,
+      by: classifyMergeBy(pr),
+    };
+    if (pr.revertOf !== undefined) {
+      event.revertOf = pr.revertOf;
+    }
+    events.push(event);
+  }
+  return { asOf: github?.asOf, events };
+}
+
 export async function readGitHub({ repo, run = runGh, now = () => Date.now() } = {}) {
   if (typeof repo !== 'string' || !REPO_RE.test(repo)) {
     throw new TypeError(`Invalid repo: ${repo}`);
   }
   const [rawIssues, rawPrs] = await Promise.all([
     run(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', '1000', '--json', 'number,createdAt,closedAt,labels,body']),
-    run(['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', '1000', '--json', 'number,title,mergedAt,closingIssuesReferences,body']),
+    run(['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', '1000', '--json', 'number,title,mergedAt,closingIssuesReferences,body,headRefName,author']),
   ]);
   if (!Array.isArray(rawIssues) || !Array.isArray(rawPrs)) {
     throw new TypeError('Invalid GitHub response: expected arrays');

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { deriveRepo, readGitHub } from '../scripts/rt-bench/github.mjs';
+import { deriveRepo, mergesFromGitHub, readGitHub } from '../scripts/rt-bench/github.mjs';
 import { computeC } from '../scripts/rt-bench/metrics-cost.mjs';
 import { collect, main } from '../scripts/rt-bench.mjs';
 
@@ -52,6 +52,8 @@ const FIXTURE_PRS = [
     number: 20,
     title: 'Fix issue 10',
     mergedAt: '2026-11-16T10:00:00Z',
+    headRefName: 'rt/issue-10',
+    author: { login: 'loop-agent', is_bot: false },
     closingIssuesReferences: [{ number: 10 }],
     body: 'Closes #10',
   },
@@ -59,6 +61,8 @@ const FIXTURE_PRS = [
     number: 21,
     title: 'Revert "Bad change"',
     mergedAt: '2026-11-16T11:00:00Z',
+    headRefName: 'fix/revert-19',
+    author: { login: 'octocat', is_bot: false },
     closingIssuesReferences: [],
     body: 'Some context\nRevert of #19\n',
   },
@@ -66,6 +70,8 @@ const FIXTURE_PRS = [
     number: 22,
     title: 'Roll back #18',
     mergedAt: '2026-11-16T12:00:00Z',
+    headRefName: null,
+    author: { login: 'dependabot[bot]', is_bot: true },
     closingIssuesReferences: [{ number: 11 }],
     body: 'revertOf: #18',
   },
@@ -99,7 +105,7 @@ test('readGitHub calls fixed gh commands and normalizes issues and PRs', async (
 
   assert.deepEqual(calls, [
     ['issue', 'list', '--repo', 'acme/widget', '--state', 'all', '--limit', '1000', '--json', 'number,createdAt,closedAt,labels,body'],
-    ['pr', 'list', '--repo', 'acme/widget', '--state', 'merged', '--limit', '1000', '--json', 'number,title,mergedAt,closingIssuesReferences,body'],
+    ['pr', 'list', '--repo', 'acme/widget', '--state', 'merged', '--limit', '1000', '--json', 'number,title,mergedAt,closingIssuesReferences,body,headRefName,author'],
   ]);
   assert.equal(result.asOf, NOW);
   assert.deepEqual(result.issues, [
@@ -107,10 +113,54 @@ test('readGitHub calls fixed gh commands and normalizes issues and PRs', async (
     { number: 11, createdAt: '2026-11-15T12:00:00Z', closedAt: null, labels: [], body: '' },
   ]);
   assert.deepEqual(result.prs, [
-    { number: 20, title: 'Fix issue 10', mergedAt: '2026-11-16T10:00:00Z', closes: [10], revertOf: undefined },
-    { number: 21, title: 'Revert "Bad change"', mergedAt: '2026-11-16T11:00:00Z', closes: [], revertOf: 19 },
-    { number: 22, title: 'Roll back #18', mergedAt: '2026-11-16T12:00:00Z', closes: [11], revertOf: 18 },
+    { number: 20, title: 'Fix issue 10', mergedAt: '2026-11-16T10:00:00Z', headRefName: 'rt/issue-10', author: { login: 'loop-agent', isBot: false }, closes: [10], revertOf: undefined },
+    { number: 21, title: 'Revert "Bad change"', mergedAt: '2026-11-16T11:00:00Z', headRefName: 'fix/revert-19', author: { login: 'octocat', isBot: false }, closes: [], revertOf: 19 },
+    { number: 22, title: 'Roll back #18', mergedAt: '2026-11-16T12:00:00Z', headRefName: null, author: { login: 'dependabot[bot]', isBot: true }, closes: [11], revertOf: 18 },
   ]);
+});
+
+test('readGitHub normalizes missing headRefName and author fields', async () => {
+  const prs = [
+    { number: 30, title: 'No branch or author', mergedAt: '2026-11-16T13:00:00Z' },
+    { number: 31, title: 'CamelCase isBot', mergedAt: '2026-11-16T14:00:00Z', headRefName: 'deps/bump', author: { isBot: true } },
+  ];
+  const result = await readGitHub({
+    repo: 'acme/widget',
+    run: fakeRunner([], prs),
+    now: () => NOW,
+  });
+  assert.deepEqual(result.prs, [
+    { number: 30, title: 'No branch or author', mergedAt: '2026-11-16T13:00:00Z', headRefName: null, author: { login: null, isBot: false }, closes: [], revertOf: undefined },
+    { number: 31, title: 'CamelCase isBot', mergedAt: '2026-11-16T14:00:00Z', headRefName: 'deps/bump', author: { login: null, isBot: true }, closes: [], revertOf: undefined },
+  ]);
+});
+
+test('mergesFromGitHub classifies loop, bot, and human merges, skips unmerged PRs, and preserves revertOf', () => {
+  const github = {
+    asOf: NOW,
+    prs: [
+      { number: 40, mergedAt: '2026-11-16T10:00:00Z', headRefName: 'rt/40-fix', author: { login: 'bot[bot]', isBot: true }, revertOf: undefined },
+      { number: 41, mergedAt: '2026-11-16T11:00:00Z', headRefName: 'deps/foo', author: { login: 'renovate', isBot: true }, revertOf: undefined },
+      { number: 42, mergedAt: '2026-11-16T12:00:00Z', headRefName: 'deps/bar', author: { login: 'dependabot[bot]', isBot: false }, revertOf: 39 },
+      { number: 43, mergedAt: '2026-11-16T13:00:00Z', headRefName: 'feat/human', author: { login: 'alice', isBot: false }, revertOf: 40 },
+      { number: 44, mergedAt: '2026-11-16T14:00:00Z', headRefName: null, author: { login: null, isBot: false } },
+      { number: 45, mergedAt: null, headRefName: 'rt/45-open', author: { login: 'alice', isBot: false } },
+    ],
+  };
+
+  const merges = mergesFromGitHub(github);
+  assert.deepEqual(merges, {
+    asOf: NOW,
+    events: [
+      { at: '2026-11-16T10:00:00Z', pr: 40, by: 'loop' },
+      { at: '2026-11-16T11:00:00Z', pr: 41, by: 'bot' },
+      { at: '2026-11-16T12:00:00Z', pr: 42, by: 'bot', revertOf: 39 },
+      { at: '2026-11-16T13:00:00Z', pr: 43, by: 'human', revertOf: 40 },
+      { at: '2026-11-16T14:00:00Z', pr: 44, by: 'human' },
+    ],
+  });
+  assert.equal('revertOf' in merges.events[0], false);
+  assert.deepEqual(mergesFromGitHub(undefined), { asOf: undefined, events: [] });
 });
 
 test('collect populates github source and computeC returns measurable C1 and C2', async () => {
