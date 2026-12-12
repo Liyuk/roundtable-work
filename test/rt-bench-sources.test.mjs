@@ -1,6 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readInterventions, readInterventionsJsonl, readJsonRows, readMerges, readRunsUsage } from '../scripts/rt-bench/sources.mjs';
+import {
+  OUTCOME_KINDS,
+  VETO_KINDS,
+  formatOutcomeRow,
+  formatSchedGap,
+  formatSchedSpawn,
+  formatSchedStage,
+  formatSchedStart,
+  formatVetoRow,
+  readInterventions,
+  readInterventionsJsonl,
+  readJsonRows,
+  readMerges,
+  readOutcomesJsonl,
+  readRunsStages,
+  readRunsUsage,
+  readVetoJsonl,
+} from '../scripts/rt-bench/sources.mjs';
+import { readSchedLog } from '../scripts/rt-bench/sched-log.mjs';
+import { appendOutcome, appendSchedGap, appendSchedSpawn, appendSchedStage, appendSchedStart, appendVeto, collect, runBench } from '../scripts/rt-bench.mjs';
 
 // Layouts are defined in the header of scripts/rt-bench/sources.mjs. Expected instants are literals
 // worked out by hand from the US Pacific rules (PST UTC-8, PDT UTC-7) and UTC+8 for CST.
@@ -165,4 +184,136 @@ test('readInterventionsJsonl maps category to kind, preserves eventKind, and cou
       { at: '2026-11-16T04:00:00.000Z', kind: 'decision', ref: '#391', source: 'owner', eventKind: 'resume', id: 'iv:3' },
     ],
   );
+});
+
+test('sched.log formatters emit lines parsed cleanly by readSchedLog', () => {
+  const lines = [
+    formatSchedStart({ at: '2026-12-12T10:00:00.000Z', pid: 101, by: 'unit', reason: 'boot', prevExit: 0 }),
+    formatSchedStart({ at: '2026-12-12T11:00:00.000Z', pid: 102, by: 'manual' }),
+    formatSchedGap({ at: '2026-12-12T11:10:00.000Z', seconds: 90 }),
+    formatSchedSpawn({ at: '2026-12-12T11:11:00.000Z', worker: 1055, slot: 1 }),
+    formatSchedStage({ at: '2026-12-12T11:15:00.000Z', worker: 1055, rc: 124, finalState: 'timeout' }),
+    formatSchedStage({ at: '2026-12-12T11:20:00.000Z', worker: 1056, rc: -15 }),
+  ];
+  const parsed = readSchedLog(lines.join('\n'));
+  assert.equal(parsed.malformed, 0);
+  assert.equal(parsed.lastSeen, '2026-12-12T11:20:00.000Z');
+  assert.deepEqual(parsed.events.map((e) => e.kind), ['start', 'start', 'gap', 'spawn', 'stage', 'stage']);
+  assert.deepEqual(parsed.events.filter((e) => e.kind === 'start').map((e) => [e.pid, e.by]), [[101, 'first'], [102, 'manual']]);
+  assert.equal(parsed.events[2].seconds, 90);
+  assert.equal(parsed.events[2].resumedAt, '2026-12-12T11:10:00.000Z');
+  assert.deepEqual(parsed.events.filter((e) => e.kind === 'stage').map((e) => [e.worker, e.rc, e.finalState]), [
+    [1055, 124, 'timeout'],
+    [1056, -15, null],
+  ]);
+  assert.throws(() => formatSchedStart({ at: '2026-12-12T10:00:00Z', pid: 0 }), TypeError);
+  assert.throws(() => formatSchedStart({ at: '2026-12-12T10:00:00Z', pid: 1, by: 'bot' }), TypeError);
+  assert.throws(() => formatSchedStage({ at: '2026-12-12T10:00:00Z', worker: -1, rc: 0 }), TypeError);
+});
+
+test('formatVetoRow and readVetoJsonl cover all closed veto kinds and reject unknown kinds', () => {
+  const rows = VETO_KINDS.map((kind, i) => formatVetoRow({
+    at: `2026-12-12T1${i}:00:00.000Z`,
+    kind,
+    ref: `#${100 + i}`,
+    reason: `reason\nfor ${kind}`,
+  }));
+  const text = [...rows, JSON.stringify({ v: 1, at: '2026-12-12T15:00:00Z', kind: 'other', ref: '#1', reason: 'ignored' }), 'bad json'].join('\n');
+  const parsed = readVetoJsonl(text);
+  assert.equal(parsed.malformed, 2);
+  assert.deepEqual(parsed.events.map((e) => e.kind), VETO_KINDS);
+  assert.equal(parsed.events[0].reason, 'reason for scope-violation');
+  assert.equal(parsed.lastSeen, '2026-12-12T13:00:00.000Z');
+  assert.throws(() => formatVetoRow({ at: '2026-12-12T10:00:00Z', kind: 'nope', ref: '#1', reason: 'x' }), TypeError);
+});
+
+test('formatOutcomeRow and readOutcomesJsonl cover rework and revert and count malformed rows', () => {
+  const rows = OUTCOME_KINDS.map((kind, i) => formatOutcomeRow({
+    at: `2026-12-12T1${i}:30:00.000Z`,
+    pr: 200 + i,
+    kind,
+    issue: 1055,
+    reason: 'follow-up fix',
+  }));
+  const text = [...rows, JSON.stringify({ at: '2026-12-12T15:00:00Z', pr: 1, kind: 'merged' }), JSON.stringify({ at: '2026-12-12T15:00:00Z', pr: 0, kind: 'rework' }), 'not json'].join('\n');
+  const parsed = readOutcomesJsonl(text);
+  assert.equal(parsed.malformed, 3);
+  assert.deepEqual(parsed.events.map((e) => [e.pr, e.kind, e.issue]), [[200, 'rework', 1055], [201, 'revert', 1055]]);
+  assert.equal(parsed.lastSeen, '2026-12-12T11:30:00.000Z');
+  assert.throws(() => formatOutcomeRow({ at: '2026-12-12T10:00:00Z', pr: 1, kind: 'ok' }), TypeError);
+  assert.throws(() => formatOutcomeRow({ at: '2026-12-12T10:00:00Z', pr: -5, kind: 'revert' }), TypeError);
+});
+
+test('readRunsStages derives U5 stage events from runs.jsonl statuses', () => {
+  const text = [
+    JSON.stringify({ at: '2026-12-12T10:00:00Z', issue: 1, status: 'ok' }),
+    JSON.stringify({ at: '2026-12-12T10:01:00Z', issue: 2, status: 'timeout' }),
+    JSON.stringify({ at: '2026-12-12T10:02:00Z', issue: 3, status: 'killed' }),
+    JSON.stringify({ at: '2026-12-12T10:03:00Z', issue: 4, status: 'error', checkExit: 2 }),
+    JSON.stringify({ at: '2026-12-12T10:04:00Z', issue: 5, status: 'error' }),
+    'not json',
+  ].join('\n');
+  const parsed = readRunsStages(text);
+  assert.equal(parsed.malformed, 1);
+  assert.deepEqual(parsed.events.map((e) => [e.worker, e.rc, e.finalState]), [
+    [1, 0, 'ok'],
+    [2, 124, 'timeout'],
+    [3, -15, 'killed'],
+    [4, 2, 'error'],
+    [5, 1, 'error'],
+  ]);
+});
+
+test('append helpers write ledgers parsed by collect and scored by runBench', async () => {
+  const files = {};
+  const io = {
+    async readText(path) { return path in files ? files[path] : null; },
+    async appendText(path, text) { files[path] = (files[path] ?? '') + text; },
+  };
+  const proj = '/fixture/v2-writers';
+  const stateDir = `${proj}/state`;
+  await appendSchedStart(stateDir, { at: '2026-11-16T20:00:00Z', pid: 10, by: 'unit' }, io);
+  await appendSchedStart(stateDir, { at: '2026-11-16T21:00:00Z', pid: 11, by: 'manual' }, io);
+  await appendSchedGap(stateDir, { at: '2026-11-16T21:30:00Z', seconds: 120 }, io);
+  await appendSchedSpawn(stateDir, { at: '2026-11-16T21:35:00Z', worker: 1055, slot: 1 }, io);
+  await appendSchedStage(stateDir, { at: '2026-11-16T22:00:00Z', worker: 1055, rc: 124, finalState: 'timeout' }, io);
+  await appendVeto(stateDir, { at: '2026-11-16T22:10:00Z', kind: 'scope-violation', ref: '#1055', reason: 'out of scope' }, io);
+  await appendOutcome(stateDir, { at: '2026-11-16T22:20:00Z', pr: 99, kind: 'rework' }, io);
+  await io.appendText(`${stateDir}/interventions.jsonl`, JSON.stringify({
+    v: 1, id: 'iv:self1', at: '2026-11-16T22:30:00Z', category: 'liveness', ref: '#1055', reason: 'self check', internalized: 'yes', source: 'self',
+  }) + '\n');
+
+  const sources = await collect(io, proj, { projectDir: proj, noGithub: true });
+  assert.equal(sources.schedStarts.events.length, 2);
+  assert.equal(sources.schedGaps.events.length, 1);
+  assert.equal(sources.stages.events.length, 1);
+  assert.equal(sources.vetoes.events.length, 1);
+  assert.equal(sources.outcomes.events.length, 1);
+  assert.equal(sources.self.events.length, 1);
+
+  const { results } = runBench(sources, Date.parse('2026-11-17T00:00:00Z'));
+  const byId = Object.fromEntries(results.map((r) => [r.id, r]));
+  for (const id of ['U1', 'U2', 'U3', 'U4', 'U5', 'U6']) {
+    assert.equal(byId[id].measurable, true, `${id} should be measurable`);
+  }
+  assert.equal(byId.U3.value, 1);
+  assert.equal(byId.U5.value, 1);
+  assert.equal(byId.U6.value, 1);
+});
+
+test('collect falls back to runs.jsonl for U5 stages when sched.log is absent', async () => {
+  const proj = '/fixture/v2-runs-stages';
+  const files = {
+    [`${proj}/logs/runs.jsonl`]: [
+      JSON.stringify({ at: '2026-11-16T22:00:00Z', issue: 1055, role: 'implementer', status: 'timeout', tokens: { input: 10, output: 5 } }),
+      JSON.stringify({ at: '2026-11-16T22:05:00Z', issue: 1055, role: 'local-check', status: 'ok', tokens: null, checkExit: 0 }),
+    ].join('\n') + '\n',
+  };
+  const io = { async readText(path) { return path in files ? files[path] : null; } };
+  const sources = await collect(io, proj, { projectDir: proj, noGithub: true });
+  assert.equal(sources.stages.events.length, 2);
+  const { results } = runBench(sources, Date.parse('2026-11-17T00:00:00Z'));
+  const u5 = results.find((r) => r.id === 'U5');
+  assert.equal(u5.measurable, true);
+  assert.equal(u5.value, 1);
 });
