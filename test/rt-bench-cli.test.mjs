@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { collect, main, snapshot, summaryTable } from '../scripts/rt-bench.mjs';
+import { collect, main, runBench, snapshot, summaryTable } from '../scripts/rt-bench.mjs';
 
 // Fixture window: production start 2026-11-11T08:00Z, NOW 2026-11-17T00:00Z, so the window is 136 h.
 const NOW = '2026-11-17T00:00:00.000Z';
@@ -291,4 +291,96 @@ test('daily and summary preserve proxy=false from fresh queue-snapshot.jsonl and
   const summaryFallback = memoryIo(fixtureFiles);
   assert.equal(await main(['--summary', '--workspace', WS, '--now', NOW], summaryFallback), 0);
   assert.match(summaryFallback.out.split('\n').find((l) => l.includes('| L5 idle hours |')), /\(proxy\) \|/);
+});
+
+test('collect populates sources.merges from GitHub PRs and runBench computes measurable D4/D5', async () => {
+  const proj = '/fixture/v2-gh-merges';
+  const rawPrs = [
+    {
+      number: 101,
+      title: 'feat: loop A',
+      mergedAt: '2026-11-16T10:00:00.000Z',
+      headRefName: 'rt/101-loop-a',
+      author: { login: 'owner' },
+      closingIssuesReferences: [],
+      body: '',
+    },
+    {
+      number: 102,
+      title: 'feat: loop B',
+      mergedAt: '2026-11-16T11:00:00.000Z',
+      headRefName: 'rt/102-loop-b',
+      author: { login: 'owner' },
+      closingIssuesReferences: [],
+      body: '',
+    },
+    {
+      number: 103,
+      title: 'revert: loop B',
+      mergedAt: '2026-11-16T12:00:00.000Z',
+      headRefName: 'rt/103-revert-b',
+      author: { login: 'owner' },
+      closingIssuesReferences: [],
+      body: 'Revert of #102',
+    },
+    {
+      number: 104,
+      title: 'docs: human PR',
+      mergedAt: '2026-11-16T13:00:00.000Z',
+      headRefName: 'docs-fix',
+      author: { login: 'alice' },
+      closingIssuesReferences: [],
+      body: '',
+    },
+    {
+      number: 105,
+      title: 'chore: bot PR',
+      mergedAt: '2026-11-16T14:00:00.000Z',
+      headRefName: 'dependabot/npm',
+      author: { login: 'dependabot[bot]', is_bot: true },
+      closingIssuesReferences: [],
+      body: '',
+    },
+  ];
+  const githubRun = async (args) => (args[0] === 'issue' ? [] : rawPrs);
+  const io = memoryIo();
+  const sources = await collect(io, proj, { repo: 'owner/repo', githubRun });
+
+  assert.equal(typeof sources.merges.asOf, 'number');
+  assert.deepEqual(sources.merges.events, [
+    { at: '2026-11-16T10:00:00.000Z', pr: 101, by: 'loop' },
+    { at: '2026-11-16T11:00:00.000Z', pr: 102, by: 'loop' },
+    { at: '2026-11-16T12:00:00.000Z', pr: 103, by: 'loop', revertOf: 102 },
+    { at: '2026-11-16T13:00:00.000Z', pr: 104, by: 'human' },
+    { at: '2026-11-16T14:00:00.000Z', pr: 105, by: 'bot' },
+  ]);
+
+  // Set merges.asOf within NOW's freshness window so D4/D5 are measurable regardless of wall clock.
+  const nowMs = Date.parse(NOW);
+  sources.merges.asOf = nowMs - 60_000;
+  const { results } = runBench(sources, nowMs);
+  const d4 = results.find((r) => r.id === 'D4');
+  const d5 = results.find((r) => r.id === 'D5');
+
+  // Good merges: #101 (loop), #104 (human); #102 reverted by #103; #105 bot ignored by D4/D5.
+  // D4 = 1 revert / 1 good loop merge = 100%; D5 = 1 loop / (1 loop + 1 human) = 50%.
+  assert.equal(d4.measurable, true);
+  assert.equal(d4.value, 100);
+  assert.equal(d5.measurable, true);
+  assert.equal(d5.value, 50);
+});
+
+test('collect returns empty merges when GitHub is disabled or fails', async () => {
+  const proj = '/fixture/v2-gh-empty';
+  const io = memoryIo();
+
+  const disabled = await collect(io, proj, { repo: 'owner/repo', noGithub: true });
+  assert.deepEqual(disabled.merges, { asOf: undefined, events: [] });
+
+  const failed = await collect(io, proj, {
+    repo: 'owner/repo',
+    githubRun: async () => { throw new Error('gh unavailable'); },
+  });
+  assert.deepEqual(failed.merges, { asOf: undefined, events: [] });
+  assert.match(io.err, /github reader failed/);
 });
