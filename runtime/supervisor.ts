@@ -14,6 +14,7 @@ import { createDefaultOutboxSink, type WebhookFetch } from './outbox.ts';
 import { loadProjectConfig } from './project-config.ts';
 import {
   appendProjectLog,
+  appendQueueSnapshot,
   assertSafeSupervisorName,
   dataRoot,
   DEFAULT_SUPERVISOR,
@@ -643,6 +644,11 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
               stallMs: deps.stallMs,
             });
             tracker.hasCiWaitLanes = snapshot.hasCiWaitLanes;
+            if (snapshot.queueSnapshots) {
+              for (const row of snapshot.queueSnapshots) {
+                await appendQueueSnapshot(home, row.slug, row.snapshot);
+              }
+            }
             const queueBecameEmpty = snapshot.queueEmpty
               && tracker.lastDeliveredFingerprint !== null
               && !tracker.wasQueueEmpty;

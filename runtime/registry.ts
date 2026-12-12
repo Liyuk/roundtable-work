@@ -83,6 +83,16 @@ export type RunReceipt = {
   signature?: string | null;
 };
 
+export type QueueSnapshot = {
+  at: string;
+  running: number;
+  claimable: number;
+  depBlocked: number;
+  mainRed: boolean;
+  quotaWait: boolean;
+  frozen: boolean;
+};
+
 export type LaneState = {
   id: string;
   issue: number | null;
@@ -432,6 +442,16 @@ export async function appendRunReceipt(home: string, slug: string, receipt: RunR
     const dir = join(projectDir(home, slug), 'logs');
     await mkdir(dir, { recursive: true });
     await appendFile(join(dir, 'runs.jsonl'), `${JSON.stringify(receipt)}\n`);
+  } catch {
+    // Never throw if the append fails.
+  }
+}
+
+export async function appendQueueSnapshot(home: string, slug: string, snapshot: QueueSnapshot): Promise<void> {
+  try {
+    const dir = join(projectDir(home, slug), 'state');
+    await mkdir(dir, { recursive: true });
+    await appendFile(join(dir, 'queue-snapshot.jsonl'), `${JSON.stringify(snapshot)}\n`);
   } catch {
     // Never throw if the append fails.
   }
