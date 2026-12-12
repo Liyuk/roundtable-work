@@ -102,8 +102,8 @@ A **self-originated** issue was created by the loop from its own evidence: a gat
   - Source: GitHub. All issues share one account, so the label is the only discriminator.
   - Current: 145/7 = **20.7/day**.
 - **L5 Idle time.** The hours in `W` during which the scheduler was live and not frozen, zero workers were running, there was no quota wait, and the queue had no claimable issue.
-  - Needs a new event: `queue-snapshot`.
-  - Current proxy: zero-worker hours outside usage-limit waits, from sched.log spawn and exit lines, = **7.5 h**. This is an upper bound: it includes dependency waits and main-red holds.
+  - Primary source: `queue-snapshot.jsonl` (`running === 0 && claimable === 0` is idle until the next snapshot or `T`, clipped to `W`; `proxy: false`).
+  - Fallback proxy (when no usable fresh snapshots exist): zero-worker hours outside usage-limit waits, from sched.log spawn and exit lines (`proxy: true`). Baseline snapshot = **7.5 h** (upper bound: it includes dependency waits and main-red holds).
 
 | ID | L0 | L1 | L2 | L3 | L4 | L5 | Current | Level |
 |---|---|---|---|---|---|---|---|---|

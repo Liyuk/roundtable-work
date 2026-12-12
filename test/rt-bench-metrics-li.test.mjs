@@ -121,6 +121,38 @@ test('L5 idle hours (proxy): 25 idle h is level 0, 24 is level 1, 12 is level 2'
   }
 });
 
+test('L5 idle hours (queueSnapshot): idle 3 of 7 days is 72 h, non-proxy; all busy is 0 h; stale is n/m level 0', () => {
+  const idle3d = fresh([
+    { at: ago(168), running: 1, claimable: 0 },
+    { at: ago(72), running: 0, claimable: 0 },
+  ]);
+  const r1 = run('L5', { queueSnapshot: idle3d });
+  assert.deepEqual([r1.value, r1.level, r1.measurable, r1.proxy], [72, 0, true, false]);
+
+  const allBusy = fresh([
+    { at: ago(168), running: 1, claimable: 0 },
+    { at: ago(72), running: 0, claimable: 2 },
+  ]);
+  const r2 = run('L5', { queueSnapshot: allBusy });
+  assert.deepEqual([r2.value, r2.level, r2.measurable, r2.proxy], [0, 5, true, false]);
+
+  const stale = {
+    asOf: NOW - DAY - 1,
+    events: [{ at: ago(72), running: 0, claimable: 0 }],
+  };
+  const r3 = run('L5', { queueSnapshot: stale });
+  assert.deepEqual([r3.measurable, r3.level], [false, 0]);
+});
+
+test('L5 idle hours (queueSnapshot): clips intervals to window start', () => {
+  const snapshots = fresh([
+    { at: ago(200), running: 0, claimable: 0 },
+    { at: ago(156), running: 1, claimable: 0 },
+  ]);
+  const r = run('L5', { queueSnapshot: snapshots });
+  assert.deepEqual([r.value, r.level, r.measurable, r.proxy], [12, 2, true, false]);
+});
+
 test('I1 PR-shipped changes: 20% is level 1, 0% level 0, 100% level 5; no changes is not measurable', () => {
   const cases = [[1, 4, 1], [0, 1, 0], [5, 0, 5]];
   for (const [prs, hand, level] of cases) {
