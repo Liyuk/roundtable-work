@@ -18,6 +18,7 @@ import {
   readRunsStages,
   readRunsUsage,
   readVetoJsonl,
+  waitsFromInterventions,
 } from './rt-bench/sources.mjs';
 import { readSchedLog } from './rt-bench/sched-log.mjs';
 import { deriveRepo, emptyGitHub, mergesFromGitHub, readGitHub } from './rt-bench/github.mjs';
@@ -105,8 +106,10 @@ export async function collect(io, workspace, opts = {}) {
       io.stderr?.(`rt-bench: github reader failed for ${repo}: ${err.message}\n`);
     }
   }
+  const interventions = source(iv);
   return {
-    interventions: source(iv),
+    interventions,
+    waits: waitsFromInterventions(interventions),
     self: selfSource,
     sched: source(log),
     schedStarts: source(log, 'start'),
