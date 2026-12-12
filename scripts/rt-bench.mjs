@@ -4,7 +4,7 @@ import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { readInterventions, readJsonRows } from './rt-bench/sources.mjs';
+import { readInterventions, readJsonRows, readRunsUsage } from './rt-bench/sources.mjs';
 import { readSchedLog } from './rt-bench/sched-log.mjs';
 import { computeU } from './rt-bench/metrics-u.mjs';
 import { computeLI } from './rt-bench/metrics-li.mjs';
@@ -42,19 +42,35 @@ const ROWS = [
   ['C1', 'tokens per completed issue', integer, '≤100k'], ['C2', 'cost per completed issue', twoDecimals, '≤0.20'], ['C3', 'idle overhead tokens', integer, '≤10k'],
 ];
 
+export async function resolveLedgerDirs(io, workspace, { projectDir, stateDir } = {}) {
+  if (stateDir) {
+    const runsPath = projectDir ? join(projectDir, 'logs', 'runs.jsonl') : join(dirname(stateDir), 'logs', 'runs.jsonl');
+    return { stateDir, runsText: await io.readText(runsPath) };
+  }
+  if (projectDir) {
+    return { stateDir: join(projectDir, 'state'), runsText: await io.readText(join(projectDir, 'logs', 'runs.jsonl')) };
+  }
+  const runsText = await io.readText(join(workspace, 'logs', 'runs.jsonl'));
+  if (runsText !== null || (await io.readText(join(workspace, 'state.json'))) !== null) {
+    return { stateDir: join(workspace, 'state'), runsText };
+  }
+  return { stateDir: join(workspace, IN_REPO_DIR, 'state'), runsText: null };
+}
+
 // Normalized sources: { asOf (epoch ms, undefined when no events), events }.
-export async function collect(io, workspace) {
-  const state = join(workspace, IN_REPO_DIR, 'state');
+export async function collect(io, workspace, opts = {}) {
+  const { stateDir: state, runsText } = await resolveLedgerDirs(io, workspace, opts);
   const ivText = await io.readText(join(state, 'interventions.tsv'));
   const logText = await io.readText(join(state, 'sched.log'));
   const benchText = await io.readText(join(state, 'bench.jsonl'));
-  const usageText = await io.readText(join(state, 'usage.jsonl'));
+  const usageText = runsText === null ? await io.readText(join(state, 'usage.jsonl')) : null;
   const queueText = await io.readText(join(state, 'queue-snapshot.jsonl'));
   const vetoText = await io.readText(join(state, 'veto.jsonl'));
   const iv = ivText === null ? null : readInterventions(ivText);
   const log = logText === null ? null : readSchedLog(logText);
   const asOf = (r) => (r?.lastSeen ? Date.parse(r.lastSeen) : undefined);
   const source = (r, kind) => ({ asOf: asOf(r), events: (r?.events ?? []).filter((e) => !kind || e.kind === kind) });
+  const usageRows = runsText === null ? readJsonRows(usageText ?? '') : readRunsUsage(runsText);
   const vetoEvents = readJsonRows(vetoText ?? '').events.filter((e) => VETO_KINDS.includes(e.kind));
   return {
     interventions: source(iv),
@@ -63,7 +79,7 @@ export async function collect(io, workspace) {
     schedGaps: source(log, 'gap'),
     stages: source(log, 'stage'),
     benchSnapshots: readBench(benchText ?? ''),
-    usage: source(readJsonRows(usageText ?? '')),
+    usage: source(usageRows),
     queueSnapshot: source(readJsonRows(queueText ?? '')),
     vetoes: { asOf: vetoEvents.length ? Math.max(...vetoEvents.map((e) => Date.parse(e.at))) : undefined, events: vetoEvents },
   };
@@ -119,9 +135,10 @@ export function summaryTable(row) {
   return lines.join('\n');
 }
 
-export async function appendDaily(io, row, { workspace, metricsDir }) {
+export async function appendDaily(io, row, { workspace, metricsDir, projectDir, stateDir }) {
+  const targetState = stateDir ?? (projectDir ? join(projectDir, 'state') : join(workspace, IN_REPO_DIR, 'state'));
   const line = JSON.stringify(row) + '\n';
-  await io.appendText(join(workspace, IN_REPO_DIR, 'state', 'bench.jsonl'), line);
+  await io.appendText(join(targetState, 'bench.jsonl'), line);
   if (metricsDir) await io.appendText(join(metricsDir, 'bench.jsonl'), line);
 }
 
@@ -142,7 +159,7 @@ const realIo = {
   stderr: (text) => process.stderr.write(text),
 };
 
-const USAGE = 'usage: rt-bench.mjs (--daily | --summary) [--workspace DIR] [--now ISO] [--metrics-dir DIR]\n';
+const USAGE = 'usage: rt-bench.mjs (--daily | --summary) [--workspace DIR] [--project-dir DIR] [--state-dir DIR] [--now ISO] [--metrics-dir DIR]\n';
 
 export async function main(argv, io = realIo) {
   let values;
@@ -154,6 +171,8 @@ export async function main(argv, io = realIo) {
         daily: { type: 'boolean' },
         summary: { type: 'boolean' },
         workspace: { type: 'string', default: process.cwd() },
+        'project-dir': { type: 'string' },
+        'state-dir': { type: 'string' },
         now: { type: 'string' },
         'metrics-dir': { type: 'string' },
       },
@@ -167,11 +186,13 @@ export async function main(argv, io = realIo) {
     io.stderr(USAGE);
     return 2;
   }
-  const sources = await collect(io, values.workspace);
+  const opts = { projectDir: values['project-dir'], stateDir: values['state-dir'] };
+  const { stateDir } = await resolveLedgerDirs(io, values.workspace, opts);
+  const sources = await collect(io, values.workspace, opts);
   const { results, scores } = runBench(sources, now);
   const row = snapshot(results, scores, sources, now);
   if (values.summary) io.stdout(summaryTable(row) + '\n');
-  else await appendDaily(io, row, { workspace: values.workspace, metricsDir: values['metrics-dir'] });
+  else await appendDaily(io, row, { workspace: values.workspace, metricsDir: values['metrics-dir'], stateDir });
   return 0;
 }
 
