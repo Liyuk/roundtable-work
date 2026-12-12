@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { main } from '../scripts/rt-bench.mjs';
+import { collect, main } from '../scripts/rt-bench.mjs';
 
 // Fixture window: production start 2026-11-11T08:00Z, NOW 2026-11-17T00:00Z, so the window is 136 h.
 const NOW = '2026-11-17T00:00:00.000Z';
@@ -119,4 +121,72 @@ test('no mode flag or both flags: usage on stderr and exit code 2', async () => 
   const both = memoryIo(fixtureFiles);
   assert.equal(await main(['--daily', '--summary', '--workspace', WS, '--now', NOW], both), 2);
   assert.match(both.err, /usage/);
+});
+
+test('collect derives usage from a v2 project dir logs/runs.jsonl without .roundtable/state', async () => {
+  const projectDir = await mkdtemp(join(tmpdir(), 'rt-bench-proj-'));
+  try {
+    await mkdir(join(projectDir, 'logs'), { recursive: true });
+    const runAt = '2026-11-16T22:00:00.000Z';
+    const runs = [
+      JSON.stringify({
+        at: runAt, slug: 'owner__repo', issue: 1030, lane: '1', stage: 'implement',
+        role: 'implementer', model: 'gemini-4-hydrogen-medium', status: 'ok', durationMs: 1200,
+        tokens: { input: 1200, output: 300, total: 1500 },
+      }),
+      JSON.stringify({
+        at: '2026-11-16T22:00:01.000Z', slug: 'owner__repo', issue: 1030, lane: '1', stage: 'local-check',
+        role: 'local-check', model: null, status: 'ok', durationMs: 100, tokens: null, checkExit: 0,
+      }),
+    ].join('\n') + '\n';
+    await writeFile(join(projectDir, 'logs', 'runs.jsonl'), runs);
+
+    const realReadIo = { readText: async (p) => readFile(p, 'utf8').catch((e) => (e.code === 'ENOENT' ? null : Promise.reject(e))) };
+    const sources = await collect(realReadIo, projectDir);
+    assert.equal(sources.usage.asOf, Date.parse(runAt));
+    assert.equal(sources.usage.events.length, 1);
+    const [ev] = sources.usage.events;
+    assert.equal(ev.issue, 1030);
+    assert.equal(ev.role, 'implementer');
+    assert.equal(ev.model, 'gemini-4-hydrogen-medium');
+    assert.equal(ev.inTok, 1200);
+    assert.equal(ev.outTok, 300);
+    assert.equal(ev.parseOk, true);
+
+    assert.equal(await main(['--daily', '--project-dir', projectDir, '--now', NOW]), 0);
+    const row = JSON.parse(await readFile(join(projectDir, 'state', 'bench.jsonl'), 'utf8'));
+    assert.equal(row.sources.usage, runAt);
+  } finally {
+    await rm(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('--state-dir reads ledgers from explicit state dir and derives usage from sibling logs/runs.jsonl', async () => {
+  const proj = '/fixture/v2-proj';
+  const stateDir = join(proj, 'state');
+  const runAt = '2026-11-16T21:00:00.000Z';
+  const io = memoryIo({
+    [join(stateDir, 'interventions.tsv')]: INTERVENTIONS,
+    [join(proj, 'logs', 'runs.jsonl')]: JSON.stringify({
+      at: runAt, issue: 42, role: 'implementer', model: 'm1', status: 'ok', tokens: { input: 50, output: 10 },
+    }) + '\n',
+  });
+  assert.equal(await main(['--daily', '--state-dir', stateDir, '--now', NOW], io), 0);
+  const row = JSON.parse(io.files[join(stateDir, 'bench.jsonl')]);
+  assert.equal(row.sources.usage, runAt);
+  assert.equal(row.ids.U1.measurable, true);
+});
+
+test('--daily with --workspace pointing at a v2 project dir writes bench.jsonl under state/', async () => {
+  const proj = '/fixture/v2-ws';
+  const runAt = '2026-11-16T21:30:00.000Z';
+  const io = memoryIo({
+    [join(proj, 'logs', 'runs.jsonl')]: JSON.stringify({
+      at: runAt, issue: 7, role: 'implementer', model: 'm1', status: 'ok', tokens: { input: 25, output: 5 },
+    }) + '\n',
+  });
+  assert.equal(await main(['--daily', '--workspace', proj, '--now', NOW], io), 0);
+  assert.equal(io.files[join(proj, '.roundtable', 'state', 'bench.jsonl')], undefined);
+  const row = JSON.parse(io.files[join(proj, 'state', 'bench.jsonl')]);
+  assert.equal(row.sources.usage, runAt);
 });

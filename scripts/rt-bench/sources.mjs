@@ -79,3 +79,41 @@ export function readJsonRows(text) {
     return Number.isFinite(ms) ? { ...row, at: new Date(ms).toISOString() } : null;
   });
 }
+
+// runs.jsonl usage rows: derive usage events from v2 RunReceipt lines without a second token log.
+// Rows with tokens: null/undefined (e.g. local-check) are skipped; malformed JSON, missing `at`, or non-object tokens are counted in `malformed`.
+export function readRunsUsage(text) {
+  const events = [];
+  let malformed = 0;
+  for (const raw of text.split('\n')) {
+    if (raw.trim() === '') continue;
+    let row;
+    try {
+      row = JSON.parse(raw);
+    } catch {
+      malformed += 1;
+      continue;
+    }
+    const ms = Date.parse(row?.at);
+    if (!Number.isFinite(ms)) {
+      malformed += 1;
+      continue;
+    }
+    if (row.tokens === null || row.tokens === undefined) continue;
+    if (typeof row.tokens !== 'object' || Array.isArray(row.tokens)) {
+      malformed += 1;
+      continue;
+    }
+    events.push({
+      at: new Date(ms).toISOString(),
+      issue: row.issue,
+      role: row.role,
+      model: row.model ?? null,
+      inTok: row.tokens.input,
+      outTok: row.tokens.output,
+      parseOk: row.status === 'ok',
+      raw,
+    });
+  }
+  return { events, malformed, lastSeen: events.map((e) => e.at).sort().at(-1) ?? null };
+}
