@@ -4,6 +4,7 @@
 //   github:       { asOf, issues: [{ number, createdAt, closedAt, labels: [names], body }],
 //                   prs: [{ number, title, mergedAt, closes: [issue numbers], revertOf }] }   (GitHub reader is out of scope)
 //   sched:        { asOf, events } from readSchedLog (sched-log.mjs): kinds start, spawn, stage (gap unused here)
+//   queueSnapshot:{ asOf, events: [{ at, running, claimable }] }                             L5 (primary)
 //   deploys:      { asOf, events: [{ at, kind: 'pr' | 'hand', pr?, tag? }] }                  I1
 //   handPatches:  { asOf, events: [{ at, tag }] }                                           I2
 //   failures:     { asOf, events: [{ at, signature, issue }] }                              I3
@@ -18,7 +19,7 @@
 // - Several merged PRs for one issue within 24 h count once (the first one counted anchors the 24 h).
 // - L1 days = the 7 slices (NOW - 24(k+1) h, NOW - 24k h] that contain a counted self merge. L4 = issues created in W without rt:self or rt:followup, divided by the window length in days (7 when full).
 // - L2 = self-originated issues closed in W that have a merged, non-reverted PR closing them, over all self-originated issues closed in W.
-// - L5 is a PROXY (result `proxy: true`): zero-worker hours in W from sched.log spawn/exit pairs (unmatched spawn runs to now; unmatched exit starts at window start). No quota exclusion, no freeze, no queue snapshot.
+// - L5 uses queueSnapshot when non-empty and fresh (`proxy: false`): intervals where running===0 && claimable===0 run until the next snapshot (or now), clipped to W. Otherwise falls back to sched.log spawn/exit pairs (`proxy: true`; unmatched spawn runs to now; unmatched exit starts at window start). No quota exclusion, no freeze.
 // - L2, L3 and I1-I4 with a zero denominator: value null, measurable false, level 0.
 // - I3: a signature qualifies with >= 3 occurrences in W. Its closure = loop issue activity for that signature in [3rd occurrence, 3rd + 24 h].
 // - I4: the 7-day evaluation point (mergedAt + 7 d) is the window point; a change counts when that point is in W. This deviates from a literal "merged in W": a PR merged inside a 7-day W cannot be evaluated 7 d later inside it. Kept = preRegistered and evaluatedAt >= mergedAt + 7 d.
@@ -46,7 +47,7 @@ function result({ id, value, level, now, start, asOf, evidence, ok = true }) {
 }
 
 export function computeLI({ now, productionStart = PRODUCTION_START, sources = {} }) {
-  const S = { github: {}, sched: {}, deploys: {}, handPatches: {}, failures: {}, issueActivity: {}, changeEvals: {}, daily: {}, ...sources };
+  const S = { github: {}, sched: {}, queueSnapshot: {}, deploys: {}, handPatches: {}, failures: {}, issueActivity: {}, changeEvals: {}, daily: {}, ...sources };
   const issues = S.github.issues ?? [];
   const prs = S.github.prs ?? [];
   const start = Math.max(now - WINDOW, productionStart);
@@ -87,25 +88,46 @@ export function computeLI({ now, productionStart = PRODUCTION_START, sources = {
   const external = issues.filter((i) => inW(t(i, 'createdAt')) && !i.labels.some((l) => l === 'rt:self' || l === 'rt:followup'));
   const l4 = external.length / days;
 
-  // L5 (proxy): busy spans from spawn/exit pairs, clipped to W and merged; idle = the rest of W.
-  const open = new Map();
-  const spans = [];
-  for (const e of (S.sched.events ?? []).filter((x) => x.kind === 'spawn' || x.kind === 'stage').sort(byTime)) {
-    if (e.kind === 'spawn') open.set(e.worker, t(e));
-    else {
-      spans.push([open.get(e.worker) ?? start, t(e)]);
-      open.delete(e.worker);
+  // L5: prefer fresh queueSnapshot idle intervals (running===0 && claimable===0); fall back to sched.log spawn/exit proxy.
+  const queueEvents = S.queueSnapshot.events ?? [];
+  const useQueue = queueEvents.length > 0 && Number.isFinite(S.queueSnapshot.asOf) && now - S.queueSnapshot.asOf <= DAY;
+  let l5;
+  let l5AsOf;
+  let l5Evidence;
+  let l5Proxy;
+  if (useQueue) {
+    const queue = [...queueEvents].sort(byTime);
+    const idleSpans = queue
+      .flatMap((q, i) => (q.running === 0 && q.claimable === 0 ? [[t(q), i + 1 < queue.length ? t(queue[i + 1]) : now]] : []))
+      .map(([a, b]) => [Math.max(a, start), Math.min(b, now)])
+      .filter(([a, b]) => b > a);
+    l5 = idleSpans.reduce((sum, [a, b]) => sum + (b - a), 0) / HOUR;
+    l5AsOf = S.queueSnapshot.asOf;
+    l5Evidence = idleSpans.map(([a, b]) => ({ from: iso(a), to: iso(b) }));
+    l5Proxy = false;
+  } else {
+    const open = new Map();
+    const spans = [];
+    for (const e of (S.sched.events ?? []).filter((x) => x.kind === 'spawn' || x.kind === 'stage').sort(byTime)) {
+      if (e.kind === 'spawn') open.set(e.worker, t(e));
+      else {
+        spans.push([open.get(e.worker) ?? start, t(e)]);
+        open.delete(e.worker);
+      }
     }
+    for (const at of open.values()) spans.push([at, now]);
+    const busy = spans.map(([a, b]) => [Math.max(a, start), Math.min(b, now)]).filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+    let covered = 0;
+    let end = -Infinity;
+    for (const [a, b] of busy) {
+      covered += Math.max(0, b - Math.max(a, end));
+      end = Math.max(end, b);
+    }
+    l5 = (now - start - covered) / HOUR;
+    l5AsOf = S.sched.asOf;
+    l5Evidence = busy.map(([a, b]) => ({ from: iso(a), to: iso(b) }));
+    l5Proxy = true;
   }
-  for (const at of open.values()) spans.push([at, now]);
-  const busy = spans.map(([a, b]) => [Math.max(a, start), Math.min(b, now)]).filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
-  let covered = 0;
-  let end = -Infinity;
-  for (const [a, b] of busy) {
-    covered += Math.max(0, b - Math.max(a, end));
-    end = Math.max(end, b);
-  }
-  const l5 = (now - start - covered) / HOUR;
 
   // I1-I2: runtime changes and hand patches.
   const deploys = W(S.deploys.events);
@@ -137,7 +159,7 @@ export function computeLI({ now, productionStart = PRODUCTION_START, sources = {
     result({ id: 'L2', value: l2, level: up(l2, [20, 40, 55, 70, 80]), now, start, asOf: S.github.asOf, evidence: accepted, ok: closedSelf.length > 0 }),
     result({ id: 'L3', value: l3, level: l3 > 0 ? 1 + up(l3, [8, 15, 25, 40]) : 0, now, start, asOf: S.github.asOf, evidence: selfMerges, ok: loopMerges.length > 0 }),
     result({ id: 'L4', value: l4, level: down(l4, [12, 6, 3, 1, 0.43]), now, start, asOf: S.github.asOf, evidence: external }),
-    { ...result({ id: 'L5', value: l5, level: down(l5, [24, 12, 6, 3, 1]), now, start, asOf: S.sched.asOf, evidence: busy.map(([a, b]) => ({ from: iso(a), to: iso(b) })) }), proxy: true },
+    { ...result({ id: 'L5', value: l5, level: down(l5, [24, 12, 6, 3, 1]), now, start, asOf: l5AsOf, evidence: l5Evidence }), proxy: l5Proxy },
     result({ id: 'I1', value: i1, level: up(i1, [20, 50, 80, 95, 100]), now, start, asOf: S.deploys.asOf, evidence: deploys, ok: deploys.length > 0 }),
     result({ id: 'I2', value: handTags, level: down(handTags, [12, 6, 3, 1, 0]), now, start, asOf: S.handPatches.asOf, evidence: W(S.handPatches.events) }),
     result({ id: 'I3', value: i3, level: up(i3, [20, 40, 60, 80, 100]), now, start, asOf: S.failures.asOf, evidence: closedSigs, ok: qualifying.length > 0 }),
