@@ -18,6 +18,7 @@ import {
   supervisorSessionDir,
   type LaneState,
   type ProjectRecord,
+  type QueueSnapshot,
 } from './registry.ts';
 import { oneLine, redactSecrets } from './redact.ts';
 import { childBody, type ChildSpec } from './split.ts';
@@ -582,6 +583,7 @@ export type SupervisorSnapshot = {
   activeLanes: ActiveLaneInfo[];
   candidates: CandidateIssue[];
   stalledLanes: StalledLane[];
+  queueSnapshots?: Array<{ slug: string; snapshot: QueueSnapshot }>;
 };
 
 export async function collectSupervisorSnapshot(
@@ -590,9 +592,11 @@ export async function collectSupervisorSnapshot(
 ): Promise<SupervisorSnapshot> {
   const supervisor = deps.supervisor === undefined ? undefined : assertSafeSupervisorName(deps.supervisor);
   const projects = await projectsForSupervisor(home, supervisor);
-  const pendingInbox = openSupervisorInbox(home, { now: deps.now, supervisor }).pending();
+  const inbox = openSupervisorInbox(home, { now: deps.now, supervisor });
+  const pendingInbox = inbox.pending();
   const openForge = deps.openForge ?? ((project: ProjectRecord) => defaultForge(home, project, deps.env));
   const nowMs = deps.now?.() ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
   const stallMs = resolveStallMs(deps);
   const stageMap = await readLaneStages(home, supervisor);
   let stageMapDirty = false;
@@ -606,6 +610,7 @@ export async function collectSupervisorSnapshot(
   const candidates: CandidateIssue[] = [];
   const stalledLanes: StalledLane[] = [];
   const projectFingerprints: unknown[] = [];
+  const queueSnapshots: Array<{ slug: string; snapshot: QueueSnapshot }> = [];
 
   for (const project of projects) {
     let config;
@@ -706,6 +711,7 @@ export async function collectSupervisorSnapshot(
       });
     }
 
+    let claimable = 0;
     const openIssues = issues
       .filter((row) => row.state === 'open')
       .sort((a, b) => a.number - b.number);
@@ -719,6 +725,9 @@ export async function collectSupervisorSnapshot(
           || issue.labels.includes('rt:requirement');
         if (!blockedFromClaim) {
           queuedRtGoCount += 1;
+          if (!inbox.hasPending(issue.number, project.slug)) {
+            claimable += 1;
+          }
         }
       } else if (!issue.labels.some((label) => PROMOTE_BLOCKED_LABELS.has(label))) {
         const dependencies = extractDependenciesSection(issue.body);
@@ -734,6 +743,19 @@ export async function collectSupervisorSnapshot(
         });
       }
     }
+
+    queueSnapshots.push({
+      slug: project.slug,
+      snapshot: {
+        at: nowIso,
+        running: heldIssues.size,
+        claimable,
+        depBlocked: 0,
+        mainRed: false,
+        quotaWait: Boolean(state.pauseUntil && Date.parse(state.pauseUntil) > nowMs),
+        frozen: false,
+      },
+    });
 
     projectFingerprints.push({
       slug: project.slug,
@@ -771,6 +793,7 @@ export async function collectSupervisorSnapshot(
     activeLanes,
     candidates,
     stalledLanes,
+    queueSnapshots,
   };
 }
 
