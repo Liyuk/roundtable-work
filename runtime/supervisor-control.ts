@@ -74,7 +74,7 @@ export const DIRECTIVES = {
   },
   unblock: {
     shape: '{"type":"unblock","issue":123,"project":"owner__repo","reply":"...","by":"self|owner"}',
-    summary: 'resume lane; may unblock on your own judgment with "by":"self" when the cause is known from logs, PR, or CI and the next step is a retry or rerun; wait for the owner only for irreversible or owner-reserved decisions',
+    summary: 'resume lane; "by":"self" for retry/rerun, else owner',
   },
   block: {
     shape: '{"type":"block","issue":123,"project":"owner__repo","reply":"...","by":"owner"}',

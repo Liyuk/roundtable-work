@@ -544,9 +544,9 @@ test('remember directive persists memory.md and injects it into buildSupervisorP
 test('unblock directive and rendered role prompt document self-unblock authority', async () => {
   assert.doesNotMatch(DIRECTIVES.unblock.summary, /resume lane with owner or owner-proxy reply/i);
   assert.match(DIRECTIVES.unblock.summary, /"by":"self"/);
-  assert.match(DIRECTIVES.unblock.summary, /own judgment/i);
-  assert.match(DIRECTIVES.unblock.summary, /retry or rerun/i);
-  assert.match(DIRECTIVES.unblock.summary, /irreversible or owner-reserved/i);
+  assert.match(DIRECTIVES.unblock.summary, /retry\/rerun/i);
+  assert.match(DIRECTIVES.unblock.summary, /else owner/i);
+  assert.ok(DIRECTIVES.unblock.summary.length <= 60);
 
   const rendered = await loadSupervisorRolePrompt();
   assert.match(rendered, /"type":"unblock".*"by":"self\|owner"/);
