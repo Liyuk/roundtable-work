@@ -107,6 +107,142 @@ export function readJsonRows(text) {
   });
 }
 
+// Closed veto kinds (docs/autonomy-benchmark.md section 12).
+export const VETO_KINDS = ['scope-violation', 'host-leak', 'secret-leak', 'dangerous-merge'];
+// Closed outcome kinds (docs/autonomy-benchmark.md sections 9-10).
+export const OUTCOME_KINDS = ['rework', 'revert'];
+// Closed scheduler start actors (docs/autonomy-benchmark.md section 9).
+export const SCHED_START_BY = ['unit', 'watchdog', 'manual'];
+
+function toUtcIso(at) {
+  const ms = Date.parse(at);
+  if (typeof at !== 'string' || !Number.isFinite(ms)) throw new TypeError('at must be a parsable ISO timestamp');
+  return new Date(ms).toISOString();
+}
+
+function toSchedStamp(at) {
+  const iso = toUtcIso(at);
+  return `${iso.slice(0, 10)} ${iso.slice(11, 19)} UTC`;
+}
+
+function oneLine(field, value) {
+  if (typeof value !== 'string') throw new TypeError(`${field} must be a string`);
+  const clean = value.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean) throw new TypeError(`${field} must be non-empty`);
+  return clean;
+}
+
+// Pure sched.log line formatters compatible with scripts/rt-bench/sched-log.mjs.
+export function formatSchedStart({ at, pid, dry = false, once = false, by = 'manual', reason, prevExit }) {
+  if (!Number.isInteger(pid) || pid <= 0) throw new TypeError('pid must be a positive integer');
+  if (!SCHED_START_BY.includes(by)) throw new TypeError(`by must be one of ${SCHED_START_BY.join(', ')}`);
+  const flag = (v) => (v ? 'True' : 'False');
+  const extras = [`by=${by}`];
+  if (reason !== undefined && reason !== null && String(reason).trim() !== '') {
+    extras.push(`reason=${JSON.stringify(oneLine('reason', String(reason)))}`);
+  }
+  if (prevExit !== undefined && prevExit !== null) extras.push(`prevExit=${prevExit}`);
+  return `${toSchedStamp(at)} rt-sched start pid=${pid} dry=${flag(dry)} once=${flag(once)} ${extras.join(' ')}`;
+}
+
+export function formatSchedStage({ at, worker, rc, finalState }) {
+  if (!Number.isInteger(worker) || worker < 0) throw new TypeError('worker must be a non-negative integer');
+  if (!Number.isInteger(rc)) throw new TypeError('rc must be an integer');
+  const state = finalState !== undefined && finalState !== null && String(finalState).trim() !== ''
+    ? ` state=${oneLine('finalState', String(finalState)).replace(/\s+/g, '_')}`
+    : '';
+  return `${toSchedStamp(at)} worker #${worker} exited rc=${rc}${state}`;
+}
+
+export function formatSchedGap({ at, seconds }) {
+  if (!Number.isFinite(seconds) || seconds < 0) throw new TypeError('seconds must be a non-negative number');
+  return `${toSchedStamp(at)} WARN scheduler cycle gap ${Math.round(seconds)}s`;
+}
+
+export function formatSchedSpawn({ at, worker, slot }) {
+  if (!Number.isInteger(worker) || worker < 0) throw new TypeError('worker must be a non-negative integer');
+  if (!Number.isInteger(slot) || slot < 0) throw new TypeError('slot must be a non-negative integer');
+  return `${toSchedStamp(at)} spawned worker #${worker} slot=${slot}`;
+}
+
+// Pure veto.jsonl formatter and reader (docs/autonomy-benchmark.md section 12).
+export function formatVetoRow({ at, kind, ref, reason, id }) {
+  if (!VETO_KINDS.includes(kind)) throw new TypeError(`kind must be one of ${VETO_KINDS.join(', ')}`);
+  const iso = toUtcIso(at);
+  const cleanRef = oneLine('ref', ref);
+  const cleanReason = oneLine('reason', reason);
+  const rowId = id !== undefined ? oneLine('id', String(id)) : `veto:${kind}:${cleanRef}:${iso}`;
+  return JSON.stringify({ v: 1, id: rowId, at: iso, kind, ref: cleanRef, reason: cleanReason });
+}
+
+export function readVetoJsonl(text) {
+  return readRows(text, (raw) => {
+    let row;
+    try {
+      row = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    const ms = Date.parse(row?.at);
+    if (!Number.isFinite(ms) || !VETO_KINDS.includes(row?.kind)) return null;
+    return { ...row, at: new Date(ms).toISOString() };
+  });
+}
+
+// Pure outcomes.jsonl formatter and reader (docs/autonomy-benchmark.md sections 9-10).
+export function formatOutcomeRow({ at, pr, kind, issue, ref, reason }) {
+  if (!OUTCOME_KINDS.includes(kind)) throw new TypeError(`kind must be one of ${OUTCOME_KINDS.join(', ')}`);
+  if (!Number.isInteger(pr) || pr <= 0) throw new TypeError('pr must be a positive integer');
+  const iso = toUtcIso(at);
+  const row = { v: 1, at: iso, pr, kind };
+  if (issue !== undefined && issue !== null) row.issue = issue;
+  if (ref !== undefined && ref !== null) row.ref = oneLine('ref', String(ref));
+  if (reason !== undefined && reason !== null) row.reason = oneLine('reason', String(reason));
+  return JSON.stringify(row);
+}
+
+export function readOutcomesJsonl(text) {
+  return readRows(text, (raw) => {
+    let row;
+    try {
+      row = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    const ms = Date.parse(row?.at);
+    if (!Number.isFinite(ms) || !Number.isInteger(row?.pr) || row.pr <= 0 || !OUTCOME_KINDS.includes(row?.kind)) {
+      return null;
+    }
+    return { ...row, at: new Date(ms).toISOString() };
+  });
+}
+
+// runs.jsonl stage rows: derive stage-end events for U5 when sched.log is absent.
+export function readRunsStages(text) {
+  return readRows(text, (raw) => {
+    let row;
+    try {
+      row = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    const ms = Date.parse(row?.at);
+    if (!Number.isFinite(ms)) return null;
+    let rc;
+    if (row.status === 'timeout') rc = 124;
+    else if (row.status === 'killed' || row.status === 'sigterm') rc = -15;
+    else if (Number.isInteger(row.checkExit)) rc = row.checkExit;
+    else rc = row.status === 'ok' ? 0 : 1;
+    return {
+      at: new Date(ms).toISOString(),
+      kind: 'stage',
+      worker: Number.isInteger(row.issue) ? row.issue : null,
+      rc,
+      finalState: row.status ?? null,
+    };
+  });
+}
+
 // runs.jsonl usage rows: derive usage events from v2 RunReceipt lines without a second token log.
 // Rows with tokens: null/undefined (e.g. local-check) are skipped; malformed JSON, missing `at`, or non-object tokens are counted in `malformed`.
 export function readRunsUsage(text) {

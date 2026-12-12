@@ -4,7 +4,21 @@ import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { readInterventions, readInterventionsJsonl, readJsonRows, readRunsUsage } from './rt-bench/sources.mjs';
+import {
+  formatOutcomeRow,
+  formatSchedGap,
+  formatSchedSpawn,
+  formatSchedStage,
+  formatSchedStart,
+  formatVetoRow,
+  readInterventions,
+  readInterventionsJsonl,
+  readJsonRows,
+  readOutcomesJsonl,
+  readRunsStages,
+  readRunsUsage,
+  readVetoJsonl,
+} from './rt-bench/sources.mjs';
 import { readSchedLog } from './rt-bench/sched-log.mjs';
 import { deriveRepo, emptyGitHub, readGitHub } from './rt-bench/github.mjs';
 import { computeU } from './rt-bench/metrics-u.mjs';
@@ -24,9 +38,6 @@ const oneDecimal = (v) => v.toFixed(1);
 const threeDecimals = (v) => v.toFixed(3);
 const integer = (v) => v.toFixed(0);
 const twoDecimals = (v) => v.toFixed(2);
-
-// Closed veto kinds (docs/autonomy-benchmark.md section 12). Rows of any other kind are not veto events.
-const VETO_KINDS = ['scope-violation', 'host-leak', 'secret-leak', 'dangerous-merge'];
 
 // Sub-metric rows in doc order: [id, name, format, Level-5 target].
 const ROWS = [
@@ -68,6 +79,7 @@ export async function collect(io, workspace, opts = {}) {
   const usageText = runsText === null ? await io.readText(join(state, 'usage.jsonl')) : null;
   const queueText = await io.readText(join(state, 'queue-snapshot.jsonl'));
   const vetoText = await io.readText(join(state, 'veto.jsonl'));
+  const outcomesText = await io.readText(join(state, 'outcomes.jsonl'));
   const iv = ivJsonlText !== null
     ? readInterventionsJsonl(ivJsonlText)
     : ivText === null
@@ -77,7 +89,13 @@ export async function collect(io, workspace, opts = {}) {
   const asOf = (r) => (r?.lastSeen ? Date.parse(r.lastSeen) : undefined);
   const source = (r, kind) => ({ asOf: asOf(r), events: (r?.events ?? []).filter((e) => !kind || e.kind === kind) });
   const usageRows = runsText === null ? readJsonRows(usageText ?? '') : readRunsUsage(runsText);
-  const vetoEvents = readJsonRows(vetoText ?? '').events.filter((e) => VETO_KINDS.includes(e.kind));
+  const stagesSource = log !== null ? source(log, 'stage') : source(runsText === null ? null : readRunsStages(runsText), 'stage');
+  const selfEvents = (iv?.events ?? []).filter((e) => e.source === 'self');
+  const selfSource = ivJsonlText !== null
+    ? { asOf: selfEvents.length ? Math.max(...selfEvents.map((e) => Date.parse(e.at))) : asOf(iv), events: selfEvents }
+    : { asOf: undefined, events: [] };
+  const vetoRows = readVetoJsonl(vetoText ?? '');
+  const outcomeRows = readOutcomesJsonl(outcomesText ?? '');
   const repo = opts.noGithub ? null : deriveRepo({ repo: opts.repo, projectDir: opts.projectDir });
   let github = emptyGitHub();
   if (repo) {
@@ -89,14 +107,16 @@ export async function collect(io, workspace, opts = {}) {
   }
   return {
     interventions: source(iv),
+    self: selfSource,
     sched: source(log),
     schedStarts: source(log, 'start'),
     schedGaps: source(log, 'gap'),
-    stages: source(log, 'stage'),
+    stages: stagesSource,
     benchSnapshots: readBench(benchText ?? ''),
     usage: source(usageRows),
     queueSnapshot: source(readJsonRows(queueText ?? '')),
-    vetoes: { asOf: vetoEvents.length ? Math.max(...vetoEvents.map((e) => Date.parse(e.at))) : undefined, events: vetoEvents },
+    vetoes: source(vetoRows),
+    outcomes: source(outcomeRows),
     github,
   };
 }
@@ -156,6 +176,31 @@ export async function appendDaily(io, row, { workspace, metricsDir, projectDir, 
   const line = JSON.stringify(row) + '\n';
   await io.appendText(join(targetState, 'bench.jsonl'), line);
   if (metricsDir) await io.appendText(join(metricsDir, 'bench.jsonl'), line);
+}
+
+// Minimal v2 ledger writers (docs/autonomy-benchmark.md sections 9, 10, 12).
+export async function appendSchedStart(stateDir, entry, io = realIo) {
+  await io.appendText(join(stateDir, 'sched.log'), formatSchedStart(entry) + '\n');
+}
+
+export async function appendSchedStage(stateDir, entry, io = realIo) {
+  await io.appendText(join(stateDir, 'sched.log'), formatSchedStage(entry) + '\n');
+}
+
+export async function appendSchedGap(stateDir, entry, io = realIo) {
+  await io.appendText(join(stateDir, 'sched.log'), formatSchedGap(entry) + '\n');
+}
+
+export async function appendSchedSpawn(stateDir, entry, io = realIo) {
+  await io.appendText(join(stateDir, 'sched.log'), formatSchedSpawn(entry) + '\n');
+}
+
+export async function appendVeto(stateDir, entry, io = realIo) {
+  await io.appendText(join(stateDir, 'veto.jsonl'), formatVetoRow(entry) + '\n');
+}
+
+export async function appendOutcome(stateDir, entry, io = realIo) {
+  await io.appendText(join(stateDir, 'outcomes.jsonl'), formatOutcomeRow(entry) + '\n');
 }
 
 const realIo = {
