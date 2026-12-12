@@ -73,8 +73,8 @@ export const DIRECTIVES = {
     summary: 'do not run a lane cycle this turn',
   },
   unblock: {
-    shape: '{"type":"unblock","issue":123,"project":"owner__repo","reply":"...","by":"owner"}',
-    summary: 'resume lane with owner or owner-proxy reply',
+    shape: '{"type":"unblock","issue":123,"project":"owner__repo","reply":"...","by":"self|owner"}',
+    summary: 'resume lane; "by":"self" for retry/rerun, else owner',
   },
   block: {
     shape: '{"type":"block","issue":123,"project":"owner__repo","reply":"...","by":"owner"}',
