@@ -20,7 +20,7 @@ import {
   readVetoJsonl,
 } from './rt-bench/sources.mjs';
 import { readSchedLog } from './rt-bench/sched-log.mjs';
-import { deriveRepo, emptyGitHub, readGitHub } from './rt-bench/github.mjs';
+import { deriveRepo, emptyGitHub, mergesFromGitHub, readGitHub } from './rt-bench/github.mjs';
 import { computeU } from './rt-bench/metrics-u.mjs';
 import { computeLI } from './rt-bench/metrics-li.mjs';
 import { computeLSelf } from './rt-bench/metrics-l-self.mjs';
@@ -118,6 +118,7 @@ export async function collect(io, workspace, opts = {}) {
     vetoes: source(vetoRows),
     outcomes: source(outcomeRows),
     github,
+    merges: mergesFromGitHub(github),
   };
 }
 
