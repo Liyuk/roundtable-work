@@ -95,6 +95,7 @@ On an `advance` directive, `runtime/lanes.ts` fills free lanes (default 3, clamp
 2. **Stage pipeline**: Each lane runs on worktree branch `rt/<N>` through `implement` -> `local-check` -> `pr` -> `ci-wait` -> `review` -> `fix` (up to 3 rounds on red CI, conflicts, or review reject) -> `merge` (squash merge after updating from default branch).
 3. **RoleResult and isolation**: Harnesses (`agy`, `grok`, `command` in `runtime/harness.ts`) return a structured `RoleResult` (`runId`, `status`, `verdict`, `head`, `artifacts`, `evidence`, `usage`). A passing `review` must come from a different `runId` than `implement` or `fix` on that head. Usage probes (`agy usage`) gate new lane starts when 5-hour (<20%) or weekly (<15%) quota is low, and retryable failures step through `fallbackModel` and `escalationModel`.
 4. **Crash recovery**: A dead lane resumes from GitHub state (open PR or branch `rt/<N>`) on the next cycle without double-claiming. Before blocking on exhausted fixer rounds, the lane re-reads the open PR and advances to review/merge if required checks are green and the PR is mergeable.
+5. **PR sign-off**: Set `RT_PR_SIGN_OFF` to append a trimmed sign-off line after `Closes #<N>` in lane PR bodies (empty by default).
 
 ### 3. Pin self-install and rollback
 

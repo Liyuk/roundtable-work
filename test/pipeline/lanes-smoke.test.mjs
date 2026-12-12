@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { PR_SIGN_OFF, runProjectCycle } from '../../runtime/lanes.ts';
+import { prSignOff, runProjectCycle } from '../../runtime/lanes.ts';
 import { defaultProjectConfig } from '../../runtime/project-config.ts';
 import { emptyState } from '../../runtime/registry.ts';
 import { formatProjectStatus } from '../../runtime/supervisor.ts';
@@ -202,7 +202,8 @@ test('lanes smoke: parallel claim, fixer, block, resume, and pin install', { tim
   assert.equal(pulls.get('rt/11').merged, true);
   assert.equal(pulls.get('rt/12').merged, true);
   assert.match(pulls.get('rt/11').body, /Closes #11/);
-  assert.equal(pulls.get('rt/11').body.trim().split('\n').at(-1), PR_SIGN_OFF);
+  const signOff = prSignOff();
+  assert.equal(pulls.get('rt/11').body, signOff ? `Closes #11\n\n${signOff}\n` : 'Closes #11\n');
   assert.equal(calls.filter((call) => call.issue === 12 && call.role === 'fixer').length, 1);
   assert.equal(first.restart, true);
   assert.equal(installed.length, 1);
