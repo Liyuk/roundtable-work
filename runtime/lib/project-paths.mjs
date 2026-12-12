@@ -1,11 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readProjectId } from './lock.mjs';
 
 export const IN_REPO_DIR = '.roundtable';
 const PROJECT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -47,7 +46,7 @@ export async function resolveProjectPaths({ workspace, env = process.env, home =
   const inRepoDir = join(repoRoot, IN_REPO_DIR);
   const external = join(base, 'projects', projectId);
   const legacy = existsSync(join(inRepoDir, 'state')) && !existsSync(join(projectConfigDir, 'project.json'));
-  // Legacy keeps today's anchor (see lock.mjs anchorRootOf): the base, or base/projects/<id> once an in-repo pin exists.
+  // Legacy keeps the previous anchor: the base, or base/projects/<id> once an in-repo pin exists.
   const anchorRoot = legacy ? (pinned && !env.RTW_STATE_DIR ? external : base) : external;
   const root = legacy ? inRepoDir : anchorRoot;
   const stateDir = join(root, 'state');
@@ -98,7 +97,18 @@ export async function ensureProjectRoots(paths, { inRepo = false, limits } = {})
   return { written };
 }
 
-export { readProjectId } from './lock.mjs';
+/** The `projectId` of `<repoRoot>/<IN_REPO_DIR>/project.json`; `undefined` when the file or the key is absent. */
+export async function readProjectId(repoRoot) {
+  let text;
+  try { text = await readFile(join(repoRoot, IN_REPO_DIR, 'project.json'), 'utf8'); } catch (err) {
+    if (err.code === 'ENOENT') return undefined;
+    throw err;
+  }
+  let value;
+  try { value = JSON.parse(text); } catch { throw new Error('Invalid project file'); }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid project file');
+  return value.projectId;
+}
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   console.log(JSON.stringify(await resolveProjectPaths({ workspace: process.argv[2] ?? process.cwd() }), null, 2));
