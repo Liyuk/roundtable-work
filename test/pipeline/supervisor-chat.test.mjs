@@ -13,7 +13,9 @@ import { openSupervisorInbox } from '../../runtime/supervisor-inbox.ts';
 import {
   buildSupervisorPrompt,
   deliverSupervisorWake,
+  DIRECTIVES,
   executeSupervisorActions,
+  loadSupervisorRolePrompt,
   parseSupervisorDirectives,
   readSupervisorMemory,
   runSupervisorChat,
@@ -537,4 +539,24 @@ test('remember directive persists memory.md and injects it into buildSupervisorP
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('unblock directive and rendered role prompt document self-unblock authority', async () => {
+  assert.doesNotMatch(DIRECTIVES.unblock.summary, /resume lane with owner or owner-proxy reply/i);
+  assert.match(DIRECTIVES.unblock.summary, /"by":"self"/);
+  assert.match(DIRECTIVES.unblock.summary, /own judgment/i);
+  assert.match(DIRECTIVES.unblock.summary, /retry or rerun/i);
+  assert.match(DIRECTIVES.unblock.summary, /irreversible or owner-reserved/i);
+
+  const rendered = await loadSupervisorRolePrompt();
+  assert.match(rendered, /"type":"unblock".*"by":"self\|owner"/);
+  assert.match(rendered, /Unblocking:/);
+  assert.match(rendered, /recoverable block.*logs, PR, or CI.*retry or rerun.*"by":"self"/i);
+  assert.match(rendered, /Wait for the owner only for irreversible or owner-reserved decisions/i);
+  assert.doesNotMatch(rendered, /resume lane with owner or owner-proxy reply/i);
+
+  assert.deepEqual(
+    parseSupervisorDirectives(fence([{ type: 'unblock', issue: 42, reply: 'retrying after transient CI failure', by: 'self' }])),
+    [{ type: 'unblock', issue: 42, reply: 'retrying after transient CI failure', by: 'self' }],
+  );
 });
