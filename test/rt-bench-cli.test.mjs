@@ -234,7 +234,11 @@ test('collect prefers interventions.jsonl over interventions.tsv when both exist
   });
   const sources = await collect(io, proj, { projectDir: proj });
   assert.equal(sources.interventions.asOf, Date.parse(jsonlAt));
-  assert.deepEqual(sources.interventions.events.map((e) => [e.kind, e.ref]), [['liveness', '#99']]);
+  assert.deepEqual(sources.interventions.events, []);
+  assert.deepEqual(sources.self.events.map((e) => [e.kind, e.ref]), [['liveness', '#99']]);
+  assert.deepEqual(sources.waits.spans, [
+    { issue: 99, label: '#99', startedAt: jsonlAt, endedAt: null, redLine: false },
+  ]);
 });
 
 test('snapshot preserves boolean proxy on L5 and omits non-boolean proxy', () => {
@@ -510,4 +514,52 @@ test('appendDecision rejects invalid input with TypeError without writing', asyn
     TypeError,
   );
   assert.equal(io.files[join(stateDir, 'decisions.jsonl')], undefined);
+});
+
+test('collect excludes source=self from interventions while preserving self (U6) and D2 waits', async () => {
+  const proj = '/fixture/v2-iv-self';
+  const stateDir = join(proj, 'state');
+  const tOwner = '2026-11-16T08:00:00.000Z';
+  const tSelfPause = '2026-11-16T10:00:00.000Z';
+  const tSelfResume = '2026-11-16T16:00:00.000Z';
+  const ivJsonl = [
+    JSON.stringify({ v: 1, id: 'iv:owner', at: tOwner, category: 'decision', ref: '#10', reason: 'owner decision', internalized: 'no', source: 'owner', kind: 'pause' }),
+    JSON.stringify({ v: 1, id: 'iv:self-p', at: tSelfPause, category: 'decision', ref: '#20', reason: 'self block', internalized: 'no', source: 'self', kind: 'pause' }),
+    JSON.stringify({ v: 1, id: 'iv:self-r', at: tSelfResume, category: 'decision', ref: '#20', reason: 'self cleared', internalized: 'no', source: 'self', kind: 'resume' }),
+  ].join('\n') + '\n';
+  const io = memoryIo({
+    [join(stateDir, 'interventions.jsonl')]: ivJsonl,
+  });
+
+  const sources = await collect(io, proj, { projectDir: proj, noGithub: true });
+  // Only the owner row remains in counted interventions; asOf tracks the ledger.
+  assert.equal(sources.interventions.asOf, Date.parse(tSelfResume));
+  assert.deepEqual(sources.interventions.events.map((e) => e.id), ['iv:owner']);
+  // self rows remain intact for U6.
+  assert.equal(sources.self.asOf, Date.parse(tSelfResume));
+  assert.deepEqual(sources.self.events.map((e) => e.id), ['iv:self-p', 'iv:self-r']);
+  // Unfiltered rows feed waitsFromInterventions so self pause/resume pairs cleanly for D2.
+  assert.equal(sources.waits.asOf, Date.parse(tSelfResume));
+  assert.deepEqual(sources.waits.spans, [
+    { issue: 10, label: '#10', startedAt: tOwner, endedAt: null, redLine: false },
+    { issue: 20, label: '#20', startedAt: tSelfPause, endedAt: tSelfResume, redLine: false },
+  ]);
+
+  const { results } = runBench(sources, Date.parse(NOW));
+  const byId = Object.fromEntries(results.map((r) => [r.id, r]));
+  // Window is 2026-11-11T08:00Z to 2026-11-17T00:00Z (136 h).
+  // U1: 1 episode (owner only) => 136 h; U2: gap before tOwner = 120 h.
+  assert.equal(byId.U1.measurable, true);
+  assert.equal(byId.U1.value, 136);
+  assert.equal(byId.U2.measurable, true);
+  assert.equal(byId.U2.value, 120);
+  // U6: 1 slice has self events.
+  assert.equal(byId.U6.measurable, true);
+  assert.equal(byId.U6.value, 1);
+  // D1: 1 counted decision intervention (owner only, not the 2 self rows).
+  assert.equal(byId.D1.measurable, true);
+  assert.equal(byId.D1.value, 1);
+  // D2: longest open/closed wait is #10 (tOwner 08:00Z -> NOW 00:00Z = 16 h).
+  assert.equal(byId.D2.measurable, true);
+  assert.equal(byId.D2.value, 16);
 });
