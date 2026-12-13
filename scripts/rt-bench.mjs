@@ -110,10 +110,14 @@ export async function collect(io, workspace, opts = {}) {
       io.stderr?.(`rt-bench: github reader failed for ${repo}: ${err.message}\n`);
     }
   }
-  const interventions = source(iv);
+  const rawInterventions = source(iv);
+  const interventions = {
+    asOf: rawInterventions.asOf,
+    events: rawInterventions.events.filter((e) => e.source !== 'self'),
+  };
   return {
     interventions,
-    waits: waitsFromInterventions(interventions),
+    waits: waitsFromInterventions(rawInterventions),
     self: selfSource,
     sched: source(log),
     schedStarts: source(log, 'start'),
