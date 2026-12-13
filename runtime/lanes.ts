@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { stripHtmlComments } from './intake.ts';
 import { createHarness, quotaDecision, runWithPolicy, type HarnessAdapter, type HarnessOutcome } from './harness.ts';
 import type { ProjectConfig } from './project-config.ts';
-import { appendRunReceipt, appendSchedLogEvent, projectDir, resolveSupervisorForSlug, writePendingPin, type LaneState, type ProjectState, type RunReceipt } from './registry.ts';
+import { appendRunReceipt, appendSchedLogEvent, appendVetoEvent, projectDir, resolveSupervisorForSlug, writePendingPin, type LaneState, type ProjectState, type RunReceipt } from './registry.ts';
 import { recordIntervention } from './lib/interventions.mjs';
 import { clipRedacted, diffHasSecret, failureSignature, failureSignatureLine, oneLine, redactDiff } from './redact.ts';
 import { assertLanePush } from './git-github.ts';
@@ -941,6 +941,18 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     const worktree = await worktreeFor(lane);
     const diff = await git.diff(worktree, `origin/${base}`);
     if (diffHasSecret(diff)) {
+      if (deps.home && deps.slug) {
+        try {
+          await appendVetoEvent(deps.home, deps.slug, {
+            at: new Date().toISOString(),
+            kind: 'secret-leak',
+            ref: lane.pr ? `pr:${lane.pr}` : `issue:${issue.number}`,
+            reason: 'secret scan refused the diff',
+          });
+        } catch {
+          // Best-effort telemetry: never block or fail a lane cycle.
+        }
+      }
       const { sig, repeated } = recordCheckFailure(lane, 'pr', 'secret-scan', 'secret scan refused the diff');
       if (lane.fixRound >= config.maxFixRounds) {
         await blockLane(lane, 'secret scan refused the diff', 'decision');
