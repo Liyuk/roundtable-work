@@ -37,7 +37,7 @@ function readDecisions(home, slug) {
     .map((line) => JSON.parse(line));
 }
 
-test('executeSupervisorActions appends valid decision rows for unblock and block', async () => {
+test('executeSupervisorActions only logs resolve for self unblocks and still logs ask-owner for blocks', async () => {
   const home = mkdtempSync(join(tmpdir(), 'rt-decision-log-'));
   try {
     const project = await addProject(home, {
@@ -49,16 +49,22 @@ test('executeSupervisorActions appends valid decision rows for unblock and block
     const forge = mockForge([
       { number: 101, title: 'Blocked issue', state: 'open', labels: ['rt:blocked'], body: '' },
       { number: 102, title: 'Ask issue', state: 'open', labels: ['rt:ask'], body: '' },
+      { number: 103, title: 'Owner unblock', state: 'open', labels: ['rt:blocked'], body: '' },
+      { number: 104, title: 'External unblock', state: 'open', labels: ['rt:blocked'], body: '' },
     ]);
     const t0 = Date.parse('2026-12-12T10:00:00.000Z');
     const t1 = Date.parse('2026-12-12T10:05:00.000Z');
+    const t2 = Date.parse('2026-12-12T10:10:00.000Z');
+    const t3 = Date.parse('2026-12-12T10:15:00.000Z');
     let idx = 0;
-    const times = [t0, t1];
+    const times = [t0, t1, t2, t3];
 
     await executeSupervisorActions(
       [
         { type: 'unblock', issue: 101, project: project.slug, reply: 'Retry after flake', by: 'self' },
         { type: 'block', issue: 102, project: project.slug, reply: 'Need owner choice', by: 'owner' },
+        { type: 'unblock', issue: 103, project: project.slug, reply: 'Owner approved', by: 'owner' },
+        { type: 'unblock', issue: 104, project: project.slug, reply: 'External fixed', by: 'external' },
       ],
       {
         home,
@@ -104,7 +110,7 @@ test('executeSupervisorActions does not throw when state/decisions.jsonl cannot 
 
     await assert.doesNotReject(() =>
       executeSupervisorActions(
-        [{ type: 'unblock', issue: 201, project: project.slug, reply: 'Proceed', by: 'owner' }],
+        [{ type: 'unblock', issue: 201, project: project.slug, reply: 'Proceed', by: 'self' }],
         {
           home,
           now: () => Date.parse('2026-12-12T12:00:00.000Z'),

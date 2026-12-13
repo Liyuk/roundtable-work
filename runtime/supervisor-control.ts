@@ -1701,22 +1701,25 @@ async function applySessionDecision(
     }
     if (projectApplied) {
       applied = true;
+      const source = interventionSource(action.by);
       recordIntervention({
         stateDir: join(projectDir(home, project.slug), 'state'),
         category: 'decision',
         ref: `#${action.issue}`,
         reason: action.reply,
-        source: interventionSource(action.by),
+        source,
         kind: action.type === 'unblock' ? 'resume' : 'pause',
         internalized: 'no',
         at: new Date(now).toISOString(),
       });
-      await appendDecisionEvent(home, project.slug, {
-        at: new Date(now).toISOString(),
-        verdict: action.type === 'unblock' ? 'resolve' : 'ask-owner',
-        ref: `#${action.issue}`,
-        reason: action.reply,
-      });
+      if (action.type === 'block' || source === 'self') {
+        await appendDecisionEvent(home, project.slug, {
+          at: new Date(now).toISOString(),
+          verdict: action.type === 'unblock' ? 'resolve' : 'ask-owner',
+          ref: `#${action.issue}`,
+          reason: action.reply,
+        });
+      }
     }
   }
   if (!applied && !resolved) {
