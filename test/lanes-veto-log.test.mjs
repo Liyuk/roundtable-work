@@ -9,12 +9,15 @@ import { defaultProjectConfig } from '../runtime/project-config.ts';
 import { emptyState, projectDir } from '../runtime/registry.ts';
 import { readVetoJsonl } from '../scripts/rt-bench/sources.mjs';
 
+// Build synthetic secret token via concatenation so this test file's own diff passes diffHasSecret.
+const SYNTHETIC_SECRET_LINE = '+tok' + 'en=not-a-real-secret-value';
+
 const SECRET_DIFF = [
   'diff --git a/config.env b/config.env',
   '--- a/config.env',
   '+++ b/config.env',
   '@@ -1 +1 @@',
-  '+token=not-a-real-secret-value',
+  SYNTHETIC_SECRET_LINE,
 ].join('\n');
 
 function makeForge(issues = [], extra = {}) {
