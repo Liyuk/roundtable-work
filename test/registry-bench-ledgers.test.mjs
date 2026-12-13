@@ -6,18 +6,21 @@ import test from 'node:test';
 
 import {
   addProject,
+  appendDecisionEvent,
   appendOutcomeEvent,
   appendSchedLogEvent,
   appendVetoEvent,
   projectDir,
 } from '../runtime/registry.ts';
 import {
+  formatDecisionRow,
   formatOutcomeRow,
   formatSchedGap,
   formatSchedSpawn,
   formatSchedStage,
   formatSchedStart,
   formatVetoRow,
+  readDecisionsJsonl,
   readOutcomesJsonl,
   readVetoJsonl,
 } from '../scripts/rt-bench/sources.mjs';
@@ -152,6 +155,50 @@ test('appendOutcomeEvent creates state/ and writes valid outcomes.jsonl rows', a
   }
 });
 
+test('appendDecisionEvent creates state/ and writes valid decisions.jsonl rows', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-decision-log-'));
+  try {
+    const slug = 'acme__demo';
+    const stateDir = join(projectDir(home, slug), 'state');
+    const decisionsPath = join(stateDir, 'decisions.jsonl');
+    assert.equal(existsSync(stateDir), false);
+
+    const ev1 = {
+      at: '2026-12-12T13:00:00.000Z',
+      verdict: 'resolve',
+      id: 'dec-1',
+      ref: '#55',
+      reason: 'tests green',
+    };
+    const ev2 = {
+      at: '2026-12-12T13:05:00.000Z',
+      verdict: 'ask-owner',
+      ref: null,
+      reason: null,
+    };
+
+    await appendDecisionEvent(home, slug, ev1);
+    await appendDecisionEvent(home, slug, ev2);
+
+    const text = readFileSync(decisionsPath, 'utf8');
+    assert.deepEqual(text.trimEnd().split('\n'), [formatDecisionRow(ev1), formatDecisionRow(ev2)]);
+
+    const parsed = readDecisionsJsonl(text);
+    assert.equal(parsed.malformed, 0);
+    assert.equal(parsed.events.length, 2);
+    assert.equal(parsed.events[0].verdict, 'resolve');
+    assert.equal(parsed.events[0].id, 'dec-1');
+    assert.equal(parsed.events[0].ref, '#55');
+    assert.equal(parsed.events[0].reason, 'tests green');
+    assert.equal(parsed.events[1].verdict, 'ask-owner');
+    assert.equal(parsed.events[1].id, undefined);
+    assert.equal(parsed.events[1].ref, undefined);
+    assert.equal(parsed.events[1].reason, undefined);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('append helpers never throw when state/ cannot be created', async () => {
   const home = mkdtempSync(join(tmpdir(), 'rt-ledger-err-'));
   try {
@@ -175,6 +222,12 @@ test('append helpers never throw when state/ cannot be created', async () => {
       at: '2026-12-12T10:00:00.000Z',
       pr: 1,
       kind: 'rework',
+    }));
+    await assert.doesNotReject(() => appendDecisionEvent(home, slug, {
+      at: '2026-12-12T10:00:00.000Z',
+      verdict: 'stop',
+      ref: '#1',
+      reason: 'blocked',
     }));
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -206,6 +259,10 @@ test('append helpers never throw on invalid event payloads', async () => {
       at: '2026-12-12T10:00:00.000Z',
       pr: 0,
       kind: 'revert',
+    }));
+    await assert.doesNotReject(() => appendDecisionEvent(home, slug, {
+      at: '2026-12-12T10:00:00.000Z',
+      verdict: 'not-a-verdict',
     }));
 
     assert.equal(existsSync(stateDir), false);
