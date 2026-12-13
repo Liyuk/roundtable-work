@@ -369,6 +369,9 @@ Pure formatters live in `scripts/rt-bench/sources.mjs` and append helpers (`appe
 - **`state/outcomes.jsonl`** (section 10; closed `kind` list: `rework`, `revert`):
   - `{"v":1,"at":"<ISO UTC>","pr":<positive int>,"kind":"<rework|revert>"}` (optional `issue`, `ref`, `reason`)
   - Parsed by `readOutcomesJsonl` and wired into `collect().outcomes` for Q1 and Q2.
+- **`state/decisions.jsonl`** (section 6; closed `DECISION_VERDICTS` list: `resolve`, `ask-owner`, `stop`, `invalid`):
+  - `{"v":1,"at":"<ISO UTC>","verdict":"<closed verdict>"}` (optional `id`, `ref`, `reason`), formatted by `formatDecisionRow` in `scripts/rt-bench/sources.mjs`.
+  - Unknown verdicts, non-JSON lines, and rows without a parsable `at` are skipped and counted as malformed by `readDecisionsJsonl` (in `scripts/rt-bench/sources.mjs`), which is wired into `collect().decisions` in `scripts/rt-bench.mjs` for D3.
 - **`state/interventions.jsonl` -> U6 (`self`)**:
   - Entries with `source: "self"` are projected into `collect().self` so U6 measures 24 h slice coverage when the ledger is present.
 - **`state/queue-snapshot.jsonl` -> U1/U2 effective time**:
