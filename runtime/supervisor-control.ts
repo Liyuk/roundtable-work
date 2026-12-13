@@ -8,6 +8,7 @@ import { checksPhase, laneBranch, listedPaths, type IssueCard, type LaneForge } 
 import { recordIntervention } from './lib/interventions.mjs';
 import { loadGlobalConfig, loadProjectConfig, resolveSupervisorRole, type RoleConfig } from './project-config.ts';
 import {
+  appendDecisionEvent,
   assertSafeSupervisorName,
   dataRoot,
   DEFAULT_SUPERVISOR,
@@ -1709,6 +1710,12 @@ async function applySessionDecision(
         kind: action.type === 'unblock' ? 'resume' : 'pause',
         internalized: 'no',
         at: new Date(now).toISOString(),
+      });
+      await appendDecisionEvent(home, project.slug, {
+        at: new Date(now).toISOString(),
+        verdict: action.type === 'unblock' ? 'resolve' : 'ask-owner',
+        ref: `#${action.issue}`,
+        reason: action.reply,
       });
     }
   }
