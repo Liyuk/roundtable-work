@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { stripHtmlComments } from './intake.ts';
 import { createHarness, quotaDecision, runWithPolicy, type HarnessAdapter, type HarnessOutcome } from './harness.ts';
 import type { ProjectConfig } from './project-config.ts';
-import { appendRunReceipt, projectDir, resolveSupervisorForSlug, writePendingPin, type LaneState, type ProjectState, type RunReceipt } from './registry.ts';
+import { appendRunReceipt, appendSchedLogEvent, projectDir, resolveSupervisorForSlug, writePendingPin, type LaneState, type ProjectState, type RunReceipt } from './registry.ts';
 import { recordIntervention } from './lib/interventions.mjs';
 import { clipRedacted, diffHasSecret, failureSignature, failureSignatureLine, oneLine, redactDiff } from './redact.ts';
 import { assertLanePush } from './git-github.ts';
@@ -590,7 +590,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
   const issues = await forge.listIssues();
   const open = issues.filter((issue) => issue.state === 'open').sort(byAge);
   await adoptOrphans(forge, state, open, new Date(nowMs()).toISOString(), inbox, deps.slug);
-  if (!pause && config.checkCommand) await claimFree(forge, state, open, new Date(nowMs()).toISOString(), log, inbox, deps.slug);
+  if (!pause && config.checkCommand) await claimFree(forge, state, open, new Date(nowMs()).toISOString(), log, inbox, deps.slug, deps.home);
   else if (pause) log(state.pauseReason ?? 'quota pause');
   else if (!config.checkCommand) log('skipping claims: check command is empty');
   await save();
@@ -1334,6 +1334,7 @@ async function claimFree(
   log: (line: string) => void,
   inbox?: SupervisorInbox,
   slug?: string,
+  home?: string,
 ): Promise<void> {
   const held = new Set(state.lanes.map((lane) => lane.issue).filter((issue): issue is number => issue != null));
   for (const issue of issues) {
@@ -1341,13 +1342,26 @@ async function claimFree(
     if (hasLabel(issue, 'rt:blocked') || hasLabel(issue, 'rt:ask') || hasLabel(issue, 'rt:requirement') || inbox?.hasPending(issue.number, slug)) continue;
     if (held.has(issue.number)) continue;
     if (hasLabel(issue, 'rt:wip')) continue;
-    const free = state.lanes.find((lane) => lane.issue == null);
-    if (!free) return;
+    const slot = state.lanes.findIndex((lane) => lane.issue == null);
+    if (slot === -1) return;
+    const free = state.lanes[slot];
     await forge.addLabels(issue.number, ['rt:wip']);
     issue.labels = [...issue.labels, 'rt:wip'];
     assign(free, issue, now);
     held.add(issue.number);
     log(`lane ${free.id} claimed #${issue.number}`);
+    if (home && slug) {
+      try {
+        await appendSchedLogEvent(home, slug, {
+          kind: 'spawn',
+          at: now,
+          worker: issue.number,
+          slot,
+        });
+      } catch {
+        // Best-effort telemetry: never block claiming or fail a lane cycle.
+      }
+    }
   }
 }
 
