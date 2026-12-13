@@ -415,3 +415,56 @@ test('collect populates sources.waits from interventions.jsonl and computeD scor
   assert.equal(d2.value, 6);
   assert.equal(d2.level, 4);
 });
+
+test('collect reads decisions.jsonl and feeds normalized events to D3', async () => {
+  const proj = '/fixture/v2-decisions';
+  const stateDir = join(proj, 'state');
+  const t1 = '2026-11-16T10:00:00.000Z';
+  const t2 = '2026-11-16T12:00:00.000Z';
+  const t3 = '2026-11-16T14:00:00.000Z';
+  const t4 = '2026-11-16T16:00:00.000Z';
+  const decisionsJsonl = [
+    JSON.stringify({ at: t1, verdict: 'resolve', issue: 1 }),
+    JSON.stringify({ at: t2, verdict: 'resolve', issue: 2 }),
+    JSON.stringify({ at: t3, verdict: 'resolve', issue: 3 }),
+    JSON.stringify({ at: t4, verdict: 'ask-owner', issue: 4 }),
+    JSON.stringify({ at: '2026-11-16T18:00:00.000Z', verdict: 'fallback', issue: 5 }),
+    'not-json',
+  ].join('\n') + '\n';
+  const io = memoryIo({
+    [join(stateDir, 'decisions.jsonl')]: decisionsJsonl,
+  });
+
+  const sources = await collect(io, proj, { projectDir: proj, noGithub: true });
+  assert.equal(sources.decisions.asOf, Date.parse(t4));
+  assert.equal(sources.decisions.events.length, 4);
+  assert.deepEqual(
+    sources.decisions.events.map((e) => [e.at, e.verdict]),
+    [
+      [t1, 'resolve'],
+      [t2, 'resolve'],
+      [t3, 'resolve'],
+      [t4, 'ask-owner'],
+    ],
+  );
+
+  const dResults = computeD({ now: Date.parse(NOW), sources });
+  const d3 = dResults.find((r) => r.id === 'D3');
+  // 3 resolve / 4 counted decisions = 75% (level 1: >= 60%, < 80%).
+  assert.equal(d3.measurable, true);
+  assert.equal(d3.value, 75);
+  assert.equal(d3.level, 1);
+});
+
+test('collect returns empty decisions source when decisions.jsonl is missing', async () => {
+  const proj = '/fixture/v2-no-decisions';
+  const io = memoryIo();
+
+  const sources = await collect(io, proj, { projectDir: proj, noGithub: true });
+  assert.deepEqual(sources.decisions, { asOf: undefined, events: [] });
+
+  const dResults = computeD({ now: Date.parse(NOW), sources });
+  const d3 = dResults.find((r) => r.id === 'D3');
+  assert.equal(d3.measurable, false);
+  assert.equal(d3.level, 0);
+});
