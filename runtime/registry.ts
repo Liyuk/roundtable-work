@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { DEFAULT_LANES, type ProjectConfig } from './project-config.ts';
 import type { UsageProbe } from './harness.ts';
 import {
+  formatDecisionRow,
   formatOutcomeRow,
   formatSchedGap,
   formatSchedSpawn,
@@ -144,6 +145,14 @@ export type OutcomeEvent = {
   pr: number;
   kind: 'rework' | 'revert';
   issue?: number | null;
+  ref?: string | null;
+  reason?: string | null;
+};
+
+export type DecisionEvent = {
+  at: string;
+  verdict: 'resolve' | 'ask-owner' | 'stop' | 'invalid';
+  id?: string | null;
   ref?: string | null;
   reason?: string | null;
 };
@@ -556,6 +565,17 @@ export async function appendOutcomeEvent(home: string, slug: string, event: Outc
     const dir = join(projectDir(home, slug), 'state');
     await mkdir(dir, { recursive: true });
     await appendFile(join(dir, 'outcomes.jsonl'), `${line}\n`);
+  } catch {
+    // Never throw if formatting or append fails.
+  }
+}
+
+export async function appendDecisionEvent(home: string, slug: string, event: DecisionEvent): Promise<void> {
+  try {
+    const line = formatDecisionRow(event);
+    const dir = join(projectDir(home, slug), 'state');
+    await mkdir(dir, { recursive: true });
+    await appendFile(join(dir, 'decisions.jsonl'), `${line}\n`);
   } catch {
     // Never throw if formatting or append fails.
   }
