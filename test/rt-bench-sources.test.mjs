@@ -17,6 +17,7 @@ import {
   readRunsStages,
   readRunsUsage,
   readVetoJsonl,
+  waitsFromInterventions,
 } from '../scripts/rt-bench/sources.mjs';
 import { readSchedLog } from '../scripts/rt-bench/sched-log.mjs';
 import { appendOutcome, appendSchedGap, appendSchedSpawn, appendSchedStage, appendSchedStart, appendVeto, collect, runBench } from '../scripts/rt-bench.mjs';
@@ -316,4 +317,47 @@ test('collect falls back to runs.jsonl for U5 stages when sched.log is absent', 
   const u5 = results.find((r) => r.id === 'U5');
   assert.equal(u5.measurable, true);
   assert.equal(u5.value, 1);
+});
+
+test('waitsFromInterventions returns empty spans and undefined asOf for empty input', () => {
+  assert.deepEqual(waitsFromInterventions(), { asOf: undefined, spans: [] });
+  assert.deepEqual(waitsFromInterventions(null), { asOf: undefined, spans: [] });
+  assert.deepEqual(waitsFromInterventions({ events: [] }), { asOf: undefined, spans: [] });
+});
+
+test('waitsFromInterventions pairs chronological pause and resume rows and leaves open waits', () => {
+  const text = [
+    JSON.stringify({ v: 1, at: '2026-11-16T04:00:00.000Z', category: 'decision', ref: '#391', kind: 'resume' }),
+    JSON.stringify({ v: 1, at: '2026-11-15T18:00:00.000Z', category: 'decision', ref: '#391', kind: 'pause' }),
+    JSON.stringify({ v: 1, at: '2026-11-16T02:00:00.000Z', category: 'liveness', ref: '#400', kind: 'pause', redLine: true }),
+    JSON.stringify({ v: 1, at: '2026-11-16T05:00:00.000Z', category: 'decision', ref: '#999', kind: 'resume' }), // unmatched resume ignored
+    JSON.stringify({ v: 1, at: '2026-11-16T06:00:00.000Z', category: 'self-repair', ref: '#500' }), // no eventKind
+  ].join('\n');
+  const parsed = readInterventionsJsonl(text);
+  const waits = waitsFromInterventions(parsed);
+  assert.equal(waits.asOf, Date.parse('2026-11-16T06:00:00.000Z'));
+  assert.deepEqual(waits.spans, [
+    { issue: 391, label: '#391', startedAt: '2026-11-15T18:00:00.000Z', endedAt: '2026-11-16T04:00:00.000Z', redLine: false },
+    { issue: 400, label: '#400', startedAt: '2026-11-16T02:00:00.000Z', endedAt: null, redLine: true },
+  ]);
+});
+
+test('waitsFromInterventions handles multiple refs, numeric without #, non-numeric labels, and explicit asOf', () => {
+  const sourceAsOf = Date.parse('2026-11-17T00:00:00.000Z');
+  const waits = waitsFromInterventions({
+    asOf: sourceAsOf,
+    events: [
+      { at: '2026-11-16T10:00:00.000Z', kind: 'decision', ref: '123', eventKind: 'pause' },
+      { at: '2026-11-16T11:00:00.000Z', kind: 'decision', ref: 'deploy-window', eventKind: 'pause' },
+      { at: '2026-11-16T12:00:00.000Z', kind: 'decision', ref: '123', eventKind: 'pause' },
+      { at: '2026-11-16T13:00:00.000Z', kind: 'decision', ref: '123', eventKind: 'resume' },
+      { at: '2026-11-16T14:00:00.000Z', kind: 'decision', ref: 'deploy-window', eventKind: 'resume' },
+    ],
+  });
+  assert.equal(waits.asOf, sourceAsOf);
+  assert.deepEqual(waits.spans, [
+    { issue: 123, label: '123', startedAt: '2026-11-16T10:00:00.000Z', endedAt: '2026-11-16T13:00:00.000Z', redLine: false },
+    { issue: null, label: 'deploy-window', startedAt: '2026-11-16T11:00:00.000Z', endedAt: '2026-11-16T14:00:00.000Z', redLine: false },
+    { issue: 123, label: '123', startedAt: '2026-11-16T12:00:00.000Z', endedAt: null, redLine: false },
+  ]);
 });
