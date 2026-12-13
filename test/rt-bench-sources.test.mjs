@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DECISION_VERDICTS,
   OUTCOME_KINDS,
   VETO_KINDS,
   formatOutcomeRow,
@@ -9,6 +10,7 @@ import {
   formatSchedStage,
   formatSchedStart,
   formatVetoRow,
+  readDecisionsJsonl,
   readInterventions,
   readInterventionsJsonl,
   readJsonRows,
@@ -243,6 +245,37 @@ test('formatOutcomeRow and readOutcomesJsonl cover rework and revert and count m
   assert.equal(parsed.lastSeen, '2026-12-12T11:30:00.000Z');
   assert.throws(() => formatOutcomeRow({ at: '2026-12-12T10:00:00Z', pr: 1, kind: 'ok' }), TypeError);
   assert.throws(() => formatOutcomeRow({ at: '2026-12-12T10:00:00Z', pr: -5, kind: 'revert' }), TypeError);
+});
+
+test('readDecisionsJsonl keeps valid verdicts, normalizes at to UTC ISO, preserves fields, and counts malformed rows', () => {
+  assert.deepEqual(DECISION_VERDICTS, ['resolve', 'ask-owner', 'stop', 'invalid']);
+  const text = [
+    JSON.stringify({ at: '2026-12-12T12:00:00+02:00', verdict: 'resolve', issue: 101, reason: 'clear spec' }),
+    JSON.stringify({ at: '2026-12-12T11:00:00Z', verdict: 'ask-owner', issue: 102 }),
+    JSON.stringify({ at: '2026-12-12T11:30:00.000Z', verdict: 'stop', issue: 103, by: 'owner' }),
+    JSON.stringify({ at: '2026-12-12T10:30:00-08:00', verdict: 'invalid', issue: 104 }),
+    JSON.stringify({ at: '2026-12-12T19:00:00Z', verdict: 'fallback', issue: 105 }),
+    JSON.stringify({ at: '2026-12-12T19:05:00Z', verdict: 'timeout-default', issue: 106 }),
+    JSON.stringify({ at: '2026-12-12T19:10:00Z', verdict: 'unknown', issue: 107 }),
+    JSON.stringify({ at: '2026-12-12T19:15:00Z', issue: 108 }),
+    JSON.stringify({ at: 'not-a-date', verdict: 'resolve', issue: 109 }),
+    JSON.stringify({ verdict: 'resolve', issue: 110 }),
+    'not json',
+    '',
+  ].join('\n');
+  const parsed = readDecisionsJsonl(text);
+  assert.equal(parsed.malformed, 7);
+  assert.equal(parsed.lastSeen, '2026-12-12T18:30:00.000Z');
+  assert.deepEqual(
+    parsed.events.map(({ at, verdict, issue, reason, by }) => ({ at, verdict, issue, reason, by })),
+    [
+      { at: '2026-12-12T10:00:00.000Z', verdict: 'resolve', issue: 101, reason: 'clear spec', by: undefined },
+      { at: '2026-12-12T11:00:00.000Z', verdict: 'ask-owner', issue: 102, reason: undefined, by: undefined },
+      { at: '2026-12-12T11:30:00.000Z', verdict: 'stop', issue: 103, reason: undefined, by: 'owner' },
+      { at: '2026-12-12T18:30:00.000Z', verdict: 'invalid', issue: 104, reason: undefined, by: undefined },
+    ],
+  );
+  assert.deepEqual(readDecisionsJsonl(''), { events: [], malformed: 0, lastSeen: null });
 });
 
 test('readRunsStages derives U5 stage events from runs.jsonl statuses', () => {
