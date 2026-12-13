@@ -203,7 +203,7 @@ test('sched.log formatters emit lines parsed cleanly by readSchedLog', () => {
   assert.equal(parsed.malformed, 0);
   assert.equal(parsed.lastSeen, '2026-12-12T11:20:00.000Z');
   assert.deepEqual(parsed.events.map((e) => e.kind), ['start', 'start', 'gap', 'spawn', 'stage', 'stage']);
-  assert.deepEqual(parsed.events.filter((e) => e.kind === 'start').map((e) => [e.pid, e.by]), [[101, 'first'], [102, 'manual']]);
+  assert.deepEqual(parsed.events.filter((e) => e.kind === 'start').map((e) => [e.pid, e.by]), [[101, 'unit'], [102, 'manual']]);
   assert.equal(parsed.events[2].seconds, 90);
   assert.equal(parsed.events[2].resumedAt, '2026-12-12T11:10:00.000Z');
   assert.deepEqual(parsed.events.filter((e) => e.kind === 'stage').map((e) => [e.worker, e.rc, e.finalState]), [

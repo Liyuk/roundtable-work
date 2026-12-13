@@ -52,3 +52,68 @@ test('spawn lines are kept, and a line with a bad zone is malformed, never guess
   assert.equal(parsed.malformed, 1);
   assert.equal(parsed.lastSeen, '2026-11-16T17:51:00.000Z');
 });
+
+test('explicit by=unit|watchdog|manual is preserved on live starts', () => {
+  const log = [
+    '2026-11-16 10:00:00 UTC rt-sched start pid=201 dry=False once=False by=manual',
+    '2026-11-16 10:01:00 UTC rt-sched start pid=202 dry=False once=False workers=2 by=unit poll=30s',
+    '2026-11-16 10:02:00 UTC rt-sched start pid=203 dry=False once=False by=watchdog',
+    '2026-11-16 10:03:00 UTC rt-sched start pid=204 dry=True once=False by=unit',
+  ].join('\n');
+  const starts = readSchedLog(log).events.filter((e) => e.kind === 'start');
+  assert.deepEqual(starts.map((s) => [s.pid, s.by]), [
+    [201, 'manual'],
+    [202, 'unit'],
+    [203, 'watchdog'],
+  ]);
+});
+
+test('mixed legacy and explicit by= lines preserve explicit values and fall back only when absent', () => {
+  const legacyFirst = [
+    '2026-11-16 10:00:00 UTC rt-sched start pid=301 dry=False once=False',
+    '2026-11-16 10:01:00 UTC rt-sched start pid=302 dry=False once=False by=unit',
+    '2026-11-16 10:02:00 UTC rt-sched start pid=303 dry=False once=False',
+    '2026-11-16 10:03:00 UTC rt-sched start pid=304 dry=False once=False by=watchdog',
+    '2026-11-16 10:04:00 UTC rt-sched start pid=305 dry=False once=False by=manual',
+  ].join('\n');
+  assert.deepEqual(
+    readSchedLog(legacyFirst).events.filter((e) => e.kind === 'start').map((s) => [s.pid, s.by]),
+    [
+      [301, 'first'],
+      [302, 'unit'],
+      [303, 'manual'],
+      [304, 'watchdog'],
+      [305, 'manual'],
+    ],
+  );
+
+  const explicitFirst = [
+    '2026-11-16 10:00:00 UTC rt-sched start pid=401 dry=False once=False by=unit',
+    '2026-11-16 10:01:00 UTC rt-sched start pid=402 dry=False once=False',
+    '2026-11-16 10:02:00 UTC rt-sched start pid=403 dry=False once=False by=watchdog',
+  ].join('\n');
+  assert.deepEqual(
+    readSchedLog(explicitFirst).events.filter((e) => e.kind === 'start').map((s) => [s.pid, s.by]),
+    [
+      [401, 'unit'],
+      [402, 'manual'],
+      [403, 'watchdog'],
+    ],
+  );
+});
+
+test('unknown or partial by= values fall back as legacy lines', () => {
+  const log = [
+    '2026-11-16 10:00:00 UTC rt-sched start pid=501 dry=False once=False by=other',
+    '2026-11-16 10:01:00 UTC rt-sched start pid=502 dry=False once=False by=manual2',
+    '2026-11-16 10:02:00 UTC rt-sched start pid=503 dry=False once=False xby=watchdog',
+  ].join('\n');
+  assert.deepEqual(
+    readSchedLog(log).events.filter((e) => e.kind === 'start').map((s) => [s.pid, s.by]),
+    [
+      [501, 'first'],
+      [502, 'manual'],
+      [503, 'manual'],
+    ],
+  );
+});
