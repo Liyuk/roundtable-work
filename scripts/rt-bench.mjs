@@ -11,6 +11,7 @@ import {
   formatSchedStage,
   formatSchedStart,
   formatVetoRow,
+  readDecisionsJsonl,
   readInterventions,
   readInterventionsJsonl,
   readJsonRows,
@@ -81,6 +82,7 @@ export async function collect(io, workspace, opts = {}) {
   const queueText = await io.readText(join(state, 'queue-snapshot.jsonl'));
   const vetoText = await io.readText(join(state, 'veto.jsonl'));
   const outcomesText = await io.readText(join(state, 'outcomes.jsonl'));
+  const decisionsText = await io.readText(join(state, 'decisions.jsonl'));
   const iv = ivJsonlText !== null
     ? readInterventionsJsonl(ivJsonlText)
     : ivText === null
@@ -97,6 +99,7 @@ export async function collect(io, workspace, opts = {}) {
     : { asOf: undefined, events: [] };
   const vetoRows = readVetoJsonl(vetoText ?? '');
   const outcomeRows = readOutcomesJsonl(outcomesText ?? '');
+  const decisions = readDecisionsJsonl(decisionsText ?? '');
   const repo = opts.noGithub ? null : deriveRepo({ repo: opts.repo, projectDir: opts.projectDir });
   let github = emptyGitHub();
   if (repo) {
@@ -120,6 +123,7 @@ export async function collect(io, workspace, opts = {}) {
     queueSnapshot: source(readJsonRows(queueText ?? '')),
     vetoes: source(vetoRows),
     outcomes: source(outcomeRows),
+    decisions: source(decisions),
     github,
     merges: mergesFromGitHub(github),
   };
