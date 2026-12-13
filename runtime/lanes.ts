@@ -560,8 +560,9 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     entry: Omit<RunReceipt, 'at' | 'slug' | 'issue' | 'lane'>,
   ): Promise<void> => {
     if (!deps.home || !deps.slug) return;
+    const at = new Date(nowMs()).toISOString();
     await appendRunReceipt(deps.home, deps.slug, {
-      at: new Date(nowMs()).toISOString(),
+      at,
       slug: deps.slug,
       issue: lane.issue,
       lane: lane.id,
@@ -569,6 +570,24 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       excerpt: clipRedacted(redactDiff(entry.excerpt, config.sensitivePaths), 500),
       signature: entry.signature ?? null,
     });
+    if (lane.issue != null) {
+      let rc: number;
+      if (entry.status === 'timeout') rc = 124;
+      else if (entry.status === 'killed' || entry.status === 'sigterm') rc = -15;
+      else if (Number.isInteger(entry.checkExit)) rc = entry.checkExit as number;
+      else rc = entry.status === 'ok' ? 0 : 1;
+      try {
+        await appendSchedLogEvent(deps.home, deps.slug, {
+          kind: 'stage',
+          at,
+          worker: lane.issue,
+          rc,
+          finalState: entry.status,
+        });
+      } catch {
+        // Best-effort telemetry: never block or fail a lane cycle.
+      }
+    }
   };
   const effectiveModel = (role: keyof ProjectConfig['roles'], failedRounds: number): string => (
     failedRounds >= 2 && config.escalationModel ? config.escalationModel : config.roles[role].model
