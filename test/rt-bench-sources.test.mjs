@@ -4,6 +4,7 @@ import {
   DECISION_VERDICTS,
   OUTCOME_KINDS,
   VETO_KINDS,
+  formatDecisionRow,
   formatOutcomeRow,
   formatSchedGap,
   formatSchedSpawn,
@@ -276,6 +277,52 @@ test('readDecisionsJsonl keeps valid verdicts, normalizes at to UTC ISO, preserv
     ],
   );
   assert.deepEqual(readDecisionsJsonl(''), { events: [], malformed: 0, lastSeen: null });
+});
+
+test('formatDecisionRow formats valid rows, optional fields, round-trips via readDecisionsJsonl, and rejects invalid inputs', () => {
+  const minimal = formatDecisionRow({ at: '2026-12-12T12:00:00+02:00', verdict: 'resolve' });
+  assert.deepEqual(JSON.parse(minimal), { v: 1, at: '2026-12-12T10:00:00.000Z', verdict: 'resolve' });
+
+  const full = formatDecisionRow({
+    at: '2026-12-12T11:30:00Z',
+    verdict: 'ask-owner',
+    id: '  dec:1\n',
+    ref: '#1086\tfoo',
+    reason: 'needs\nowner   input',
+  });
+  assert.deepEqual(JSON.parse(full), {
+    v: 1,
+    at: '2026-12-12T11:30:00.000Z',
+    verdict: 'ask-owner',
+    id: 'dec:1',
+    ref: '#1086 foo',
+    reason: 'needs owner input',
+  });
+
+  const allVerdicts = DECISION_VERDICTS.map((verdict, i) => formatDecisionRow({
+    at: `2026-12-12T1${i}:00:00.000Z`,
+    verdict,
+    id: i === 0 ? null : `d${i}`,
+    ref: i === 0 ? undefined : `#${100 + i}`,
+    reason: i === 0 ? null : `reason for ${verdict}`,
+  }));
+  assert.equal('id' in JSON.parse(allVerdicts[0]), false);
+  assert.equal('ref' in JSON.parse(allVerdicts[0]), false);
+  assert.equal('reason' in JSON.parse(allVerdicts[0]), false);
+
+  const parsed = readDecisionsJsonl([...allVerdicts, 'bad json'].join('\n'));
+  assert.equal(parsed.malformed, 1);
+  assert.deepEqual(parsed.events.map((e) => e.verdict), DECISION_VERDICTS);
+  assert.equal(parsed.lastSeen, '2026-12-12T13:00:00.000Z');
+  assert.equal(parsed.events[1].id, 'd1');
+  assert.equal(parsed.events[1].ref, '#101');
+  assert.equal(parsed.events[1].reason, 'reason for ask-owner');
+
+  assert.throws(() => formatDecisionRow({ at: '2026-12-12T10:00:00Z', verdict: 'unknown' }), TypeError);
+  assert.throws(() => formatDecisionRow({ at: '2026-12-12T10:00:00Z', verdict: undefined }), TypeError);
+  assert.throws(() => formatDecisionRow({ at: 'not-a-date', verdict: 'resolve' }), TypeError);
+  assert.throws(() => formatDecisionRow({ at: 12345, verdict: 'resolve' }), TypeError);
+  assert.throws(() => formatDecisionRow({ at: '2026-12-12T10:00:00Z', verdict: 'stop', reason: '   ' }), TypeError);
 });
 
 test('readRunsStages derives U5 stage events from runs.jsonl statuses', () => {
