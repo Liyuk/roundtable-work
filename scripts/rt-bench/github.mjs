@@ -1,7 +1,7 @@
 // rt-bench GitHub source reader. Fetches issues and merged PRs via `gh` (execFile, no shell)
 // and normalizes them to the shape expected by metrics-li.mjs, metrics-l-self.mjs, metrics-q.mjs, metrics-d.mjs and metrics-cost.mjs.
 import { execFile } from 'node:child_process';
-import { basename } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
@@ -15,10 +15,14 @@ export function emptyGitHub() {
   return { asOf: undefined, issues: [], prs: [] };
 }
 
-export function deriveRepo({ repo, projectDir } = {}) {
+export function deriveRepo({ repo, projectDir, stateDir } = {}) {
   if (typeof repo === 'string' && REPO_RE.test(repo)) return repo;
   if (typeof projectDir === 'string') {
     const match = PROJECT_DIR_REPO_RE.exec(basename(projectDir));
+    if (match) return `${match[1]}/${match[2]}`;
+  }
+  if (typeof stateDir === 'string') {
+    const match = PROJECT_DIR_REPO_RE.exec(basename(dirname(resolve(stateDir))));
     if (match) return `${match[1]}/${match[2]}`;
   }
   return null;
