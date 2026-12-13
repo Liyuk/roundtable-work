@@ -164,6 +164,8 @@ export function readJsonRows(text) {
 export const VETO_KINDS = ['scope-violation', 'host-leak', 'secret-leak', 'dangerous-merge'];
 // Closed outcome kinds (docs/autonomy-benchmark.md sections 9-10).
 export const OUTCOME_KINDS = ['rework', 'revert'];
+// Closed decision verdicts for D3 (docs/autonomy-benchmark.md section 6).
+export const DECISION_VERDICTS = ['resolve', 'ask-owner', 'stop', 'invalid'];
 // Closed scheduler start actors (docs/autonomy-benchmark.md section 9).
 export const SCHED_START_BY = ['unit', 'watchdog', 'manual'];
 
@@ -266,6 +268,21 @@ export function readOutcomesJsonl(text) {
     if (!Number.isFinite(ms) || !Number.isInteger(row?.pr) || row.pr <= 0 || !OUTCOME_KINDS.includes(row?.kind)) {
       return null;
     }
+    return { ...row, at: new Date(ms).toISOString() };
+  });
+}
+
+// JSONL decision rows for D3 (docs/autonomy-benchmark.md section 6).
+export function readDecisionsJsonl(text) {
+  return readRows(text, (raw) => {
+    let row;
+    try {
+      row = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    const ms = Date.parse(row?.at);
+    if (!Number.isFinite(ms) || !DECISION_VERDICTS.includes(row?.verdict)) return null;
     return { ...row, at: new Date(ms).toISOString() };
   });
 }
