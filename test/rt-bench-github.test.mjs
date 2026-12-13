@@ -35,6 +35,7 @@ const FIXTURE_ISSUES = [
     number: 10,
     createdAt: '2026-11-15T10:00:00Z',
     closedAt: '2026-11-16T10:00:00Z',
+    stateReason: 'COMPLETED',
     labels: [{ name: 'rt:self' }, { name: 'bug' }],
     body: 'Self issue body',
   },
@@ -42,6 +43,7 @@ const FIXTURE_ISSUES = [
     number: 11,
     createdAt: '2026-11-15T12:00:00Z',
     closedAt: null,
+    stateReason: null,
     labels: [],
     body: null,
   },
@@ -104,19 +106,48 @@ test('readGitHub calls fixed gh commands and normalizes issues and PRs', async (
   });
 
   assert.deepEqual(calls, [
-    ['issue', 'list', '--repo', 'acme/widget', '--state', 'all', '--limit', '1000', '--json', 'number,createdAt,closedAt,labels,body'],
+    ['issue', 'list', '--repo', 'acme/widget', '--state', 'all', '--limit', '1000', '--json', 'number,createdAt,closedAt,stateReason,labels,body'],
     ['pr', 'list', '--repo', 'acme/widget', '--state', 'merged', '--limit', '1000', '--json', 'number,title,mergedAt,closingIssuesReferences,body,headRefName,author'],
   ]);
   assert.equal(result.asOf, NOW);
   assert.deepEqual(result.issues, [
-    { number: 10, createdAt: '2026-11-15T10:00:00Z', closedAt: '2026-11-16T10:00:00Z', labels: ['rt:self', 'bug'], body: 'Self issue body' },
-    { number: 11, createdAt: '2026-11-15T12:00:00Z', closedAt: null, labels: [], body: '' },
+    { number: 10, createdAt: '2026-11-15T10:00:00Z', closedAt: '2026-11-16T10:00:00Z', stateReason: 'completed', labels: ['rt:self', 'bug'], body: 'Self issue body' },
+    { number: 11, createdAt: '2026-11-15T12:00:00Z', closedAt: null, stateReason: null, labels: [], body: '' },
   ]);
   assert.deepEqual(result.prs, [
     { number: 20, title: 'Fix issue 10', mergedAt: '2026-11-16T10:00:00Z', headRefName: 'rt/issue-10', author: { login: 'loop-agent', isBot: false }, closes: [10], revertOf: undefined },
     { number: 21, title: 'Revert "Bad change"', mergedAt: '2026-11-16T11:00:00Z', headRefName: 'fix/revert-19', author: { login: 'octocat', isBot: false }, closes: [], revertOf: 19 },
     { number: 22, title: 'Roll back #18', mergedAt: '2026-11-16T12:00:00Z', headRefName: null, author: { login: 'dependabot[bot]', isBot: true }, closes: [11], revertOf: 18 },
   ]);
+});
+
+test('readGitHub normalizes issue stateReason to lowercase or null', async () => {
+  const issues = [
+    { number: 1, createdAt: '2026-11-15T10:00:00Z', closedAt: '2026-11-16T10:00:00Z', stateReason: 'NOT_PLANNED', labels: [], body: '' },
+    { number: 2, createdAt: '2026-11-15T10:00:00Z', closedAt: '2026-11-16T10:00:00Z', stateReason: 'COMPLETED', labels: [], body: '' },
+    { number: 3, createdAt: '2026-11-15T10:00:00Z', closedAt: null, stateReason: null, labels: [], body: '' },
+    { number: 4, createdAt: '2026-11-15T10:00:00Z', closedAt: null, labels: [], body: '' },
+    { number: 5, createdAt: '2026-11-15T10:00:00Z', closedAt: null, stateReason: '', labels: [], body: '' },
+  ];
+  const calls = [];
+  const result = await readGitHub({
+    repo: 'acme/widget',
+    run: fakeRunner(issues, [], calls),
+    now: () => NOW,
+  });
+
+  const issueArgs = calls.find((c) => c[0] === 'issue');
+  assert.ok(issueArgs[issueArgs.indexOf('--json') + 1].split(',').includes('stateReason'));
+  assert.deepEqual(
+    result.issues.map((i) => [i.number, i.stateReason]),
+    [
+      [1, 'not_planned'],
+      [2, 'completed'],
+      [3, null],
+      [4, null],
+      [5, null],
+    ],
+  );
 });
 
 test('readGitHub normalizes missing headRefName and author fields', async () => {
