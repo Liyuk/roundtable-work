@@ -137,6 +137,7 @@ export type LaneCycleDeps = {
   beforeClaim?: () => Promise<void>;
   env?: NodeJS.ProcessEnv;
   execPath?: string;
+  createHarness?: typeof createHarness;
 };
 
 export function isPullMergeable(pr: PullCard): boolean {
@@ -614,11 +615,12 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
   else if (!config.checkCommand) log('skipping claims: check command is empty');
   await save();
 
+  const makeHarness = deps.createHarness ?? createHarness;
   const harnesses = new Map<string, HarnessAdapter>();
   const harnessFor = (role: keyof ProjectConfig['roles']) => {
     const cached = harnesses.get(role);
     if (cached) return cached;
-    const created = createHarness({
+    const created = makeHarness({
       role: config.roles[role],
       spawn: deps.spawn,
       sensitivePaths: config.sensitivePaths,
@@ -1198,8 +1200,12 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       outcome.result.status === 'ok' && outcome.result.verdict === 'reject' && !hasEvidence(outcome);
     const isEmptyPass = (outcome: HarnessOutcome): boolean =>
       outcome.result.status === 'ok' && outcome.result.verdict === 'pass' && !hasEvidence(outcome);
+    const isSelfReview = (outcome: HarnessOutcome): boolean =>
+      Boolean(lane.writerRunId && outcome.result.runId === lane.writerRunId);
     let outcome = await runReviewer();
-    if (isEmptyReject(outcome) || isEmptyPass(outcome)) outcome = await runReviewer();
+    if (isEmptyReject(outcome) || isEmptyPass(outcome) || isSelfReview(outcome)) {
+      outcome = await runReviewer();
+    }
     if (outcome.result.status !== 'ok' || outcome.result.verdict === 'block') {
       const reason = outcome.result.verdict === 'block'
         ? 'reviewer blocked'
@@ -1213,6 +1219,12 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       await blockLane(lane, reason, 'decision');
       return 'stop';
     }
+    if (isSelfReview(outcome)) {
+      const reason = `self-review collision: reviewer runId matched writer runId (${lane.writerRunId})`;
+      recordFailure(lane, 'review', 'self-review', reason);
+      await blockLane(lane, reason, 'decision');
+      return 'stop';
+    }
     if (isEmptyReject(outcome)) {
       recordFailure(lane, 'review', 'empty-reject', 'reviewer rejected without evidence');
       await blockLane(lane, 'reviewer rejected without evidence', 'decision');
@@ -1223,7 +1235,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       await blockLane(lane, 'reviewer passed without evidence', 'decision');
       return 'stop';
     }
-    if (outcome.result.verdict !== 'pass' || (lane.writerRunId && outcome.result.runId === lane.writerRunId)) {
+    if (outcome.result.verdict !== 'pass') {
       if (deps.home && deps.slug && Number.isInteger(lane.pr) && lane.pr > 0) {
         const firstEvidence = outcome.result.evidence.find((line) => line.trim().length > 0);
         const reason = (firstEvidence && oneLine(firstEvidence)) || 'review-reject';

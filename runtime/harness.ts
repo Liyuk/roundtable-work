@@ -206,7 +206,7 @@ export function parseHarnessStdout(stdout: string, stderr: string): HarnessOutco
     const retryable = retryableFlag || isTransientModelMiss(detail);
     return { result: bare('error', detail), retryable, tokens: envelopeTokens };
   }
-  const result = candidate as RoleResult;
+  const result: RoleResult = { ...(candidate as RoleResult), runId: randomUUID() };
   if (result.usage == null && (envelopeTokens.input || envelopeTokens.output || envelopeTokens.total)) {
     result.usage = roleUsage(envelopeTokens, true);
   }
