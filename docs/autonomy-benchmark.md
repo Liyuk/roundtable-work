@@ -355,7 +355,7 @@ The loop must start writing these. All timestamps are UTC, and every text field 
 
 ### Emitted v2 ledger formats
 
-Pure formatters live in `scripts/rt-bench/sources.mjs` and append helpers (`appendSchedStart`, `appendSchedStage`, `appendSchedGap`, `appendSchedSpawn`, `appendVeto`, `appendOutcome`) live in `scripts/rt-bench.mjs`.
+Pure formatters live in `scripts/rt-bench/sources.mjs` and append helpers (`appendSchedStart`, `appendSchedStage`, `appendSchedGap`, `appendSchedSpawn`, `appendVeto`, `appendOutcome`, `appendDecision`) live in `scripts/rt-bench.mjs`.
 
 - **`state/sched.log`** (parsed by `scripts/rt-bench/sched-log.mjs`; UTC timestamps):
   - Start: `YYYY-MM-DD HH:MM:SS UTC rt-sched start pid=<pid> dry=<True|False> once=<True|False> by=<unit|watchdog|manual> [reason="..."] [prevExit=<n>]`
