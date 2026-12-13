@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import {
+  formatDecisionRow,
   formatOutcomeRow,
   formatSchedGap,
   formatSchedSpawn,
@@ -214,6 +215,10 @@ export async function appendVeto(stateDir, entry, io = realIo) {
 
 export async function appendOutcome(stateDir, entry, io = realIo) {
   await io.appendText(join(stateDir, 'outcomes.jsonl'), formatOutcomeRow(entry) + '\n');
+}
+
+export async function appendDecision(stateDir, entry, io = realIo) {
+  await io.appendText(join(stateDir, 'decisions.jsonl'), formatDecisionRow(entry) + '\n');
 }
 
 const realIo = {

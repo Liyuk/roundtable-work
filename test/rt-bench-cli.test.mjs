@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { collect, main, runBench, snapshot, summaryTable } from '../scripts/rt-bench.mjs';
+import { appendDecision, collect, main, runBench, snapshot, summaryTable } from '../scripts/rt-bench.mjs';
 import { computeD } from '../scripts/rt-bench/metrics-d.mjs';
 
 // Fixture window: production start 2026-11-11T08:00Z, NOW 2026-11-17T00:00Z, so the window is 136 h.
@@ -467,4 +467,47 @@ test('collect returns empty decisions source when decisions.jsonl is missing', a
   const d3 = dResults.find((r) => r.id === 'D3');
   assert.equal(d3.measurable, false);
   assert.equal(d3.level, 0);
+});
+
+test('appendDecision appends a valid formatted row to decisions.jsonl', async () => {
+  const stateDir = '/fixture/state';
+  const io = memoryIo();
+  const at = '2026-11-16T15:30:00.000Z';
+
+  await appendDecision(stateDir, {
+    at,
+    verdict: 'resolve',
+    id: 'dec:1',
+    ref: '#1089',
+    reason: 'self-settled decision',
+  }, io);
+
+  const text = io.files[join(stateDir, 'decisions.jsonl')];
+  assert.ok(text.endsWith('\n'));
+  const lines = text.split('\n');
+  assert.equal(lines.length, 2);
+  assert.equal(lines[1], '');
+  assert.deepEqual(JSON.parse(lines[0]), {
+    v: 1,
+    at,
+    verdict: 'resolve',
+    id: 'dec:1',
+    ref: '#1089',
+    reason: 'self-settled decision',
+  });
+});
+
+test('appendDecision rejects invalid input with TypeError without writing', async () => {
+  const stateDir = '/fixture/state';
+  const io = memoryIo();
+
+  await assert.rejects(
+    () => appendDecision(stateDir, { at: '2026-11-16T15:30:00.000Z', verdict: 'fallback' }, io),
+    TypeError,
+  );
+  await assert.rejects(
+    () => appendDecision(stateDir, { at: 'not-a-date', verdict: 'resolve' }, io),
+    TypeError,
+  );
+  assert.equal(io.files[join(stateDir, 'decisions.jsonl')], undefined);
 });
