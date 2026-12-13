@@ -37,6 +37,9 @@ function normalizeIssue(issue) {
     number: issue.number,
     createdAt: issue.createdAt,
     closedAt: issue.closedAt ?? null,
+    stateReason: typeof issue.stateReason === 'string' && issue.stateReason.length > 0
+      ? issue.stateReason.toLowerCase()
+      : null,
     labels: Array.isArray(issue.labels)
       ? issue.labels.map((l) => (typeof l === 'string' ? l : l?.name)).filter((n) => typeof n === 'string')
       : [],
@@ -97,7 +100,7 @@ export async function readGitHub({ repo, run = runGh, now = () => Date.now() } =
     throw new TypeError(`Invalid repo: ${repo}`);
   }
   const [rawIssues, rawPrs] = await Promise.all([
-    run(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', '1000', '--json', 'number,createdAt,closedAt,labels,body']),
+    run(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', '1000', '--json', 'number,createdAt,closedAt,stateReason,labels,body']),
     run(['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', '1000', '--json', 'number,title,mergedAt,closingIssuesReferences,body,headRefName,author']),
   ]);
   if (!Array.isArray(rawIssues) || !Array.isArray(rawPrs)) {
