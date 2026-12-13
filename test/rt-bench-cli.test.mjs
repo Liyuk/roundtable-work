@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { collect, main, runBench, snapshot, summaryTable } from '../scripts/rt-bench.mjs';
+import { computeD } from '../scripts/rt-bench/metrics-d.mjs';
 
 // Fixture window: production start 2026-11-11T08:00Z, NOW 2026-11-17T00:00Z, so the window is 136 h.
 const NOW = '2026-11-17T00:00:00.000Z';
@@ -383,4 +384,34 @@ test('collect returns empty merges when GitHub is disabled or fails', async () =
   });
   assert.deepEqual(failed.merges, { asOf: undefined, events: [] });
   assert.match(io.err, /github reader failed/);
+});
+
+test('collect populates sources.waits from interventions.jsonl and computeD scores D2', async () => {
+  const proj = '/fixture/v2-iv-waits';
+  const stateDir = join(proj, 'state');
+  const t1 = '2026-11-16T10:00:00.000Z';
+  const t2 = '2026-11-16T16:00:00.000Z';
+  const t3 = '2026-11-16T20:00:00.000Z';
+  const ivJsonl = [
+    JSON.stringify({ v: 1, id: 'iv:1', at: t1, category: 'decision', ref: '#55', reason: 'owner blocked', internalized: 'no', source: 'owner', kind: 'pause' }),
+    JSON.stringify({ v: 1, id: 'iv:2', at: t2, category: 'decision', ref: '#55', reason: 'owner resumed', internalized: 'no', source: 'owner', kind: 'resume' }),
+    JSON.stringify({ v: 1, id: 'iv:3', at: t3, category: 'liveness', ref: '#77', reason: 'red line', internalized: 'no', source: 'owner', kind: 'pause', redLine: true }),
+  ].join('\n') + '\n';
+  const io = memoryIo({
+    [join(stateDir, 'interventions.jsonl')]: ivJsonl,
+  });
+
+  const sources = await collect(io, proj, { projectDir: proj, noGithub: true });
+  assert.equal(sources.waits.asOf, Date.parse(t3));
+  assert.deepEqual(sources.waits.spans, [
+    { issue: 55, label: '#55', startedAt: t1, endedAt: t2, redLine: false },
+    { issue: 77, label: '#77', startedAt: t3, endedAt: null, redLine: true },
+  ]);
+
+  const dResults = computeD({ now: Date.parse(NOW), sources });
+  const d2 = dResults.find((r) => r.id === 'D2');
+  // Longest non-red-line wait is #55 from 10:00Z to 16:00Z = 6 h (level 4: <= 12 h).
+  assert.equal(d2.measurable, true);
+  assert.equal(d2.value, 6);
+  assert.equal(d2.level, 4);
 });
