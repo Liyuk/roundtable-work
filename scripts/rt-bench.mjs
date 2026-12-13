@@ -101,7 +101,7 @@ export async function collect(io, workspace, opts = {}) {
   const vetoRows = readVetoJsonl(vetoText ?? '');
   const outcomeRows = readOutcomesJsonl(outcomesText ?? '');
   const decisions = readDecisionsJsonl(decisionsText ?? '');
-  const repo = opts.noGithub ? null : deriveRepo({ repo: opts.repo, projectDir: opts.projectDir });
+  const repo = opts.noGithub ? null : deriveRepo({ repo: opts.repo, projectDir: opts.projectDir, stateDir: opts.stateDir });
   let github = emptyGitHub();
   if (repo) {
     try {

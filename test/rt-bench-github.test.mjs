@@ -88,10 +88,30 @@ function fakeRunner(issues = FIXTURE_ISSUES, prs = FIXTURE_PRS, calls = []) {
   };
 }
 
-test('deriveRepo uses explicit --repo, then <owner>__<repo> basename, else null', () => {
+test('deriveRepo uses explicit --repo, then <owner>__<repo> basename, then stateDir parent, else null', () => {
   assert.equal(deriveRepo({ repo: 'acme/widget' }), 'acme/widget');
   assert.equal(deriveRepo({ repo: 'acme/widget', projectDir: '/x/other__proj' }), 'acme/widget');
+  assert.equal(deriveRepo({ repo: 'acme/widget', stateDir: '/tmp/Liyuk__roundtable-work/state' }), 'acme/widget');
   assert.equal(deriveRepo({ projectDir: '/Users/dev/.roundtable/projects/Liyuk__roundtable-work' }), 'Liyuk/roundtable-work');
+  assert.equal(
+    deriveRepo({
+      projectDir: '/Users/dev/.roundtable/projects/acme__widget',
+      stateDir: '/tmp/Liyuk__roundtable-work/state',
+    }),
+    'acme/widget',
+  );
+  assert.equal(
+    deriveRepo({
+      projectDir: '/tmp/plain',
+      stateDir: '/tmp/Liyuk__roundtable-work/state',
+    }),
+    'Liyuk/roundtable-work',
+  );
+  assert.equal(deriveRepo({ stateDir: '/tmp/Liyuk__roundtable-work/state' }), 'Liyuk/roundtable-work');
+  assert.equal(deriveRepo({ stateDir: '/tmp/Liyuk__roundtable-work/state/' }), 'Liyuk/roundtable-work');
+  assert.equal(deriveRepo({ stateDir: '/tmp/Liyuk__roundtable-work/state///' }), 'Liyuk/roundtable-work');
+  assert.equal(deriveRepo({ stateDir: '/tmp/plain/state' }), null);
+  assert.equal(deriveRepo({ stateDir: '/tmp/rt-bench-proj-1234/state/' }), null);
   assert.equal(deriveRepo({ projectDir: '/tmp/rt-bench-proj-1234' }), null);
   assert.equal(deriveRepo({ repo: 'not-a-repo', projectDir: '/tmp/plain' }), null);
   assert.equal(deriveRepo({}), null);
@@ -252,4 +272,21 @@ test('--no-github skips the runner even when --repo is provided', async () => {
   assert.equal(code, 0);
   assert.equal(calls.length, 0);
   assert.equal(io.err, '');
+});
+
+test('collect derives repo from stateDir parent when repo and projectDir are absent', async () => {
+  const calls = [];
+  const stateDir = '/tmp/Liyuk__roundtable-work/state';
+  const io = memoryIo({});
+
+  const sources = await collect(io, '/tmp/unrelated', {
+    stateDir,
+    githubRun: fakeRunner(FIXTURE_ISSUES, FIXTURE_PRS, calls),
+  });
+
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0][calls[0].indexOf('--repo') + 1], 'Liyuk/roundtable-work');
+  assert.equal(calls[1][calls[1].indexOf('--repo') + 1], 'Liyuk/roundtable-work');
+  assert.equal(sources.github.issues.length, 2);
+  assert.equal(sources.github.prs.length, 3);
 });
