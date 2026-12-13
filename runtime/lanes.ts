@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { stripHtmlComments } from './intake.ts';
 import { createHarness, quotaDecision, runWithPolicy, type HarnessAdapter, type HarnessOutcome } from './harness.ts';
 import type { ProjectConfig } from './project-config.ts';
-import { appendRunReceipt, appendSchedLogEvent, appendVetoEvent, projectDir, resolveSupervisorForSlug, writePendingPin, type LaneState, type ProjectState, type RunReceipt } from './registry.ts';
+import { appendOutcomeEvent, appendRunReceipt, appendSchedLogEvent, appendVetoEvent, projectDir, resolveSupervisorForSlug, writePendingPin, type LaneState, type ProjectState, type RunReceipt } from './registry.ts';
 import { recordIntervention } from './lib/interventions.mjs';
 import { clipRedacted, diffHasSecret, failureSignature, failureSignatureLine, oneLine, redactDiff } from './redact.ts';
 import { assertLanePush } from './git-github.ts';
@@ -1205,6 +1205,21 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       return 'stop';
     }
     if (outcome.result.verdict !== 'pass' || (lane.writerRunId && outcome.result.runId === lane.writerRunId)) {
+      if (deps.home && deps.slug && Number.isInteger(lane.pr) && lane.pr > 0) {
+        const firstEvidence = outcome.result.evidence.find((line) => line.trim().length > 0);
+        const reason = (firstEvidence && oneLine(firstEvidence)) || 'review-reject';
+        try {
+          await appendOutcomeEvent(deps.home, deps.slug, {
+            at: new Date(nowMs()).toISOString(),
+            pr: lane.pr,
+            kind: 'rework',
+            issue: lane.issue,
+            reason,
+          });
+        } catch {
+          // Best-effort telemetry: never block or fail a lane cycle.
+        }
+      }
       recordFailure(lane, 'review', 'review-reject', outcome.result.evidence.join('\n') || 'review rejected');
       if (lane.fixRound >= config.maxFixRounds) {
         await blockLane(lane, 'review rejected after 3 fixer rounds', 'decision');
