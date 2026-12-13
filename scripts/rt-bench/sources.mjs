@@ -272,7 +272,19 @@ export function readOutcomesJsonl(text) {
   });
 }
 
-// JSONL decision rows for D3 (docs/autonomy-benchmark.md section 6).
+// Pure decisions.jsonl formatter and reader for D3 (docs/autonomy-benchmark.md section 6).
+export function formatDecisionRow({ at, verdict, ref, reason, id }) {
+  if (!DECISION_VERDICTS.includes(verdict)) {
+    throw new TypeError(`verdict must be one of ${DECISION_VERDICTS.join(', ')}`);
+  }
+  const iso = toUtcIso(at);
+  const row = { v: 1, at: iso, verdict };
+  if (id !== undefined && id !== null) row.id = oneLine('id', String(id));
+  if (ref !== undefined && ref !== null) row.ref = oneLine('ref', String(ref));
+  if (reason !== undefined && reason !== null) row.reason = oneLine('reason', String(reason));
+  return JSON.stringify(row);
+}
+
 export function readDecisionsJsonl(text) {
   return readRows(text, (raw) => {
     let row;
