@@ -25,6 +25,14 @@ import {
 import { oneLine, redactSecrets } from './redact.ts';
 import { childBody, type ChildSpec } from './split.ts';
 import {
+  cleanMemoryNote,
+  DIRECTIVES,
+  MEMORY_NOTE_MAX_CHARS,
+  parseSupervisorDirectives,
+  type DirectiveMeta,
+  type SupervisorAction,
+} from './supervisor-directives.ts';
+import {
   applyInboxResolutions,
   openSupervisorInbox,
   type SupervisorNotice,
@@ -41,79 +49,17 @@ const TRANSCRIPT_LIMIT = 12;
 export const MAX_NEW_GO_PER_WAKE = 3;
 export const MEMORY_MAX_CHARS = 6000;
 export const MEMORY_WARN_CHARS = 4800;
-export const MEMORY_NOTE_MAX_CHARS = 500;
 const SPLIT_BLOCKED_LABELS = new Set(['rt:deferred', 'rt:ask', 'rt:blocked']);
 const PROMOTE_BLOCKED_LABELS = new Set(['rt:deferred', 'rt:ask', 'rt:blocked', 'rt:hold', 'rt:wip', 'rt:go']);
 
-export type SupervisorAction =
-  | { type: 'advance' }
-  | { type: 'hold'; reason?: string }
-  | { type: 'unblock'; issue: number; project?: string; slug?: string; reply: string; by: string }
-  | { type: 'block'; issue: number; project?: string; slug?: string; reply: string; by: string }
-  | { type: 'create'; title: string; body: string; files: string[]; acceptance?: string; project?: string; slug?: string }
-  | { type: 'split'; issue: number; project?: string; slug?: string; children: ChildSpec[] }
-  | { type: 'promote'; issue: number; project?: string; slug?: string }
-  | { type: 'close'; issue: number; project?: string; slug?: string; reason: string }
-  | { type: 'remember'; note: string }
-  | { type: 'replace_memory'; notes: string[] }
-  | { type: 'upgrade'; sha: string; checkout?: string }
-  | { type: 'restart' };
-
-export type DirectiveMeta = {
-  shape: string;
-  summary: string;
+export {
+  cleanMemoryNote,
+  DIRECTIVES,
+  MEMORY_NOTE_MAX_CHARS,
+  parseSupervisorDirectives,
+  type DirectiveMeta,
+  type SupervisorAction,
 };
-
-export const DIRECTIVES = {
-  advance: {
-    shape: '{"type":"advance"}',
-    summary: 'run one lane cycle (claim, check, review, merge)',
-  },
-  hold: {
-    shape: '{"type":"hold","reason":"..."}',
-    summary: 'do not run a lane cycle this turn',
-  },
-  unblock: {
-    shape: '{"type":"unblock","issue":123,"project":"owner__repo","reply":"...","by":"self|owner"}',
-    summary: 'resume lane; "by":"self" for retry/rerun, else owner',
-  },
-  block: {
-    shape: '{"type":"block","issue":123,"project":"owner__repo","reply":"...","by":"owner"}',
-    summary: 'keep lane parked and mirror rt:blocked',
-  },
-  split: {
-    shape: '{"type":"split","issue":123,"project":"owner__repo","children":[{"title":"...","body":"...","files":["path"],"acceptance":"..."}]}',
-    summary: 'split parent issue into rt:go child issues',
-  },
-  create: {
-    shape: '{"type":"create","project":"owner__repo","title":"...","body":"...","files":["path"],"acceptance":"..."}',
-    summary: 'create standalone rt:go feature or bug issue',
-  },
-  promote: {
-    shape: '{"type":"promote","issue":123,"project":"owner__repo"}',
-    summary: 'add rt:go to an existing open feature issue',
-  },
-  close: {
-    shape: '{"type":"close","issue":123,"project":"owner__repo","reason":"..."}',
-    summary: 'comment reason and close superseded/completed open issue',
-  },
-  remember: {
-    shape: '{"type":"remember","note":"..."}',
-    summary: 'persist durable note to memory.md across sessions',
-  },
-  replace_memory: {
-    shape: '{"type":"replace_memory","notes":["..."]}',
-    summary: 'rewrite memory.md with a cleaned list of notes',
-  },
-  upgrade: {
-    shape: '{"type":"upgrade","sha":"<commit>","checkout":"<repo>"}',
-    summary: 'install pin after pinAfterMerge merge when idle',
-  },
-  restart: {
-    shape: '{"type":"restart"}',
-    summary: 'exit wrapper so launchd starts the new pin',
-  },
-} as const satisfies Record<SupervisorAction['type'], DirectiveMeta>;
 
 export type ControlEvent = {
   id: string;
@@ -219,152 +165,6 @@ function noticeOutboxEntries(pending: SupervisorNotice[]): OutboxEntry[] {
     });
   }
   return entries;
-}
-
-export function parseSupervisorDirectives(text: string): SupervisorAction[] {
-  const fence = /```roundtable-directives\s*([\s\S]*?)```/g;
-  let body: string | null = null;
-  for (const match of text.matchAll(fence)) body = match[1] ?? null;
-  if (body == null) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return [];
-  }
-  const record = parsed && typeof parsed === 'object' ? parsed as { actions?: unknown } : null;
-  const raw = Array.isArray(parsed) ? parsed : record && Array.isArray(record.actions) ? record.actions : [];
-  const actions: SupervisorAction[] = [];
-  for (const item of raw) {
-    const action = normalizeAction(item);
-    if (action) actions.push(action);
-  }
-  return actions;
-}
-
-function optionalTrimmedString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
-}
-
-function normalizeAction(item: unknown): SupervisorAction | null {
-  if (!item || typeof item !== 'object') return null;
-  const row = item as Record<string, unknown>;
-  if (typeof row.type !== 'string' || !Object.hasOwn(DIRECTIVES, row.type)) return null;
-  if (row.type === 'advance') return { type: 'advance' };
-  if (row.type === 'restart') return { type: 'restart' };
-  if (row.type === 'hold') {
-    return { type: 'hold', ...(typeof row.reason === 'string' && row.reason ? { reason: oneLine(row.reason, 240) } : {}) };
-  }
-  const project = optionalTrimmedString(row.project);
-  const slug = optionalTrimmedString(row.slug);
-  const projectScope = {
-    ...(project ? { project } : {}),
-    ...(slug ? { slug } : {}),
-  };
-  if (row.type === 'unblock' || row.type === 'block') {
-    const issue = positiveInt(row.issue);
-    if (issue == null) return null;
-    const reply = typeof row.reply === 'string' && row.reply.trim() ? oneLine(row.reply, 500) : row.type;
-    const by = typeof row.by === 'string' && row.by.trim() ? oneLine(row.by, 80) : 'owner';
-    return {
-      type: row.type,
-      issue,
-      reply,
-      by,
-      ...projectScope,
-    };
-  }
-  if (row.type === 'promote') {
-    const issue = positiveInt(row.issue);
-    if (issue == null) return null;
-    return {
-      type: 'promote',
-      issue,
-      ...projectScope,
-    };
-  }
-  if (row.type === 'close') {
-    const issue = positiveInt(row.issue);
-    const reason = typeof row.reason === 'string' && row.reason.trim() ? oneLine(row.reason, 500) : '';
-    if (issue == null || !reason) return null;
-    return {
-      type: 'close',
-      issue,
-      reason,
-      ...projectScope,
-    };
-  }
-  if (row.type === 'create') {
-    const spec = normalizeIssueSpec(row);
-    if (!spec) return null;
-    return {
-      type: 'create',
-      ...spec,
-      ...projectScope,
-    };
-  }
-  if (row.type === 'remember') {
-    const note = typeof row.note === 'string' && row.note.trim() ? cleanMemoryNote(row.note) : '';
-    if (!note) return null;
-    return { type: 'remember', note };
-  }
-  if (row.type === 'replace_memory') {
-    if (!Array.isArray(row.notes)) return null;
-    const notes: string[] = [];
-    for (const entry of row.notes) {
-      if (typeof entry !== 'string') continue;
-      const cleaned = cleanMemoryNote(entry);
-      if (cleaned) notes.push(cleaned);
-    }
-    return { type: 'replace_memory', notes };
-  }
-  if (row.type === 'split') {
-    const issue = positiveInt(row.issue);
-    if (issue == null || !Array.isArray(row.children)) return null;
-    const children: ChildSpec[] = [];
-    for (const entry of row.children) {
-      if (!entry || typeof entry !== 'object') continue;
-      const spec = normalizeIssueSpec(entry as Record<string, unknown>);
-      if (spec) children.push(spec);
-    }
-    if (!children.length) return null;
-    return {
-      type: 'split',
-      issue,
-      children,
-      ...projectScope,
-    };
-  }
-  if (row.type === 'upgrade') {
-    if (typeof row.sha !== 'string' || !/^[0-9a-f]{7,64}$/i.test(row.sha)) return null;
-    return {
-      type: 'upgrade',
-      sha: row.sha,
-      ...(typeof row.checkout === 'string' && row.checkout.trim() ? { checkout: row.checkout.trim() } : {}),
-    };
-  }
-  return null;
-}
-
-function normalizeIssueSpec(row: Record<string, unknown>): ChildSpec | null {
-  const title = typeof row.title === 'string' ? oneLine(row.title, 200) : '';
-  const body = typeof row.body === 'string' ? row.body.trim() : '';
-  const acceptance = typeof row.acceptance === 'string' && row.acceptance.trim()
-    ? row.acceptance.trim()
-    : undefined;
-  if (!title || (!body && !acceptance)) return null;
-  const files = Array.isArray(row.files)
-    ? row.files.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).map((f) => f.trim()).slice(0, 8)
-    : typeof row.files === 'string'
-      ? row.files.split(',').map((f) => f.trim()).filter(Boolean).slice(0, 8)
-      : [];
-  return { title, body, files, ...(acceptance ? { acceptance } : {}) };
-}
-
-function positiveInt(value: unknown): number | null {
-  const n = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
-  if (!Number.isInteger(n) || n <= 0) return null;
-  return n;
 }
 
 export async function loadSupervisorRolePrompt(): Promise<string> {
@@ -977,12 +777,6 @@ type MemoryFeedbackEntry = {
   reason: string;
   rejected: string;
 };
-
-export function cleanMemoryNote(text: string, max = MEMORY_NOTE_MAX_CHARS): string {
-  const clean = redactSecrets(text).replace(/\s+/g, ' ').trim();
-  if (clean.length <= max) return clean;
-  return clean.slice(0, max).trimEnd();
-}
 
 function formatLocalDate(ms: number): string {
   const d = new Date(ms);
