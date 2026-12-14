@@ -1,6 +1,6 @@
 // v2 exam scorer: read project journals and print the 72-hour exam counters.
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { isEntry } from './entry.mjs';
 import { parseArgs } from 'node:util';
 
 import { ACTION_KIND, ACTIONS_FILE } from '../runtime/completion.ts';
@@ -151,6 +151,6 @@ export async function main(argv) {
   return 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntry(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2));
 }
