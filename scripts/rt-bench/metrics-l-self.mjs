@@ -1,7 +1,7 @@
 // rt-bench L6-L8 (docs/autonomy-benchmark.md section 4, owner-proposed). Pure: `now` is passed in; no clock, no I/O.
 // Same window, productionStart and result shape as metrics-li.mjs. Source: github only (see metrics-li.mjs for its shape).
 // Decisions (the spec leaves these open):
-// - Self-originated and good PR: as in metrics-li.mjs (rt:self without a Parent line; merged, non-revert, not reverted).
+// - Self-originated and good PR: as in metrics-li.mjs (ss:self or rt:self without a Parent line; merged, non-revert, not reverted).
 // - Bench target: the first `Bench: <ULID><digit> ` line of the body. No line = no target.
 // - L7/L8 cohort: self-originated issues created in W and at or before now - 24 h.
 // - L8: an issue is invalid only when closed and (stateReason not_planned, or labelled duplicate or invalid).
@@ -11,6 +11,7 @@ import { PRODUCTION_START } from './metrics-u.mjs';
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
 const WINDOW = 7 * DAY;
+const SELF_LABELS = new Set(['ss:self', 'rt:self']);
 
 // Ascending bands: the level is the number of cutoffs reached.
 const up = (value, cuts) => cuts.filter((c) => value >= c).length;
@@ -33,7 +34,7 @@ export function computeLSelf({ now, productionStart = PRODUCTION_START, sources 
   const reverted = new Set(prs.filter((p) => p.mergedAt && p.revertOf !== undefined).map((p) => p.revertOf));
   const good = prs.filter((p) => p.mergedAt && !isRevert(p) && !reverted.has(p.number));
 
-  const self = issues.filter((i) => i.labels.includes('rt:self') && !/^Parent: #\d+/m.test(i.body));
+  const self = issues.filter((i) => i.labels.some((l) => SELF_LABELS.has(l)) && !/^Parent: #\d+/m.test(i.body));
   const cohort6 = self.filter((i) => inW(Date.parse(i.createdAt)));
   const cohort = cohort6.filter((i) => Date.parse(i.createdAt) <= now - DAY);
 
