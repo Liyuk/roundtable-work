@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { fileURLToPath } from 'node:url';
 
-import { main } from 'roundtable-work';
+import { main } from 'solosteward';
 
 const entryPath = fileURLToPath(import.meta.url);
 process.exitCode = await main(process.argv.slice(2), { entryPath });
