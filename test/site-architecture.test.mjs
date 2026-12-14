@@ -53,7 +53,7 @@ test('v2.md and autonomy-benchmark.md parse cleanly and match the rendered site'
 
   assert.ok(html.includes('UPGRADE_RESTART_EXIT'));
   assert.ok(html.includes('pinAfterMerge: true'));
-  assert.ok(html.includes('roundtable chat'));
+  assert.ok(html.includes('solosteward chat'));
   assert.ok(html.includes('Resolved: owner'));
 
   assert.ok(html.includes(bench.profile), `missing baseline profile ${bench.profile}`);
