@@ -23,6 +23,16 @@ export type RoleConfig = {
   jsonSchema?: boolean;
 };
 
+/**
+ * Built-in CLI harness presets that expand to `harness: 'command'` with a
+ * default command template using `{model}`, `{worktree}`, and `{promptFile}`
+ * unless the user explicitly provides `command:`.
+ */
+export const HARNESS_PRESETS: Record<string, string> = {
+  claude: `sh -c 'claude -p "$(cat "{promptFile}")" --model "{model}" --add-dir "{worktree}" --output-format json --permission-mode bypassPermissions'`,
+  codex: `sh -c 'cat "{promptFile}" | codex exec -m "{model}" -C "{worktree}" --full-auto -'`,
+};
+
 export type ProjectConfig = {
   checkCommand: string;
   checkTimeoutSec: number;
@@ -174,6 +184,16 @@ function asStringList(value: Yaml | undefined): string[] {
   return value.map((item) => asString(item)).filter(Boolean);
 }
 
+function applyHarnessPreset(role: RoleConfig): RoleConfig {
+  const preset = HARNESS_PRESETS[role.harness];
+  if (!preset) return role;
+  return {
+    ...role,
+    harness: 'command',
+    command: role.command || preset,
+  };
+}
+
 function readRole(map: { [key: string]: Yaml } | undefined): RoleConfig {
   if (!map) return emptyRole();
   const role: RoleConfig = {
@@ -185,7 +205,7 @@ function readRole(map: { [key: string]: Yaml } | undefined): RoleConfig {
   const command = asString(map.command);
   if (command) role.command = command;
   if (map.jsonSchema === true) role.jsonSchema = true;
-  return role;
+  return applyHarnessPreset(role);
 }
 
 export function projectConfigFromDocument(value: Yaml): ProjectConfig {
@@ -354,10 +374,10 @@ export function projectConfigFromSettings(raw: unknown): ProjectConfig {
     const row = roles[name];
     if (!row || typeof row !== 'object') return emptyRole();
     const rec = row as Record<string, unknown>;
-    return {
+    return applyHarnessPreset({
       harness: typeof rec.harness === 'string' ? rec.harness : '',
       model: typeof rec.model === 'string' ? rec.model : '',
-    };
+    });
   };
   config.roles.implementer = read('implementer');
   config.roles.reviewer = read('reviewer');
