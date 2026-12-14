@@ -5,7 +5,7 @@ import { findDeadRefs } from './check-doc-refs.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const skillDir = join(root, '.agents', 'skills', 'roundtable-work');
-const ignored = new Set(['.git', 'node_modules', '.roundtable', '.claude']);
+const ignored = new Set(['.git', 'node_modules', '.roundtable', '.solosteward', '.claude']);
 const errors = [];
 let count = 0;
 
