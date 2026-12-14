@@ -256,7 +256,7 @@ test('add migrates settings once and registers the project', async () => {
   const yml = readFileSync(join(repo, '.roundtable.yml'), 'utf8');
   assert.match(yml, /node scripts\/check\.mjs/);
   assert.match(yml, /composer-2\.5/);
-  const registry = JSON.parse(readFileSync(join(home, '.roundtable', 'registry.json'), 'utf8'));
+  const registry = JSON.parse(readFileSync(join(home, '.solosteward', 'registry.json'), 'utf8'));
   assert.equal(registry.projects[0].slug, 'acme__widget');
   assert.equal(registry.projects[0].checkout.includes(repo) || registry.projects[0].checkout === repo, true);
   rmSync(home, { recursive: true, force: true });
@@ -357,7 +357,7 @@ test('a pin that fails its start budget rolls back and reports the merged issue'
   await writePreviousSha(releases, 'aaaa');
   await writeActiveSha(releases, 'bbbb');
   await writePendingPin(home, { sha: 'bbbb', slug: 'acme__widget', issue: 11 });
-  const startsAt = join(home, '.roundtable', 'supervisor-starts');
+  const startsAt = join(home, '.solosteward', 'supervisor-starts');
   for (let i = 0; i < 5; i += 1) await recordSupervisedStart(startsAt);
   const seen = [];
   const code = await supervise({

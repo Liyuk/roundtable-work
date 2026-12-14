@@ -7,7 +7,7 @@ import test from 'node:test';
 import { openInbox } from '../../runtime/inbox.ts';
 import { runProjectCycle } from '../../runtime/lanes.ts';
 import { defaultProjectConfig, writeProjectConfig } from '../../runtime/project-config.ts';
-import { addProject, emptyState, saveState, writePendingPin } from '../../runtime/registry.ts';
+import { addProject, dataRoot, emptyState, saveState, writePendingPin } from '../../runtime/registry.ts';
 import {
   MAX_NEW_GO_PER_WAKE,
   collectSupervisorSnapshot,
@@ -113,7 +113,7 @@ test('supervise leaves inbox pending on delivery error and retries on next wakeu
     assert.equal(deliveredBatches[0][0].id, 'ev-retry');
     assert.equal(openInbox(home).applied('ev-retry'), true);
 
-    const logText = readFileSync(join(home, '.roundtable', 'logs', 'supervisor.log'), 'utf8');
+    const logText = readFileSync(join(dataRoot(home), 'logs', 'supervisor.log'), 'utf8');
     assert.match(logText, /session disconnected/);
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -155,7 +155,7 @@ test('launchd crash-restart budget triggers rollbackPending before waking superv
     await writeActiveSha(releases, 'newsha');
     await writePendingPin(home, { sha: 'newsha', slug: 'acme__widget', issue: 77 });
 
-    const startsAt = join(home, '.roundtable', 'supervisor-starts');
+    const startsAt = join(home, '.solosteward', 'supervisor-starts');
     for (let i = 0; i < 5; i += 1) await recordSupervisedStart(startsAt);
 
     let sessionWoken = false;
@@ -507,7 +507,7 @@ test('promote skips candidates with open dependencies and promotes once closed',
     assert.match(first.skippedPromotes[0].reason, /#11.*open dependency #10/i);
     assert.match(first.skippedPromotes[1].reason, /#12.*open dependency #10/i);
 
-    const logText = readFileSync(join(home, '.roundtable', 'logs', 'supervisor.log'), 'utf8');
+    const logText = readFileSync(join(dataRoot(home), 'logs', 'supervisor.log'), 'utf8');
     assert.match(logText, /promote #11 skipped: open dependency #10/);
     assert.match(logText, /promote #12 skipped: open dependency #10/);
 
@@ -550,7 +550,7 @@ test('promote skips candidates with unpassed operator-run or exam prerequisites 
     assert.match(first.skippedPromotes[0].reason, /unpassed operator-run\/exam prerequisite/i);
     assert.match(first.skippedPromotes[1].reason, /unpassed operator-run\/exam prerequisite/i);
 
-    const logText = readFileSync(join(home, '.roundtable', 'logs', 'supervisor.log'), 'utf8');
+    const logText = readFileSync(join(dataRoot(home), 'logs', 'supervisor.log'), 'utf8');
     assert.match(logText, /promote #20 skipped: unpassed operator-run\/exam prerequisite/);
     assert.match(logText, /promote #21 skipped: unpassed operator-run\/exam prerequisite/);
 
@@ -613,7 +613,7 @@ test('supervisor candidate list includes Dependencies section and supervise logs
     assert.equal(prompts.length, 1);
     assert.match(prompts[0], /Dependencies: Depends on #30 72h exam/);
     assert.equal(issues.find((i) => i.number === 31).labels.includes('rt:go'), false);
-    const logText = readFileSync(join(home, '.roundtable', 'logs', 'supervisor.log'), 'utf8');
+    const logText = readFileSync(join(dataRoot(home), 'logs', 'supervisor.log'), 'utf8');
     assert.match(logText, /promote #31 skipped: open dependency #30/);
   } finally {
     rmSync(home, { recursive: true, force: true });

@@ -1,7 +1,7 @@
 /** Global project registry and per-project runtime data. Nothing here is written into a repo. */
 import { access, mkdir, readFile, rename, rm, writeFile, appendFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { constants, readFileSync } from 'node:fs';
+import { constants, existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { DEFAULT_LANES, type ProjectConfig } from './project-config.ts';
@@ -210,8 +210,13 @@ export type SupervisorSession = {
   contextTokens?: number;
 };
 
-export function dataRoot(home: string): string {
-  return join(home, '.roundtable');
+export function dataRoot(home: string, env: NodeJS.ProcessEnv = process.env): string {
+  const override = env.SOLOSTEWARD_HOME?.trim() || env.ROUNDTABLE_HOME?.trim();
+  if (override) return override;
+  const next = join(home, '.solosteward');
+  const legacy = join(home, '.roundtable');
+  if (!existsSync(next) && existsSync(legacy)) return legacy;
+  return next;
 }
 
 export function registryPath(home: string): string {

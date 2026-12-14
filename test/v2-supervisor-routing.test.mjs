@@ -366,7 +366,7 @@ test('loadSupervisorBinding merges partial overrides over base supervisor.json a
   });
   await bindProjectSupervisor(home, pAlpha.slug, 'alpha');
 
-  mkdirSync(join(home, '.roundtable'), { recursive: true });
+  mkdirSync(join(home, '.solosteward'), { recursive: true });
   writeFileSync(
     supervisorConfigPath(home),
     JSON.stringify({
@@ -377,7 +377,7 @@ test('loadSupervisorBinding merges partial overrides over base supervisor.json a
     }),
   );
 
-  mkdirSync(join(home, '.roundtable', 'supervisors', 'alpha'), { recursive: true });
+  mkdirSync(join(home, '.solosteward', 'supervisors', 'alpha'), { recursive: true });
   writeFileSync(
     supervisorConfigPath(home, 'alpha'),
     JSON.stringify({

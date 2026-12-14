@@ -106,7 +106,7 @@ test('supervise holds unless the session emits advance', async () => {
     assert.equal(harness.calls[0].resume, false);
     assert.match(harness.calls[0].prompt, /Mode: wake/);
     assert.match(harness.calls[0].prompt, /tick:1700000000000/);
-    assert.match(harness.calls[0].prompt, /You are the persistent supervisor/);
+    assert.match(harness.calls[0].prompt, /You are the persistent SoloSteward supervisor/);
 
     mode = 'advance';
     const ran = await supervise({
@@ -559,6 +559,34 @@ test('unblock directive and rendered role prompt document self-unblock authority
     parseSupervisorDirectives(fence([{ type: 'unblock', issue: 42, reply: 'retrying after transient CI failure', by: 'self' }])),
     [{ type: 'unblock', issue: 42, reply: 'retrying after transient CI failure', by: 'self' }],
   );
+});
+
+test('supervisor-control recognizes both ss:* and rt:* labels and writes ss:* labels', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-dual-labels-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const mock = fakeForge([
+      { number: 1, title: 'SS blocked', body: 'x', labels: ['ss:blocked'], state: 'open' },
+      { number: 2, title: 'RT blocked', body: 'x', labels: ['rt:blocked'], state: 'open' },
+      { number: 3, title: 'SS deferred', body: 'x', labels: ['ss:deferred'], state: 'open' },
+      { number: 4, title: 'SS go parent', body: 'x', labels: ['ss:go'], state: 'open' },
+    ]);
+
+    await executeSupervisorActions([
+      { type: 'unblock', issue: 1, reply: 'go 1', by: 'owner' },
+      { type: 'unblock', issue: 2, reply: 'go 2', by: 'owner' },
+      { type: 'promote', issue: 3 },
+      { type: 'split', issue: 4, children: [{ title: 'Child', body: 'Work', files: ['runtime/a.ts'] }] },
+    ], { home, openForge: async () => mock.forge });
+
+    assert.deepEqual(mock.issues.find((i) => i.number === 1).labels, ['ss:go']);
+    assert.deepEqual(mock.issues.find((i) => i.number === 2).labels, ['ss:go']);
+    assert.deepEqual(mock.issues.find((i) => i.number === 3).labels, ['ss:deferred']);
+    assert.deepEqual(mock.issues.find((i) => i.number === 4).labels, ['ss:hold']);
+    assert.deepEqual(mock.created[0].labels, ['ss:go']);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test('mirrorBlock and mirrorUnblock emit ss:blocked and ss:go while cleaning up legacy rt:* labels', async () => {

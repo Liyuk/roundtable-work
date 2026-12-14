@@ -245,19 +245,51 @@ test('releasesRootForEntry and resolvePinnedSha read the install layout', async 
   assert.equal(await resolvePinnedSha(layout.entryPath, root), 'sha12345');
 });
 
-test('defaultReleasesRoot returns ~/.local/share/roundtable-v2/releases or honors XDG_DATA_HOME', () => {
-  assert.equal(
-    defaultReleasesRoot('/Users/alice', {}),
-    join('/Users/alice', '.local', 'share', 'roundtable-v2', 'releases'),
-  );
-  assert.equal(
-    defaultReleasesRoot('/Users/alice', { XDG_DATA_HOME: '' }),
-    join('/Users/alice', '.local', 'share', 'roundtable-v2', 'releases'),
-  );
-  assert.equal(
-    defaultReleasesRoot('/Users/alice', { XDG_DATA_HOME: '/var/data' }),
-    join('/var/data', 'roundtable-v2', 'releases'),
-  );
+test('defaultReleasesRoot returns ~/.local/share/solosteward/releases with legacy fallback and honors XDG_DATA_HOME and env overrides', () => {
+  const missingHome = mkdtempSync(join(tmpdir(), 'rt-rel-missing-'));
+  const legacyHome = mkdtempSync(join(tmpdir(), 'rt-rel-legacy-'));
+  const bothHome = mkdtempSync(join(tmpdir(), 'rt-rel-both-'));
+  try {
+    mkdirSync(join(legacyHome, '.local', 'share', 'roundtable-v2'), { recursive: true });
+    mkdirSync(join(bothHome, '.local', 'share', 'roundtable-v2'), { recursive: true });
+    mkdirSync(join(bothHome, '.local', 'share', 'solosteward'), { recursive: true });
+
+    assert.equal(
+      defaultReleasesRoot(missingHome, {}),
+      join(missingHome, '.local', 'share', 'solosteward', 'releases'),
+    );
+    assert.equal(
+      defaultReleasesRoot(missingHome, { XDG_DATA_HOME: '' }),
+      join(missingHome, '.local', 'share', 'solosteward', 'releases'),
+    );
+    assert.equal(
+      defaultReleasesRoot(missingHome, { XDG_DATA_HOME: '/var/data' }),
+      join('/var/data', 'solosteward', 'releases'),
+    );
+    assert.equal(
+      defaultReleasesRoot(legacyHome, {}),
+      join(legacyHome, '.local', 'share', 'roundtable-v2', 'releases'),
+    );
+    assert.equal(
+      defaultReleasesRoot(bothHome, {}),
+      join(bothHome, '.local', 'share', 'solosteward', 'releases'),
+    );
+    assert.equal(
+      defaultReleasesRoot(missingHome, {
+        SOLOSTEWARD_RELEASES_DIR: '/opt/ss/releases',
+        ROUNDTABLE_RELEASES_DIR: '/opt/rt/releases',
+      }),
+      '/opt/ss/releases',
+    );
+    assert.equal(
+      defaultReleasesRoot(missingHome, { ROUNDTABLE_RELEASES_DIR: '/opt/rt/releases' }),
+      '/opt/rt/releases',
+    );
+  } finally {
+    rmSync(missingHome, { recursive: true, force: true });
+    rmSync(legacyHome, { recursive: true, force: true });
+    rmSync(bothHome, { recursive: true, force: true });
+  }
 });
 
 test('systemd unit template documents current entry and does not suppress upgrade restart exit', async () => {
@@ -401,15 +433,16 @@ test('extractPinFromGitArchive fails cleanly without leaving an empty release di
   await assert.rejects(access(destDir), /ENOENT/);
 });
 
-test('renderGlobalLaunchdPlist configures io.roundtable.supervisor for liveness and prompt pin restarts', () => {
+test('renderGlobalLaunchdPlist configures io.solosteward.supervisor for liveness and prompt pin restarts', () => {
   const plist = renderGlobalLaunchdPlist({
     releasesRoot: '/opt/releases',
-    logDir: '/var/log/roundtable',
+    logDir: '/var/log/solosteward',
     nodePath: '/usr/local/bin/node',
   });
-  assert.match(plist, /<key>Label<\/key>\s*<string>io\.roundtable\.supervisor<\/string>/);
+  assert.match(plist, /<key>Label<\/key>\s*<string>io\.solosteward\.supervisor<\/string>/);
   assert.match(plist, /<string>supervise<\/string>/);
   assert.match(plist, /<key>SuccessfulExit<\/key>\s*<false\/>/);
+  assert.match(plist, /<key>SOLOSTEWARD_SUPERVISOR<\/key>\s*<string>launchd<\/string>/);
   assert.match(plist, /<key>ROUNDTABLE_SUPERVISOR<\/key>\s*<string>launchd<\/string>/);
   assert.match(plist, /<key>ThrottleInterval<\/key>\s*<integer>10<\/integer>/);
 });

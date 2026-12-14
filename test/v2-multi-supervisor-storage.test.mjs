@@ -71,27 +71,42 @@ test('assertSafeSupervisorName accepts safe names and rejects unsafe paths/chara
   assert.throws(() => turnLockDir('/tmp/x', '..'), /invalid supervisor name/);
 });
 
-test('path helpers preserve legacy default paths and isolate named supervisors under supervisors/<name>/', () => {
+test('path helpers default to ~/.solosteward, fall back to ~/.roundtable, and isolate named supervisors under supervisors/<name>/', () => {
   const home = '/Users/example';
 
-  assert.equal(supervisorDir(home), join(home, '.roundtable'));
-  assert.equal(supervisorDir(home, 'default'), join(home, '.roundtable'));
-  assert.equal(supervisorConfigPath(home), join(home, '.roundtable', 'supervisor.json'));
-  assert.equal(supervisorSessionPath(home), join(home, '.roundtable', 'supervisor-session.json'));
-  assert.equal(turnLockDir(home), join(home, '.roundtable', 'supervisor-session.lock'));
-  assert.equal(supervisorSessionDir(home), join(home, '.roundtable', 'supervisor-session'));
-  assert.equal(supervisorInboxPath(home), join(home, '.roundtable', 'supervisor-session', 'inbox.jsonl'));
-  assert.equal(supervisorInboxCursorPath(home), join(home, '.roundtable', 'supervisor-session', 'inbox-cursor.json'));
-  assert.equal(outboxPath(home), join(home, '.roundtable', 'supervisor-session', 'outbox.jsonl'));
+  assert.equal(supervisorDir(home), join(home, '.solosteward'));
+  assert.equal(supervisorDir(home, 'default'), join(home, '.solosteward'));
+  assert.equal(supervisorConfigPath(home), join(home, '.solosteward', 'supervisor.json'));
+  assert.equal(supervisorSessionPath(home), join(home, '.solosteward', 'supervisor-session.json'));
+  assert.equal(turnLockDir(home), join(home, '.solosteward', 'supervisor-session.lock'));
+  assert.equal(supervisorSessionDir(home), join(home, '.solosteward', 'supervisor-session'));
+  assert.equal(supervisorInboxPath(home), join(home, '.solosteward', 'supervisor-session', 'inbox.jsonl'));
+  assert.equal(supervisorInboxCursorPath(home), join(home, '.solosteward', 'supervisor-session', 'inbox-cursor.json'));
+  assert.equal(outboxPath(home), join(home, '.solosteward', 'supervisor-session', 'outbox.jsonl'));
 
-  assert.equal(supervisorDir(home, 'alpha'), join(home, '.roundtable', 'supervisors', 'alpha'));
-  assert.equal(supervisorConfigPath(home, 'alpha'), join(home, '.roundtable', 'supervisors', 'alpha', 'supervisor.json'));
-  assert.equal(supervisorSessionPath(home, 'alpha'), join(home, '.roundtable', 'supervisors', 'alpha', 'supervisor-session.json'));
-  assert.equal(turnLockDir(home, 'alpha'), join(home, '.roundtable', 'supervisors', 'alpha', 'supervisor-session.lock'));
-  assert.equal(supervisorSessionDir(home, 'alpha'), join(home, '.roundtable', 'supervisors', 'alpha'));
-  assert.equal(supervisorInboxPath(home, 'alpha'), join(home, '.roundtable', 'supervisors', 'alpha', 'inbox.jsonl'));
-  assert.equal(supervisorInboxCursorPath(home, 'alpha'), join(home, '.roundtable', 'supervisors', 'alpha', 'inbox-cursor.json'));
-  assert.equal(outboxPath(home, 'alpha'), join(home, '.roundtable', 'supervisors', 'alpha', 'outbox.jsonl'));
+  assert.equal(supervisorDir(home, 'alpha'), join(home, '.solosteward', 'supervisors', 'alpha'));
+  assert.equal(supervisorConfigPath(home, 'alpha'), join(home, '.solosteward', 'supervisors', 'alpha', 'supervisor.json'));
+  assert.equal(supervisorSessionPath(home, 'alpha'), join(home, '.solosteward', 'supervisors', 'alpha', 'supervisor-session.json'));
+  assert.equal(turnLockDir(home, 'alpha'), join(home, '.solosteward', 'supervisors', 'alpha', 'supervisor-session.lock'));
+  assert.equal(supervisorSessionDir(home, 'alpha'), join(home, '.solosteward', 'supervisors', 'alpha'));
+  assert.equal(supervisorInboxPath(home, 'alpha'), join(home, '.solosteward', 'supervisors', 'alpha', 'inbox.jsonl'));
+  assert.equal(supervisorInboxCursorPath(home, 'alpha'), join(home, '.solosteward', 'supervisors', 'alpha', 'inbox-cursor.json'));
+  assert.equal(outboxPath(home, 'alpha'), join(home, '.solosteward', 'supervisors', 'alpha', 'outbox.jsonl'));
+
+  const legacyHome = mkdtempSync(join(tmpdir(), 'rt-legacy-home-'));
+  try {
+    mkdirSync(join(legacyHome, '.roundtable'), { recursive: true });
+    assert.equal(dataRoot(legacyHome, {}), join(legacyHome, '.roundtable'));
+    mkdirSync(join(legacyHome, '.solosteward'), { recursive: true });
+    assert.equal(dataRoot(legacyHome, {}), join(legacyHome, '.solosteward'));
+    assert.equal(
+      dataRoot(legacyHome, { SOLOSTEWARD_HOME: '/tmp/ss-home', ROUNDTABLE_HOME: '/tmp/rt-home' }),
+      '/tmp/ss-home',
+    );
+    assert.equal(dataRoot(legacyHome, { ROUNDTABLE_HOME: '/tmp/rt-home' }), '/tmp/rt-home');
+  } finally {
+    rmSync(legacyHome, { recursive: true, force: true });
+  }
 });
 
 test('registry enforces strict 1:M supervisor ownership, bind/unbind, and slug resolution', async () => {

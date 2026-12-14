@@ -178,7 +178,7 @@ test('supervisor rotates to a new conversation when context exceeds threshold an
     });
     assert.equal(convArg(spawn.calls[2].args), null);
     const seedPrompt = promptArg(spawn.calls[2].args);
-    assert.match(seedPrompt, /You are the persistent supervisor/);
+    assert.match(seedPrompt, /You are the persistent SoloSteward supervisor/);
     assert.match(seedPrompt, /Keep PRs small\./);
     assert.match(seedPrompt, /lane-0: reviewing #998 \(PR #101\)/);
     assert.match(seedPrompt, /Watch #998 closely/);

@@ -26,11 +26,11 @@ const readJsonl = (file) =>
     .filter(Boolean)
     .map((line) => JSON.parse(line));
 
-test('exports OUTBOX_MODULE and default outboxPath under <home>/.roundtable/supervisor-session/outbox.jsonl', () => {
+test('exports OUTBOX_MODULE and default outboxPath under <home>/.solosteward/supervisor-session/outbox.jsonl', () => {
   assert.equal(OUTBOX_MODULE, 'outbox');
   assert.equal(
     outboxPath('/Users/example'),
-    join('/Users/example', '.roundtable', 'supervisor-session', 'outbox.jsonl'),
+    join('/Users/example', '.solosteward', 'supervisor-session', 'outbox.jsonl'),
   );
 });
 
