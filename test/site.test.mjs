@@ -34,7 +34,7 @@ const FORBIDDEN_DATA = [
   ['API key prefix', /\bsk-[A-Za-z0-9_-]{16,}/],
   ['private key header', /-----BEGIN/],
   ['email address', /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/],
-  ['real repo issue or PR link', /github\.com\/Liyuk\/roundtable-work\/(issues|pull)\//],
+  ['real repo issue or PR link', /github\.com\/Liyuk\/(?:roundtable-work|solosteward)\/(issues|pull)\//],
   ['any URL', /https?:\/\//i],
   ['private deployment directory', /\.roundtable/],
 ];
