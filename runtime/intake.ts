@@ -123,6 +123,8 @@ export function issueHasLabel(issue: ForgeIssue, name: string): boolean {
   return issueLabels(issue).includes(name);
 }
 
+function issueHasTag(issue: ForgeIssue, tag: string): boolean { return issueHasLabel(issue, `ss:${tag}`) || issueHasLabel(issue, `rt:${tag}`); }
+
 export function bodyHasField(body: string, field: string): boolean {
   const name = field.endsWith(':') ? field.slice(0, -1) : field;
   return new RegExp(`^${name}\\s*:`, 'mi').test(body);
@@ -143,17 +145,15 @@ export function parseTestField(body: string): string | null {
 
 export function isAdmittedChild(issue: ForgeIssue, parent: ForgeIssue | null): boolean {
   const body = stripHtmlComments(issue.body);
-  if (!issueHasLabel(issue, 'rt:go')) return false;
-  if (issueHasLabel(issue, 'rt:hold') || issueHasLabel(issue, 'rt:ask') || issueHasLabel(issue, 'rt:blocked')) {
-    return false;
-  }
+  if (!issueHasTag(issue, 'go')) return false;
+  if (issueHasTag(issue, 'hold') || issueHasTag(issue, 'ask') || issueHasTag(issue, 'blocked')) return false;
   if (!bodyHasField(body, 'Requirement:') || !bodyHasField(body, 'Expected:') || !bodyHasField(body, 'Test:')) {
     return false;
   }
   const parentNum = parseRequirementNumber(body);
   if (parentNum == null || !parent) return false;
   if (parent.number !== parentNum) return false;
-  return issueHasLabel(parent, 'rt:requirement');
+  return issueHasTag(parent, 'requirement');
 }
 
 function rowIssue(row: InboxRow): number | null {
@@ -246,8 +246,7 @@ export async function poll(ctx: PollContext = {}): Promise<PollCycleStats> {
   const issues = [...(await ctx.forge.listOpenIssues())].sort((a, b) => a.number - b.number);
 
   for (const issue of issues) {
-    if (!issueHasLabel(issue, 'rt:go')) continue;
-    if (issueHasLabel(issue, 'rt:blocked')) continue;
+    if (!issueHasTag(issue, 'go') || issueHasTag(issue, 'blocked')) continue;
     const body = stripHtmlComments(issue.body);
     if (!bodyHasField(body, 'Test:')) {
       const refuseId = `refuse:issue:${issue.number}:missing-test`;
