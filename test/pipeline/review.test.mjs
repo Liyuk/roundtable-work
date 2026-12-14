@@ -425,8 +425,8 @@ test('a non-terminal reviewer result journals review_fail and blocks at the atte
   assert.ok(inbox.row(`review:fail:${head}:2`));
   assert.ok(inbox.row(`block:review:${head}`));
   assert.equal(comments.length, 1);
-  assert.match(comments[0], /rt:blocked/);
-  assert.deepEqual(labels, ['rt:blocked']);
+  assert.match(comments[0], /SoloSteward:.*ss:blocked/);
+  assert.deepEqual(labels, ['ss:blocked']);
 
   await runReviewerPullRequest(ctx, issueNumber);
   assert.equal(spawns, 2);
