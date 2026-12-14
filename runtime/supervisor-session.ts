@@ -48,7 +48,9 @@ async function resolveContextThreshold(
 ): Promise<number> {
   const fromOption = positiveThreshold(explicit);
   if (fromOption !== undefined) return fromOption;
-  const fromEnv = positiveThreshold(env.ROUNDTABLE_SUPERVISOR_CONTEXT_THRESHOLD);
+  const fromEnv =
+    positiveThreshold(env.SOLOSTEWARD_SUPERVISOR_CONTEXT_THRESHOLD)
+    ?? positiveThreshold(env.ROUNDTABLE_SUPERVISOR_CONTEXT_THRESHOLD);
   if (fromEnv !== undefined) return fromEnv;
   const fromSupervisor = await readContextThresholdFromConfig(supervisorConfigPath(home, supervisor));
   if (fromSupervisor !== undefined) return fromSupervisor;
