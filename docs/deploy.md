@@ -32,6 +32,40 @@ Before `rtd install`, write the config files with `rtd init`: run it in a termin
 writes only the existing config files, never secret values, and re-running with the same input changes
 nothing. Then check the result with `npm run doctor` and `rtd doctor --workspace <dir>`.
 
+## Linux systemd quickstart (`roundtable systemd-unit`)
+
+For 7x24 hosting on Linux using `systemd --user` and `roundtable supervise`:
+
+1. Create the user unit directory and log directory, then generate `~/.config/systemd/user/roundtable.service`:
+
+   ```sh
+   mkdir -p ~/.config/systemd/user ~/.local/state/roundtable/logs
+   roundtable systemd-unit --global --log-dir ~/.local/state/roundtable/logs \
+     > ~/.config/systemd/user/roundtable.service
+   ```
+
+   Pass `--releases <dir>` if your pinned releases live outside the default `~/.local/share/roundtable-v2/releases` (`$XDG_DATA_HOME/roundtable-v2/releases`).
+
+2. Reload systemd and enable and start the unit:
+
+   ```sh
+   systemctl --user daemon-reload
+   systemctl --user enable --now roundtable.service
+   ```
+
+3. Enable lingering so the user service starts at boot and stays up after logout:
+
+   ```sh
+   loginctl enable-linger "$USER"
+   ```
+
+4. Check service status and logs:
+
+   ```sh
+   systemctl --user status roundtable.service
+   tail -f ~/.local/state/roundtable/logs/supervisor.out.log
+   ```
+
 ## Cloud server (recommended, Linux)
 
 1. Install and sign in to the GitHub CLI and the harness CLIs for the user that will run rtd.
