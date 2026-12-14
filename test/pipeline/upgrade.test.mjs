@@ -178,7 +178,7 @@ test('a bad candidate leaves the pointer, is removed, and one issue is posted', 
   assert.equal(readlinkSync(join(layout.releases, CURRENT_LINK)), beforeLink);
   assert.equal(state.issues.length, 1);
   assert.match(state.issues[0].body, /doctor/i);
-  assert.deepEqual(state.issues[0].labels, ['type:bug', 'rt:self']);
+  assert.deepEqual(state.issues[0].labels, ['type:bug', 'ss:self']);
   assert.equal(state.removed.length, 1);
   assert.equal(state.removed[0], dest);
   await assert.rejects(access(dest), /ENOENT/);
@@ -200,7 +200,7 @@ test('exhausting the start limit on the new pin restores the previous pin and po
   assert.equal(readlinkSync(join(layout.releases, CURRENT_LINK)), 'good8888');
   assert.equal(state.issues.length, 1);
   assert.match(state.issues[0].title, /rolled back/i);
-  assert.deepEqual(state.issues[0].labels, ['type:bug', 'rt:self']);
+  assert.deepEqual(state.issues[0].labels, ['type:bug', 'ss:self']);
 
   const again = await runPinRollback({
     workspace: layout.workspace,

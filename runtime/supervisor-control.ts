@@ -34,6 +34,8 @@ import {
 } from './supervisor-directives.ts';
 import {
   applyInboxResolutions,
+  hasLabel,
+  matchingLabels,
   openSupervisorInbox,
   type SupervisorNotice,
 } from './supervisor-inbox.ts';
@@ -49,16 +51,6 @@ const TRANSCRIPT_LIMIT = 12;
 export const MAX_NEW_GO_PER_WAKE = 3;
 export const MEMORY_MAX_CHARS = 6000;
 export const MEMORY_WARN_CHARS = 4800;
-const LABEL_PREFIXES = ['ss:', 'rt:'] as const;
-
-function hasLabel(labels: readonly string[], name: string): boolean {
-  return LABEL_PREFIXES.some((prefix) => labels.includes(`${prefix}${name}`));
-}
-
-function matchingLabels(labels: readonly string[], names: readonly string[]): string[] {
-  const wanted = new Set(names.flatMap((name) => LABEL_PREFIXES.map((prefix) => `${prefix}${name}`)));
-  return labels.filter((label) => wanted.has(label));
-}
 
 const SPLIT_BLOCKED_LABELS = new Set([
   'ss:deferred', 'ss:ask', 'ss:blocked',
@@ -626,8 +618,8 @@ export function formatQueueStatus(snapshot: SupervisorSnapshot): string | undefi
   const activeLanes = snapshot.activeLanes ?? [];
 
   const header = snapshot.allLanesIdle && queuedRtGoCount === 0
-    ? `The rt:go queue is empty and all ${idleLanes} lane(s) are idle. Top up with up to ${targetNew} new rt:go issue(s) (cap ${MAX_NEW_GO_PER_WAKE} per wake) using \`split\`, \`promote\`, or \`create\` instead of \`hold\`.`
-    : `${idleLanes} idle lane(s) outnumber ${queuedRtGoCount} queued rt:go issue(s). Top up with up to ${targetNew} new rt:go issue(s) (cap ${MAX_NEW_GO_PER_WAKE} per wake) using \`split\`, \`promote\`, or \`create\`, preferring issues whose Files: do not overlap with active lanes.`;
+    ? `The ss:go queue is empty and all ${idleLanes} lane(s) are idle. Top up with up to ${targetNew} new ss:go issue(s) (cap ${MAX_NEW_GO_PER_WAKE} per wake) using \`split\`, \`promote\`, or \`create\` instead of \`hold\`.`
+    : `${idleLanes} idle lane(s) outnumber ${queuedRtGoCount} queued ss:go issue(s). Top up with up to ${targetNew} new ss:go issue(s) (cap ${MAX_NEW_GO_PER_WAKE} per wake) using \`split\`, \`promote\`, or \`create\`, preferring issues whose Files: do not overlap with active lanes.`;
 
   const lines = [header];
   if (activeLanes.length) {

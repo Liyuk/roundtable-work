@@ -76,9 +76,9 @@ test('formatQueueStatus surfaces top-up guidance and active lane Files: when idl
     assert.equal(snapshot.queueEmpty, false);
 
     const queueStatus = formatQueueStatus(snapshot);
-    assert.ok(queueStatus, 'expected queueStatus when 1 lane is idle and 0 rt:go issues are queued');
-    assert.match(queueStatus, /1 idle lane\(s\) outnumber 0 queued rt:go issue\(s\)/);
-    assert.match(queueStatus, /up to 1 new rt:go issue\(s\) \(cap 3 per wake\)/);
+    assert.ok(queueStatus, 'expected queueStatus when 1 lane is idle and 0 ss:go issues are queued');
+    assert.match(queueStatus, /1 idle lane\(s\) outnumber 0 queued ss:go issue\(s\)/);
+    assert.match(queueStatus, /up to 1 new ss:go issue\(s\) \(cap 3 per wake\)/);
     assert.match(queueStatus, /Active lanes \(avoid overlapping Files:\):/);
     assert.match(queueStatus, /acme\/widget 1: #10 Active lane work \| Files: runtime\/supervisor-control\.ts, runtime\/lanes\.ts/);
     assert.match(queueStatus, /Candidate open issues:/);
@@ -126,7 +126,7 @@ test('formatQueueStatus returns undefined when queuedRtGoCount >= idleLanes or n
   }
 });
 
-test('formatQueueStatus caps suggested top-up at 3 new rt:go per wake', () => {
+test('formatQueueStatus caps suggested top-up at 3 new ss:go per wake', () => {
   const text = formatQueueStatus({
     fingerprint: 'fp',
     allLanesIdle: false,
@@ -141,7 +141,7 @@ test('formatQueueStatus caps suggested top-up at 3 new rt:go per wake', () => {
     stalledLanes: [],
   });
   assert.ok(text);
-  assert.match(text, /up to 3 new rt:go issue\(s\) \(cap 3 per wake\)/);
+  assert.match(text, /up to 3 new ss:go issue\(s\) \(cap 3 per wake\)/);
 });
 
 test('deliverSupervisorWake includes Queue status when idleLanes > queuedRtGoCount while a lane is busy', async () => {
@@ -185,7 +185,7 @@ test('deliverSupervisorWake includes Queue status when idleLanes > queuedRtGoCou
 
     assert.equal(prompts.length, 1);
     assert.match(prompts[0], /Queue status:/);
-    assert.match(prompts[0], /1 idle lane\(s\) outnumber 0 queued rt:go issue\(s\)/);
+    assert.match(prompts[0], /1 idle lane\(s\) outnumber 0 queued ss:go issue\(s\)/);
     assert.match(prompts[0], /acme\/widget 1: #10 In review \| Files: runtime\/lanes\.ts/);
     assert.match(prompts[0], /Candidate open issues:/);
     assert.match(prompts[0], /#15 \[enhancement\] Ready candidate/);
