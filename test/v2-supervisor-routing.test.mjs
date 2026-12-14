@@ -212,7 +212,7 @@ test('M=1 defaults project for directives; M>=2 refuses missing project and reje
   assert.match(crossNotes[0], /not owned by supervisor "alpha"/);
   assert.equal(crossRes.skippedPromotes?.length, 1);
   assert.equal(crossRes.skippedActions?.length, 3);
-  assert.equal(betaForge.issues.find((i) => i.number === 99).labels.includes('rt:go'), false);
+  assert.equal(betaForge.issues.find((i) => i.number === 99).labels.includes('ss:go'), false);
   assert.equal(betaForge.created.length, 0);
 
   // Add second project to alpha -> M=2

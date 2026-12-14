@@ -748,7 +748,7 @@ test('runs.jsonl records implement, local-check, fix, review receipts and timeou
     });
   }
   assert.equal(timeoutComments.length, 1);
-  assert.match(timeoutComments[0], /^<!-- rt:note -->/);
+  assert.match(timeoutComments[0], /^<!-- ss:note -->/);
   assert.match(timeoutComments[0], /timeout after 600s/);
   const timeoutRuns = readFileSync(join(projectDir(home, 'acme__timeout'), 'logs', 'runs.jsonl'), 'utf8')
     .trim()
@@ -780,7 +780,7 @@ test('per-role timeouts fall back to checkTimeoutSec and override independently'
       if (!stateRef.prOpened) return null;
       return {
         number: 55,
-        branch: `rt/${issue.number}`,
+        branch: `ss/${issue.number}`,
         headSha: stateRef.head,
         merged: stateRef.merged,
         body: `Closes #${issue.number}\n`,

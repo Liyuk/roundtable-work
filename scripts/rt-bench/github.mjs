@@ -75,7 +75,7 @@ function normalizePr(pr) {
 }
 
 function classifyMergeBy(pr) {
-  if (typeof pr.headRefName === 'string' && pr.headRefName.startsWith('rt/')) return 'loop';
+  if (typeof pr.headRefName === 'string' && (pr.headRefName.startsWith('ss/') || pr.headRefName.startsWith('rt/'))) return 'loop';
   const login = typeof pr.author?.login === 'string' ? pr.author.login : '';
   if (pr.author?.isBot === true || pr.author?.is_bot === true || login.endsWith('[bot]')) return 'bot';
   return 'human';

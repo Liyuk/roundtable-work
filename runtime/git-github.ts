@@ -18,7 +18,7 @@ export type GitGitHubOptions = {
 /** Force-push is allowed only for a lane branch, and never for the default branch. */
 export function assertLanePush(branch: string, base: string): void {
   if (!branch || branch === base) throw new Error('refusing to push the default branch');
-  if (!/^rt\/\d+$/.test(branch)) throw new Error('refusing to force-push a branch that is not rt/<issue>');
+  if (!/^(?:ss|rt)\/\d+$/.test(branch)) throw new Error('refusing to force-push a branch that is not ss/<issue> or rt/<issue>');
 }
 
 async function git(args: string[], opts: GitGitHubOptions, cwd?: string): Promise<string> {

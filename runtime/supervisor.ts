@@ -935,8 +935,8 @@ async function labelBlocked(home: string, pending: { slug: string; issue: number
   if (!project) return;
   const { createLaneServices } = await import('./lane-host.ts');
   const services = await createLaneServices(project.checkout, join(projectDir(home, project.slug), 'worktrees'));
-  await services.forge.addLabels(pending.issue, ['rt:blocked']);
-  await services.forge.comment(pending.issue, '<!-- rt:note -->\nThe new pin failed to start and was rolled back.\n');
+  await services.forge.addLabels(pending.issue, ['ss:blocked']);
+  await services.forge.comment(pending.issue, '<!-- ss:note -->\nThe new pin failed to start and was rolled back.\n');
 }
 
 export { UPGRADE_RESTART_EXIT };

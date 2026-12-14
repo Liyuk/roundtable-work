@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { deriveRepo, mergesFromGitHub, readGitHub } from '../scripts/rt-bench/github.mjs';
 import { computeC } from '../scripts/rt-bench/metrics-cost.mjs';
+import { computeLI } from '../scripts/rt-bench/metrics-li.mjs';
+import { computeLSelf } from '../scripts/rt-bench/metrics-l-self.mjs';
 import { collect, main } from '../scripts/rt-bench.mjs';
 
 const NOW_ISO = '2026-11-17T00:00:00.000Z';
@@ -289,4 +291,99 @@ test('collect derives repo from stateDir parent when repo and projectDir are abs
   assert.equal(calls[1][calls[1].indexOf('--repo') + 1], 'Liyuk/roundtable-work');
   assert.equal(sources.github.issues.length, 2);
   assert.equal(sources.github.prs.length, 3);
+});
+
+test('mergesFromGitHub classifies ss/ branches as loop alongside legacy rt/ branches', () => {
+  const github = {
+    asOf: NOW,
+    prs: [
+      { number: 50, mergedAt: '2026-11-16T10:00:00Z', headRefName: 'ss/50-fix', author: { login: 'alice', isBot: false } },
+      { number: 51, mergedAt: '2026-11-16T11:00:00Z', headRefName: 'rt/51-fix', author: { login: 'alice', isBot: false } },
+      { number: 52, mergedAt: '2026-11-16T12:00:00Z', headRefName: 'feat/ss-lookalike', author: { login: 'alice', isBot: false } },
+    ],
+  };
+
+  assert.deepEqual(mergesFromGitHub(github), {
+    asOf: NOW,
+    events: [
+      { at: '2026-11-16T10:00:00Z', pr: 50, by: 'loop' },
+      { at: '2026-11-16T11:00:00Z', pr: 51, by: 'loop' },
+      { at: '2026-11-16T12:00:00Z', pr: 52, by: 'human' },
+    ],
+  });
+});
+
+test('computeLI treats ss:self and ss:followup identically to legacy rt:self and rt:followup', () => {
+  const productionStart = NOW - 7 * 24 * 60 * 60 * 1000;
+  const issues = [
+    { number: 1, createdAt: '2026-11-14T10:00:00Z', closedAt: '2026-11-15T10:00:00Z', labels: ['ss:self'], body: 'SoloSteward self issue' },
+    { number: 2, createdAt: '2026-11-14T12:00:00Z', closedAt: '2026-11-16T12:00:00Z', labels: ['rt:self'], body: 'Legacy self issue' },
+    { number: 3, createdAt: '2026-11-14T14:00:00Z', closedAt: '2026-11-16T14:00:00Z', labels: ['ss:self'], body: 'Parent: #1\nChild issue' },
+    { number: 4, createdAt: '2026-11-15T08:00:00Z', closedAt: null, labels: ['ss:followup'], body: '' },
+    { number: 5, createdAt: '2026-11-15T09:00:00Z', closedAt: null, labels: ['rt:followup'], body: '' },
+    { number: 6, createdAt: '2026-11-15T10:00:00Z', closedAt: null, labels: ['bug'], body: 'External bug' },
+  ];
+  const prs = [
+    { number: 101, title: 'Fix #1', mergedAt: '2026-11-15T10:00:00Z', closes: [1] },
+    { number: 102, title: 'Fix #2', mergedAt: '2026-11-16T12:00:00Z', closes: [2] },
+    { number: 103, title: 'Fix #3', mergedAt: '2026-11-16T14:00:00Z', closes: [3] },
+  ];
+
+  const metrics = Object.fromEntries(
+    computeLI({ now: NOW, productionStart, sources: { github: { asOf: NOW, issues, prs } } }).map((m) => [m.id, m]),
+  );
+
+  // L1: two distinct 24h slices (2026-11-15 and 2026-11-16) from #1 (ss:self) and #2 (rt:self); #3 excluded by Parent: #1.
+  assert.equal(metrics.L1.value, 2);
+  // L2: both #1 (ss:self) and #2 (rt:self) closed with merged PRs -> 100%.
+  assert.equal(metrics.L2.value, 100);
+  // L3: 2 self merges (#1, #2) out of 3 loop merges (#1, #2, #3).
+  assert.equal(metrics.L3.value, (200) / 3);
+  // L4: only #6 is external (ss:self, rt:self, ss:followup, rt:followup are all excluded) -> 1 / 7 days.
+  assert.equal(metrics.L4.value, 1 / 7);
+});
+
+test('computeLSelf recognizes ss:self alongside legacy rt:self', () => {
+  const productionStart = NOW - 7 * 24 * 60 * 60 * 1000;
+  const issues = [
+    {
+      number: 1,
+      createdAt: '2026-11-14T10:00:00Z',
+      closedAt: '2026-11-15T10:00:00Z',
+      stateReason: 'completed',
+      labels: ['ss:self'],
+      body: 'Bench: L1 target\n',
+    },
+    {
+      number: 2,
+      createdAt: '2026-11-14T12:00:00Z',
+      closedAt: '2026-11-15T12:00:00Z',
+      stateReason: 'not_planned',
+      labels: ['rt:self'],
+      body: 'Bench: L2 target\n',
+    },
+    {
+      number: 3,
+      createdAt: '2026-11-14T14:00:00Z',
+      closedAt: null,
+      stateReason: null,
+      labels: ['ss:self'],
+      body: 'Parent: #1\nBench: L1 child\n',
+    },
+  ];
+  const prs = [
+    { number: 201, title: 'Fix #1', mergedAt: '2026-11-15T10:00:00Z', closes: [1] },
+  ];
+
+  const metrics = Object.fromEntries(
+    computeLSelf({ now: NOW, productionStart, sources: { github: { asOf: NOW, issues, prs } }, lowestIds: ['L1'] }).map((m) => [m.id, m]),
+  );
+
+  // Cohort has #1 (ss:self) and #2 (rt:self); #3 excluded by Parent: #1.
+  // L6: #1 targets L1 (1 of 2 -> 50%).
+  assert.equal(metrics.L6.value, 50);
+  // L7: #1 completed with merged PR (1 of 2 -> 50%).
+  assert.equal(metrics.L7.value, 50);
+  // L8: #2 closed as not_planned (1 of 2 -> 50%).
+  assert.equal(metrics.L8.value, 50);
 });

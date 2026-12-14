@@ -13,11 +13,11 @@
 //   daily:        { asOf, events: [{ day: 'YYYY-MM-DD', first_pass_n, rework_n }] }            I5
 // Decisions (the spec leaves these open):
 // - PR -> issue: the first entry of `closes`. A PR with no closes is tied to no issue and counts alone.
-// - Self-originated: labelled `rt:self` and no `Parent: #N` line in the body. Decomposition children are never self-originated.
+// - Self-originated: labelled `ss:self` or `rt:self` and no `Parent: #N` line in the body. Decomposition children are never self-originated.
 // - Revert: `revertOf` set, or title starts with `Revert`. Revert PRs are not work. A merged PR named by a merged revert's `revertOf` is removed from every count.
 // - Loop merges (L3 denominator) = merged, non-revert, non-reverted PRs merged in W. Child merges stay in the denominator, never in the numerator.
 // - Several merged PRs for one issue within 24 h count once (the first one counted anchors the 24 h).
-// - L1 days = the 7 slices (NOW - 24(k+1) h, NOW - 24k h] that contain a counted self merge. L4 = issues created in W without rt:self or rt:followup, divided by the window length in days (7 when full).
+// - L1 days = the 7 slices (NOW - 24(k+1) h, NOW - 24k h] that contain a counted self merge. L4 = issues created in W without ss:self, ss:followup, rt:self, or rt:followup, divided by the window length in days (7 when full).
 // - L2 = self-originated issues closed in W that have a merged, non-reverted PR closing them, over all self-originated issues closed in W.
 // - L5 uses queueSnapshot when non-empty and fresh (`proxy: false`): intervals where running===0 && claimable===0 run until the next snapshot (or now), clipped to W. Otherwise falls back to sched.log spawn/exit pairs (`proxy: true`; unmatched spawn runs to now; unmatched exit starts at window start). No quota exclusion, no freeze.
 // - L2, L3 and I1-I4 with a zero denominator: value null, measurable false, level 0.
@@ -32,6 +32,8 @@ const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const WINDOW = 7 * DAY;
+const SELF_LABELS = new Set(['ss:self', 'rt:self']);
+const INTERNAL_LABELS = new Set(['ss:self', 'ss:followup', 'rt:self', 'rt:followup']);
 
 const t = (e, key = 'at') => Date.parse(e[key]);
 const byTime = (a, b) => t(a) - t(b);
@@ -70,7 +72,7 @@ export function computeLI({ now, productionStart = PRODUCTION_START, sources = {
     return true;
   });
 
-  const self = new Set(issues.filter((i) => i.labels.includes('rt:self') && !/^Parent: #\d+/m.test(i.body)).map((i) => i.number));
+  const self = new Set(issues.filter((i) => i.labels.some((l) => SELF_LABELS.has(l)) && !/^Parent: #\d+/m.test(i.body)).map((i) => i.number));
   const selfMerges = loopMerges.filter((p) => p.closes.some((n) => self.has(n)));
   const issueInW = (i) => i.closedAt && inW(t(i, 'closedAt'));
 
@@ -85,7 +87,7 @@ export function computeLI({ now, productionStart = PRODUCTION_START, sources = {
 
   const l3 = (100 * selfMerges.length) / loopMerges.length;
 
-  const external = issues.filter((i) => inW(t(i, 'createdAt')) && !i.labels.some((l) => l === 'rt:self' || l === 'rt:followup'));
+  const external = issues.filter((i) => inW(t(i, 'createdAt')) && !i.labels.some((l) => INTERNAL_LABELS.has(l)));
   const l4 = external.length / days;
 
   // L5: prefer fresh queueSnapshot idle intervals (running===0 && claimable===0); fall back to sched.log spawn/exit proxy.

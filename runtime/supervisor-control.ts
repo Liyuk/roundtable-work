@@ -4,7 +4,7 @@ import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/prom
 import { dirname, join } from 'node:path';
 
 import { createHarness, type HarnessAdapter } from './harness.ts';
-import { checksPhase, laneBranch, listedPaths, type IssueCard, type LaneForge } from './lanes.ts';
+import { checksPhase, findLanePull, listedPaths, type IssueCard, type LaneForge } from './lanes.ts';
 import { recordIntervention } from './lib/interventions.mjs';
 import { loadGlobalConfig, loadProjectConfig, resolveSupervisorRole, type RoleConfig } from './project-config.ts';
 import {
@@ -485,7 +485,7 @@ export async function collectSupervisorSnapshot(
         let ciPhase: 'pending' | 'red' | 'green' | null = null;
         if (lane.issue != null && lane.pr != null && forge) {
           try {
-            headSha = lane.head ?? (await forge.findPull(laneBranch(lane.issue)))?.headSha ?? null;
+            headSha = lane.head ?? (await findLanePull(forge, lane.issue))?.headSha ?? null;
             if (headSha) {
               ciPhase = checksPhase(await forge.checks(headSha), requiredChecks);
             }
@@ -1382,7 +1382,7 @@ async function applyPromote(
     const issue = issues.find((row) => row.number === action.issue && row.state === 'open');
     if (!issue) continue;
     if (issue.labels.some((label) => PROMOTE_BLOCKED_LABELS.has(label))) return { promoted: 0 };
-    const pr = await forge.findPull(laneBranch(issue.number));
+    const pr = await findLanePull(forge, issue.number);
     if (pr && !pr.merged) return { promoted: 0 };
 
     const deps = parseDependencyIssues(issue.body, issue.number);

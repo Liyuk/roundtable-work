@@ -212,7 +212,7 @@ test('lane block is surfaced to the session and an owner-proxy reply resumes it'
       slug: project.slug,
     });
 
-    assert.equal(issue.labels.includes('rt:blocked'), true);
+    assert.equal(issue.labels.includes('ss:blocked'), true);
     assert.equal(issue.labels.includes('rt:go'), false);
     const pending = openSupervisorInbox(home).pending(project.slug);
     assert.equal(pending.length, 1);
@@ -398,7 +398,7 @@ test('split and promote directives parse and execute with guards and wake cap', 
       { type: 'promote', issue: 853 },
     ], { home, openForge: async () => mock.forge });
     for (const num of [850, 851, 852, 853]) {
-      assert.equal(mock.issues.find((row) => row.number === num).labels.includes('rt:go'), false);
+      assert.equal(mock.issues.find((row) => row.number === num).labels.includes('ss:go'), false);
     }
 
     await executeSupervisorActions([
@@ -584,6 +584,32 @@ test('supervisor-control recognizes both ss:* and rt:* labels and writes ss:* la
     assert.deepEqual(mock.issues.find((i) => i.number === 3).labels, ['ss:deferred']);
     assert.deepEqual(mock.issues.find((i) => i.number === 4).labels, ['ss:hold']);
     assert.deepEqual(mock.created[0].labels, ['ss:go']);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('mirrorBlock and mirrorUnblock emit ss:blocked and ss:go while cleaning up legacy rt:* labels', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-mirror-ss-'));
+  try {
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const mock = fakeForge([
+      { number: 901, title: 'Legacy active', body: 'Work', labels: ['rt:go', 'rt:wip'], state: 'open' },
+      { number: 902, title: 'Legacy blocked', body: 'Stuck', labels: ['rt:blocked', 'rt:ask'], state: 'open' },
+    ]);
+
+    await executeSupervisorActions(
+      [
+        { type: 'block', issue: 901, reply: 'needs input', by: 'self' },
+        { type: 'unblock', issue: 902, reply: 'retry now', by: 'owner' },
+      ],
+      { home, openForge: async () => mock.forge },
+    );
+
+    const blocked = mock.issues.find((row) => row.number === 901);
+    assert.deepEqual(blocked.labels, ['ss:blocked']);
+    const unblocked = mock.issues.find((row) => row.number === 902);
+    assert.deepEqual(unblocked.labels, ['ss:go']);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

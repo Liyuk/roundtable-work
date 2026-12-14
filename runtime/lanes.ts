@@ -18,6 +18,10 @@ export function prSignOff(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 export function laneBranch(issue: number): string {
+  return `ss/${issue}`;
+}
+
+export function legacyLaneBranch(issue: number): string {
   return `rt/${issue}`;
 }
 
@@ -27,7 +31,7 @@ export function pullRequestBody(issue: number, env: NodeJS.ProcessEnv = process.
 }
 
 export function blockedNote(reason: string): string {
-  return `<!-- rt:note -->\n${oneLine(reason, 1200)}\n`;
+  return `<!-- ss:note -->\n${oneLine(reason, 1200)}\n`;
 }
 
 export function displayStage(lane: LaneState): string {
@@ -153,6 +157,19 @@ function hasLabel(issue: IssueCard, name: string): boolean {
   return issue.labels.includes(name);
 }
 
+export function hasStateLabel(issue: IssueCard, tag: string): boolean {
+  return hasLabel(issue, `ss:${tag}`) || hasLabel(issue, `rt:${tag}`);
+}
+
+export async function findLanePull(forge: LaneForge, issue: number): Promise<PullCard | null> {
+  return (await forge.findPull(laneBranch(issue))) ?? (await forge.findPull(legacyLaneBranch(issue)));
+}
+
+async function activeLaneBranch(forge: LaneForge, issue: number): Promise<string> {
+  const pr = await findLanePull(forge, issue);
+  return pr?.branch || laneBranch(issue);
+}
+
 function byAge(a: IssueCard, b: IssueCard): number {
   if (a.createdAt && b.createdAt && a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
   return a.number - b.number;
@@ -249,7 +266,8 @@ function assign(lane: LaneState, issue: IssueCard, now: string): void {
 
 async function release(forge: LaneForge, lane: LaneState): Promise<void> {
   if (lane.issue != null) {
-    try { await forge.removeLabels(lane.issue, ['rt:wip']); } catch { /* already gone */ }
+    try { await forge.removeLabels(lane.issue, ['ss:wip']); } catch { /* already gone */ }
+    try { await forge.removeLabels(lane.issue, ['rt:wip']); } catch { /* legacy cleanup */ }
   }
   lane.issue = null;
   lane.title = '';
@@ -280,8 +298,11 @@ async function block(
   lane.lastLog = oneLine(reason);
   lane.stage = 'blocked';
   if (issue != null) {
-    await forge.addLabels(issue, ['rt:blocked']);
-    await forge.removeLabels(issue, ['rt:wip', 'rt:go']);
+    await forge.addLabels(issue, ['ss:blocked']);
+    try { await forge.removeLabels(issue, ['ss:wip', 'ss:go']); } catch { /* already gone */ }
+    for (const legacy of ['rt:wip', 'rt:go']) {
+      try { await forge.removeLabels(issue, [legacy]); } catch { /* legacy cleanup */ }
+    }
     await forge.comment(issue, blockedNote(reason));
     inbox?.enqueue({
       kind: 'block',
@@ -685,8 +706,8 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       await release(forge, lane);
       return;
     }
-    const branch = laneBranch(lane.issue);
-    const pr = await forge.findPull(branch);
+    const pr = await findLanePull(forge, lane.issue);
+    const branch = pr?.branch || laneBranch(lane.issue);
     if (pr?.merged) {
       await release(forge, lane);
       return;
@@ -742,7 +763,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
 
   async function tryRecoverGreenPull(lane: LaneState): Promise<Step | null> {
     if (lane.issue == null) return null;
-    const pr = await forge.findPull(laneBranch(lane.issue));
+    const pr = await findLanePull(forge, lane.issue);
     if (!pr) return null;
     if (pr.merged) {
       await release(forge, lane);
@@ -771,7 +792,8 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
   }
 
   async function worktreeFor(lane: LaneState): Promise<string> {
-    return git.ensureWorktree(lane.issue as number, laneBranch(lane.issue as number));
+    const branch = await activeLaneBranch(forge, lane.issue as number);
+    return git.ensureWorktree(lane.issue as number, branch);
   }
 
   async function implement(lane: LaneState): Promise<Step> {
@@ -822,7 +844,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       return 'pause';
     }
     const base = await forge.defaultBranch();
-    lane.head = await git.commitAll(worktree, `rt: ${issue.title}`.slice(0, 72));
+    lane.head = await git.commitAll(worktree, `ss: ${issue.title}`.slice(0, 72));
     await recordReceipt(lane, {
       stage: 'implement',
       role: 'implementer',
@@ -937,10 +959,11 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
   async function openPr(lane: LaneState): Promise<Step> {
     const issue = await needIssue(lane);
     if (!issue) return 'stop';
-    const branch = laneBranch(issue.number);
+    let pr = await findLanePull(forge, issue.number);
+    const branch = pr?.branch || laneBranch(issue.number);
     const base = await forge.defaultBranch();
     assertLanePush(branch, base);
-    const worktree = await worktreeFor(lane);
+    const worktree = await git.ensureWorktree(issue.number, branch);
     const diff = await git.diff(worktree, `origin/${base}`);
     if (diffHasSecret(diff)) {
       if (deps.home && deps.slug) {
@@ -971,10 +994,10 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
     }
     await git.pushLane(branch, worktree);
     lane.head = await git.head(worktree);
-    let pr = await forge.findPull(branch);
+    pr = await findLanePull(forge, issue.number);
     if (!pr) {
       const opened = await forge.openPull({ branch, title: issue.title, body: pullRequestBody(issue.number) });
-      pr = await forge.findPull(branch);
+      pr = await findLanePull(forge, issue.number);
       lane.pr = opened.number;
     } else {
       lane.pr = pr.number;
@@ -1095,7 +1118,7 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
       });
       return blockOrRecover(lane, `fixer failed (${failureCause(outcome, timeoutSec)})`);
     }
-    lane.head = await git.commitAll(worktree, `rt: fix #${issue.number} round ${lane.fixRound}`.slice(0, 72));
+    lane.head = await git.commitAll(worktree, `ss: fix #${issue.number} round ${lane.fixRound}`.slice(0, 72));
     await recordReceipt(lane, {
       stage: 'fix',
       role: 'fixer',
@@ -1271,10 +1294,10 @@ export async function runLaneCycle(deps: LaneCycleDeps): Promise<{ restart: bool
 
   async function merge(lane: LaneState): Promise<Step> {
     if (lane.issue == null || lane.pr == null) return 'stop';
-    const branch = laneBranch(lane.issue);
+    const branch = await activeLaneBranch(forge, lane.issue);
     const base = await forge.defaultBranch();
     assertLanePush(branch, base);
-    const worktree = await worktreeFor(lane);
+    const worktree = await git.ensureWorktree(lane.issue, branch);
     const before = await git.head(worktree);
     const updated = await git.updateFromDefault(worktree);
     if (updated.status === 'conflict') {
@@ -1373,13 +1396,14 @@ async function adoptOrphans(
 ): Promise<void> {
   const held = new Set(state.lanes.map((lane) => lane.issue).filter((issue): issue is number => issue != null));
   for (const issue of issues) {
-    if (!hasLabel(issue, 'rt:wip') || !hasLabel(issue, 'rt:go')) continue;
-    if (hasLabel(issue, 'rt:blocked') || hasLabel(issue, 'rt:ask') || hasLabel(issue, 'rt:requirement') || inbox?.hasPending(issue.number, slug)) continue;
+    if (!hasStateLabel(issue, 'wip') || !hasStateLabel(issue, 'go')) continue;
+    if (hasStateLabel(issue, 'blocked') || hasStateLabel(issue, 'ask') || hasStateLabel(issue, 'requirement') || inbox?.hasPending(issue.number, slug)) continue;
     if (held.has(issue.number)) continue;
     const free = state.lanes.find((lane) => lane.issue == null);
     if (!free) return;
     assign(free, issue, now);
-    free.lastLog = `resumed #${issue.number} from rt:wip`;
+    const wipLabel = hasLabel(issue, 'ss:wip') ? 'ss:wip' : 'rt:wip';
+    free.lastLog = `resumed #${issue.number} from ${wipLabel}`;
     held.add(issue.number);
   }
 }
@@ -1396,15 +1420,15 @@ async function claimFree(
 ): Promise<void> {
   const held = new Set(state.lanes.map((lane) => lane.issue).filter((issue): issue is number => issue != null));
   for (const issue of issues) {
-    if (!hasLabel(issue, 'rt:go')) continue;
-    if (hasLabel(issue, 'rt:blocked') || hasLabel(issue, 'rt:ask') || hasLabel(issue, 'rt:requirement') || inbox?.hasPending(issue.number, slug)) continue;
+    if (!hasStateLabel(issue, 'go')) continue;
+    if (hasStateLabel(issue, 'blocked') || hasStateLabel(issue, 'ask') || hasStateLabel(issue, 'requirement') || inbox?.hasPending(issue.number, slug)) continue;
     if (held.has(issue.number)) continue;
-    if (hasLabel(issue, 'rt:wip')) continue;
+    if (hasStateLabel(issue, 'wip')) continue;
     const slot = state.lanes.findIndex((lane) => lane.issue == null);
     if (slot === -1) return;
     const free = state.lanes[slot];
-    await forge.addLabels(issue.number, ['rt:wip']);
-    issue.labels = [...issue.labels, 'rt:wip'];
+    await forge.addLabels(issue.number, ['ss:wip']);
+    issue.labels = [...issue.labels, 'ss:wip'];
     assign(free, issue, now);
     held.add(issue.number);
     log(`lane ${free.id} claimed #${issue.number}`);

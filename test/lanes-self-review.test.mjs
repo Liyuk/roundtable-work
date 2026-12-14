@@ -229,8 +229,8 @@ test('runLaneCycle blocks with self-review on persistent runId collision without
   assert.deepEqual(ctx.calls.map((c) => c.role), ['reviewer', 'reviewer']);
   assert.equal(ctx.getMergedPr(), null);
   assert.equal(ctx.state.lanes[0].fixRound, 0);
-  assert.deepEqual(ctx.addedLabels, ['rt:blocked']);
-  assert.deepEqual(ctx.removedLabels, ['rt:wip', 'rt:go']);
+  assert.deepEqual(ctx.addedLabels, ['ss:blocked']);
+  assert.deepEqual(ctx.removedLabels, ['ss:wip', 'ss:go', 'rt:wip', 'rt:go']);
   assert.equal(ctx.comments.length, 1);
   assert.match(ctx.comments[0], /self-review collision/i);
   assert.match(ctx.state.lanes[0].lastLog, /self-review collision/i);
