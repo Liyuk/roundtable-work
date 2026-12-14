@@ -72,7 +72,31 @@ roles:
   assert.match(config.roles.implementer.command, /\{promptFile\}/);
 });
 
-test('explicit command: override is respected for claude and codex presets', () => {
+test('harness: pi expands to command preset with pi -p and required placeholders', () => {
+  const doc = parseConfigDocument(`
+checkCommand: npm test
+roles:
+  implementer:
+    harness: pi
+    model: claude-sonnet-4-6
+    effort: medium
+`);
+  const config = projectConfigFromDocument(doc);
+  assert.equal(config.roles.implementer.harness, 'command');
+  assert.equal(config.roles.implementer.model, 'claude-sonnet-4-6');
+  assert.equal(config.roles.implementer.effort, 'medium');
+  assert.equal(config.roles.implementer.command, HARNESS_PRESETS.pi);
+  assert.match(config.roles.implementer.command, /pi -p/);
+  assert.match(config.roles.implementer.command, /--model/);
+  assert.match(config.roles.implementer.command, /\{model\}/);
+  assert.match(config.roles.implementer.command, /--thinking/);
+  assert.match(config.roles.implementer.command, /\{effort\}/);
+  assert.match(config.roles.implementer.command, /\{worktree\}/);
+  assert.match(config.roles.implementer.command, /@\{promptFile\}/);
+  assert.deepEqual(config.roles.splitter, config.roles.implementer);
+});
+
+test('explicit command: override is respected for claude, codex, and pi presets', () => {
   const doc = parseConfigDocument(`
 checkCommand: npm test
 roles:
@@ -84,6 +108,10 @@ roles:
     harness: codex
     model: gpt-5.3-codex
     command: codex exec -m {model} -C {worktree} "review {promptFile}"
+  fixer:
+    harness: pi
+    model: claude-sonnet-4-6
+    command: pi -p --model {model} "@{promptFile}"
 `);
   const config = projectConfigFromDocument(doc);
   assert.equal(config.roles.implementer.harness, 'command');
@@ -96,9 +124,14 @@ roles:
     config.roles.reviewer.command,
     'codex exec -m {model} -C {worktree} "review {promptFile}"',
   );
+  assert.equal(config.roles.fixer.harness, 'command');
+  assert.equal(
+    config.roles.fixer.command,
+    'pi -p --model {model} "@{promptFile}"',
+  );
 });
 
-test('global supervisor config also expands claude and codex presets', () => {
+test('global supervisor config also expands claude, codex, and pi presets', () => {
   const globalClaude = globalConfigFromDocument(parseConfigDocument(`
 supervisor:
   harness: claude
@@ -115,9 +148,18 @@ supervisor:
 `));
   assert.equal(globalCodex.supervisor?.harness, 'command');
   assert.equal(globalCodex.supervisor?.command, 'codex exec -m {model} --custom');
+
+  const globalPi = globalConfigFromDocument(parseConfigDocument(`
+supervisor:
+  harness: pi
+  model: claude-sonnet-4-6
+  effort: high
+`));
+  assert.equal(globalPi.supervisor?.harness, 'command');
+  assert.equal(globalPi.supervisor?.command, HARNESS_PRESETS.pi);
 });
 
-test('expanded claude and codex role configs resolve to working command adapters', async () => {
+test('expanded claude, codex, and pi role configs resolve to working command adapters', async () => {
   const doc = parseConfigDocument(`
 checkCommand: npm test
 roles:
@@ -127,6 +169,10 @@ roles:
   reviewer:
     harness: codex
     model: gpt-5.3-codex
+  fixer:
+    harness: pi
+    model: claude-sonnet-4-6
+    effort: high
 `);
   const config = projectConfigFromDocument(doc);
   const roleResult = JSON.stringify({
@@ -172,12 +218,32 @@ roles:
   assert.match(codexSpawn.calls[0].args.join(' '), /codex exec/);
   assert.match(codexSpawn.calls[0].args.join(' '), /gpt-5\.3-codex/);
   assert.match(codexSpawn.calls[0].args.join(' '), /\/tmp\/wt-codex/);
+
+  const piSpawn = fakeSpawn(roleResult);
+  const piAdapter = createHarness({ role: config.roles.fixer, spawn: piSpawn });
+  assert.equal(piAdapter.name, 'command');
+  const piOutcome = await piAdapter.run({
+    role: 'fixer',
+    prompt: 'fix this',
+    model: config.roles.fixer.model,
+    effort: config.roles.fixer.effort,
+    worktree: '/tmp/wt-pi',
+    timeoutSec: 60,
+    write: true,
+  });
+  assert.equal(piOutcome.result.status, 'ok');
+  assert.equal(piSpawn.calls.length, 1);
+  assert.match(piSpawn.calls[0].args.join(' '), /pi -p/);
+  assert.match(piSpawn.calls[0].args.join(' '), /claude-sonnet-4-6/);
+  assert.match(piSpawn.calls[0].args.join(' '), /--thinking "high"/);
+  assert.match(piSpawn.calls[0].args.join(' '), /\/tmp\/wt-pi/);
 });
 
-test('docs/examples/roundtable-claude.yml and roundtable-codex.yml parse cleanly without agy', () => {
+test('docs/examples/roundtable-{claude,codex,pi}.yml parse cleanly without agy', () => {
   for (const [file, presetKey] of [
     ['docs/examples/roundtable-claude.yml', 'claude'],
     ['docs/examples/roundtable-codex.yml', 'codex'],
+    ['docs/examples/roundtable-pi.yml', 'pi'],
   ]) {
     const raw = readFileSync(join(repoRoot, file), 'utf8');
     assert.doesNotMatch(raw, /\bagy\b/i, `${file} must not reference agy`);
