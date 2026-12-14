@@ -47,7 +47,7 @@ import {
   type UpgradeHooks,
 } from './upgrade.ts';
 
-const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'add', 'supervise', 'chat', 'supervisor', 'inbox', 'outbox']);
+const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'systemd-unit', 'add', 'supervise', 'chat', 'supervisor', 'inbox', 'outbox']);
 
 const USAGE = `usage: roundtable <command> [--workspace <path>]
   init [--workspace <path>] [--e2e-command <cmd>] [--required-check <name>]...
@@ -60,6 +60,8 @@ const USAGE = `usage: roundtable <command> [--workspace <path>]
                                   print a LaunchAgent plist to stdout (does not call launchctl)
   launchd-plist --global --log-dir <dir> [--releases <dir>]
                                   print the machine supervisor plist
+  systemd-unit --global --log-dir <dir> [--releases <dir>]
+                                  print the machine supervisor systemd --user unit
   doctor [--workspace <path>]     validate settings, harness, and production dependencies (exit 78 on failure)
   run [--workspace <path>]        doctor, then the queue-draining daemon
   supervise                       keep the supervisor session alive (liveness, crash-restart, pin upgrade)
@@ -175,6 +177,36 @@ export async function loadUnitTemplate(): Promise<string> {
 
 export async function loadRollbackUnitTemplate(): Promise<string> {
   return readFile(fileURLToPath(ROLLBACK_UNIT_TEMPLATE_URL), 'utf8');
+}
+
+export function renderGlobalSystemdUnit(input: { releasesRoot: string; logDir: string; nodePath?: string }): string {
+  const nodePath = input.nodePath ?? process.execPath;
+  const entry = unitEntryPath(input.releasesRoot);
+  const pathValue = `${dirname(nodePath)}:/usr/bin:/bin:/usr/sbin:/sbin`;
+  const quoteArg = (value: string) => (/\s/.test(value) ? `"${value.replace(/["\\]/g, '\\$&')}"` : value);
+  const execStart = `${quoteArg(nodePath)} ${quoteArg(entry)} supervise`;
+  const content = [
+    '[Unit]',
+    'Description=Roundtable supervisor',
+    'After=network-online.target',
+    '',
+    '[Service]',
+    'Type=simple',
+    `ExecStart=${execStart}`,
+    'Restart=always',
+    'RestartSec=5',
+    'KillMode=control-group',
+    `StandardOutput=append:${join(input.logDir, 'supervisor.out.log')}`,
+    `StandardError=append:${join(input.logDir, 'supervisor.err.log')}`,
+    'Environment=ROUNDTABLE_SUPERVISOR=systemd',
+    `Environment="PATH=${pathValue}"`,
+    '',
+    '[Install]',
+    'WantedBy=default.target',
+  ].join('\n') + '\n';
+  const executable = content.split('\n').filter((line) => line.trim() && !line.trimStart().startsWith('#')).join('\n');
+  if (/<[a-z-]+>/.test(executable)) throw new Error('unresolved systemd unit placeholder');
+  return content;
 }
 
 export function renderGlobalLaunchdPlist(input: { releasesRoot: string; logDir: string; nodePath?: string }): string {
@@ -1530,6 +1562,23 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       stdout.write(renderLaunchdPlist({
         workspace,
         releasesRoot,
+        nodePath: process.execPath,
+      }));
+      return 0;
+    },
+    async 'systemd-unit'() {
+      if (!parsed.values.global) {
+        stderr.write('roundtable systemd-unit: --global is required\n');
+        return 2;
+      }
+      const logDir = parsed.values['log-dir'];
+      if (!logDir) {
+        stderr.write('roundtable systemd-unit: --global requires --log-dir\n');
+        return 2;
+      }
+      stdout.write(renderGlobalSystemdUnit({
+        releasesRoot: resolve(parsed.values.releases ?? defaultReleasesRoot(home, env)),
+        logDir: resolve(logDir),
         nodePath: process.execPath,
       }));
       return 0;
