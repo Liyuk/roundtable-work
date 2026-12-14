@@ -308,6 +308,17 @@ export function createInMemorySupervisorInbox(options: { now?: () => number } = 
   return createStore(null, [], options.now ?? Date.now);
 }
 
+const LABEL_PREFIXES = ['ss:', 'rt:'] as const;
+
+export function hasLabel(labels: readonly string[], name: string): boolean {
+  return LABEL_PREFIXES.some((prefix) => labels.includes(`${prefix}${name}`));
+}
+
+export function matchingLabels(labels: readonly string[], names: readonly string[]): string[] {
+  const wanted = new Set(names.flatMap((name) => LABEL_PREFIXES.map((prefix) => `${prefix}${name}`)));
+  return labels.filter((label) => wanted.has(label));
+}
+
 /** Apply resolved notices: clear mirrored labels and re-queue, or keep the block mirror. */
 export async function applyInboxResolutions(input: {
   inbox: SupervisorInbox;
@@ -336,21 +347,21 @@ export async function applyInboxResolutions(input: {
     const by = entry.resolution?.by ?? 'owner';
     const reply = entry.resolution?.reply ?? '';
     if (action === 'block') {
-      const toRemove = ['rt:ask', 'rt:wip', 'rt:go'].filter((label) => issue.labels.includes(label));
+      const toRemove = matchingLabels(issue.labels, ['ask', 'wip', 'go']);
       if (toRemove.length) await input.forge.removeLabels(issue.number, toRemove);
       issue.labels = issue.labels.filter((label) => !toRemove.includes(label));
-      if (mirrorLabels && !issue.labels.includes('rt:blocked')) {
-        await input.forge.addLabels(issue.number, ['rt:blocked']);
-        issue.labels = [...issue.labels, 'rt:blocked'];
+      if (mirrorLabels && !hasLabel(issue.labels, 'blocked')) {
+        await input.forge.addLabels(issue.number, ['ss:blocked']);
+        issue.labels = [...issue.labels, 'ss:blocked'];
       }
       blocked.push(issue.number);
     } else {
-      const toRemove = ['rt:blocked', 'rt:ask'].filter((label) => issue.labels.includes(label));
+      const toRemove = matchingLabels(issue.labels, ['blocked', 'ask']);
       if (toRemove.length) await input.forge.removeLabels(issue.number, toRemove);
       issue.labels = issue.labels.filter((label) => !toRemove.includes(label));
-      if (!issue.labels.includes('rt:go')) {
-        await input.forge.addLabels(issue.number, ['rt:go']);
-        issue.labels = [...issue.labels, 'rt:go'];
+      if (!hasLabel(issue.labels, 'go')) {
+        await input.forge.addLabels(issue.number, ['ss:go']);
+        issue.labels = [...issue.labels, 'ss:go'];
       }
       resumed.push(issue.number);
     }

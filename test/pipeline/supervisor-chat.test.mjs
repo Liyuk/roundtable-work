@@ -252,7 +252,7 @@ test('lane block is surfaced to the session and an owner-proxy reply resumes it'
     assert.match(harness.calls[0].prompt, /Unblock #12/);
     assert.match(harness.calls[0].prompt, /implementer failed/);
     assert.equal(issue.labels.includes('rt:blocked'), false);
-    assert.equal(issue.labels.includes('rt:go'), true);
+    assert.equal(issue.labels.includes('ss:go'), true);
     assert.match(comments.at(-1), /Resolved: owner-proxy/);
     assert.match(comments.at(-1), /proceed with the default/);
     assert.equal(openSupervisorInbox(home).pending().length, 0);

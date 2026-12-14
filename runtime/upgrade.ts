@@ -377,7 +377,7 @@ export async function runUpgradeOneShot(deps: UpgradeRunDeps): Promise<'upgraded
       await deps.forge.createIssue({
         title: 'Roundtable pin upgrade refused',
         body: upgradeFailureBody(head, failureStep(message), message),
-        labels: ['type:bug', 'rt:self'],
+        labels: ['type:bug', 'ss:self'],
       });
       outcome = 'failed';
     }
@@ -413,7 +413,7 @@ export async function runPinRollback(deps: RollbackDeps): Promise<boolean> {
           `Failed pin: ${deps.failedSha}`,
           `Active pin restored to: ${previous}`,
         ].join('\n\n'),
-        labels: ['type:bug', 'rt:self'],
+        labels: ['type:bug', 'ss:self'],
       });
     }
   });
