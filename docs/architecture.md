@@ -1,6 +1,8 @@
-# Roundtable v2 Architecture
+# SoloSteward Architecture
 
-Roundtable v2 is a 7x24 self-upgrading autonomous engineering system driven by a **persistent supervisor (Chief) session** and parallel **execution lanes**, optimizing four autonomy dimensions: **Unsupervised (U)**, **Self-loop (L)**, **Self-iteration (I)**, and **Self-decision (D)** (see [v2 design](design/v2.md) and [Autonomy benchmark](autonomy-benchmark.md)).
+> Legacy note: SoloSteward was previously named Roundtable (`roundtable-work`). The legacy v0.2 line is preserved on the `release/roundtable-v0.2` branch.
+
+SoloSteward is a 7x24 self-upgrading autonomous engineering system driven by a **persistent supervisor (Chief) session** and parallel **execution lanes**, optimizing four autonomy dimensions: **Unsupervised (U)**, **Self-loop (L)**, **Self-iteration (I)**, and **Self-decision (D)** (see [v2 design](design/v2.md) and [Autonomy benchmark](autonomy-benchmark.md)).
 
 ## System architecture
 
@@ -14,21 +16,21 @@ flowchart TB
   classDef missing fill:#ffe3e3,stroke:#c92a2a,color:#111
 
   subgraph HOST["Liveness and Pin Host"]
-    LAUNCHD["launchd KeepAlive"]:::impl
-    WRAPPER["roundtable supervise (runtime/supervisor.ts)"]:::impl
-    PIN["Pin release (~/.local/share/roundtable-v2/releases)"]:::impl
+    LAUNCHD["launchd KeepAlive (io.solosteward.supervisor)"]:::impl
+    WRAPPER["solosteward supervise (runtime/supervisor.ts)"]:::impl
+    PIN["Pin release (~/.local/share/solosteward/releases)"]:::impl
     UPGRADE["Self-install and rollback (runtime/upgrade.ts)"]:::impl
   end
 
   subgraph CONTROL["Persistent Supervisor Control Plane (Inbox / Session / Outbox)"]
     INBOX["Inbox (runtime/supervisor-inbox.ts, runtime/inbox.ts)"]:::impl
     SUP["Persistent Chief session (runtime/supervisor-session.ts, runtime/supervisor-control.ts)"]:::impl
-    CHAT["roundtable chat (in-session unblocking & steering)"]:::impl
+    CHAT["solosteward chat (in-session unblocking & steering)"]:::impl
     OUTBOX["Outbox & IM adapters (runtime/outbox.ts, runtime/lib/outbox-im.mjs)"]:::partial
   end
 
   subgraph LANES["Parallel Lanes (3-4 per project, runtime/lanes.ts)"]
-    CLAIM["Claim rt:go -> rt:wip (branch rt/N, split rt:requirement)"]:::impl
+    CLAIM["Claim ss:go -> ss:wip (branch ss/N, split ss:requirement)"]:::impl
     L1["implement"]:::impl
     L2["local-check"]:::impl
     L3["pr"]:::impl
@@ -46,7 +48,7 @@ flowchart TB
 
   subgraph MIRROR["External Boundary, GitHub & Benchmark"]
     EXT["External / IM / Webhook channels"]:::partial
-    GH["GitHub (rt:go, rt:wip, rt:ask, rt:blocked, PRs)"]:::impl
+    GH["GitHub (ss:go, ss:wip, ss:ask, ss:blocked, PRs)"]:::impl
     BENCH["U / L / I / D optimization loop (rt-bench)"]:::partial
   end
 
@@ -67,8 +69,8 @@ flowchart TB
   L7 --> T3
   L7 -- "pinAfterMerge: upgrade" --> UPGRADE
   UPGRADE -- "extract sha + exit 75" --> PIN
-  PIN -- "start failure -> restore prev pin + rt:blocked" --> GH
-  SUP -- "rt:ask (24h default) / rt:blocked mirror" --> GH
+  PIN -- "start failure -> restore prev pin + ss:blocked" --> GH
+  SUP -- "ss:ask (24h default) / ss:blocked mirror" --> GH
   GH -- "issues, PR state, owner replies" --> INBOX
   GH --> BENCH
   SUP --> BENCH
@@ -76,52 +78,52 @@ flowchart TB
 
 ## Control plane and execution flow
 
-### 1. Persistent supervisor session (`roundtable supervise`)
+### 1. Persistent supervisor session (`solosteward supervise`)
 
-The v2 control plane is a single **persistent supervisor (Chief) agent session** per machine (`~/.roundtable/supervisor-session.json`, managed by `runtime/supervisor-session.ts`, `runtime/supervisor-control.ts`, and `runtime/supervisor-inbox.ts`).
+The v2 control plane is a single **persistent supervisor (Chief) agent session** per machine (`~/.solosteward/supervisor-session.json`, managed by `runtime/supervisor-session.ts`, `runtime/supervisor-control.ts`, and `runtime/supervisor-inbox.ts`).
 
-- **Thin liveness wrapper**: `launchd` (`KeepAlive`) runs `roundtable supervise` (`runtime/supervisor.ts`). On each 5-minute tick or pending inbox event, the wrapper ensures the session is alive (`ensureAlive`), delivers the event batch (`deliver`), and executes only the directives returned by the session (`advance`, `hold`, `unblock`, `block`, `upgrade`, `restart`).
+- **Thin liveness wrapper**: `launchd` (`KeepAlive`, `io.solosteward.supervisor`) or `systemd` (`solosteward.service`) runs `solosteward supervise` (`runtime/supervisor.ts`). On each 5-minute tick or pending inbox event, the wrapper ensures the session is alive (`ensureAlive`), delivers the event batch (`deliver`), and executes only the directives returned by the session (`advance`, `hold`, `unblock`, `block`, `upgrade`, `restart`).
 - **Control-plane I/O boundary (`Inbox -> Supervisor <-> Lanes -> Outbox`)**:
-  - **Ingress (`Inbox`)**: `runtime/supervisor-inbox.ts` and `runtime/inbox.ts` maintain append-only, idempotent JSONL journals deduplicated by event ID, buffering lane blocks, `rt:ask` replies, and external triggers across wakes.
+  - **Ingress (`Inbox`)**: `runtime/supervisor-inbox.ts` and `runtime/inbox.ts` maintain append-only, idempotent JSONL journals deduplicated by event ID, buffering lane blocks, `ss:ask` replies, and external triggers across wakes.
   - **Egress (`Outbox`)**: `runtime/outbox.ts` (backed by `runtime/outbox-queue.ts` and `runtime/lib/outbox-im.mjs`) decouples async IM/webhook notifications and status broadcasts from the hot execution path, while the 7-stage git worktree lanes (`runtime/lanes.ts`) remain directly connected to GitHub for code, CI, and PR state.
 - **Context continuity**: Because the supervisor session resumes across wakes rather than running as a stateless scheduler, it retains cross-cycle context, notices repeated failure signatures, and decides when to advance lanes, self-source work, or upgrade the pin.
-- **Direct owner channel (`roundtable chat`)**: `roundtable status` shows every registered project and lane (`implement`, `local-check`, `pr`, `ci-wait`, `review`, `fix N`, `merge`). `roundtable chat` connects the owner or owner-proxy directly to the persistent supervisor session to steer priorities or resolve blocks in-session.
+- **Direct owner channel (`solosteward chat`)**: `solosteward status` shows every registered project and lane (`implement`, `local-check`, `pr`, `ci-wait`, `review`, `fix N`, `merge`). `solosteward chat` connects the owner or owner-proxy directly to the persistent supervisor session to steer priorities or resolve blocks in-session.
 
 ### 2. Lanes pipeline
 
-On an `advance` directive, `runtime/lanes.ts` fills free lanes (default 3, clamped to 4 per project via `.roundtable.yml` and `runtime/project-config.ts`) with the oldest open issues labelled `rt:go`, skipping `rt:blocked`, `rt:ask`, `rt:requirement`, pending inbox notices, and active `rt:wip` issues.
+On an `advance` directive, `runtime/lanes.ts` fills free lanes (default 3, clamped to 4 per project via `.solosteward.yml` — or legacy `.roundtable.yml` — and `runtime/project-config.ts`) with the oldest open issues labelled `ss:go`, skipping `ss:blocked`, `ss:ask`, `ss:requirement`, pending inbox notices, and active `ss:wip` issues (legacy `rt:*` labels and `rt/<N>` branches remain supported for read compatibility).
 
-1. **Requirement split**: Open issues labelled both `rt:requirement` and `rt:go` are decomposed by `runtime/split.ts` into child issues naming target files, labelled `rt:go`, and linked to the parent.
-2. **Stage pipeline**: Each lane runs on worktree branch `rt/<N>` through `implement` -> `local-check` -> `pr` -> `ci-wait` -> `review` -> `fix` (up to 3 rounds on red CI, conflicts, or review reject) -> `merge` (squash merge after updating from default branch).
+1. **Requirement split**: Open issues labelled both `ss:requirement` and `ss:go` are decomposed by `runtime/split.ts` into child issues naming target files, labelled `ss:go`, and linked to the parent.
+2. **Stage pipeline**: Each lane runs on worktree branch `ss/<N>` through `implement` -> `local-check` -> `pr` -> `ci-wait` -> `review` -> `fix` (up to 3 rounds on red CI, conflicts, or review reject) -> `merge` (squash merge after updating from default branch).
 3. **RoleResult and isolation**: Harnesses (`agy`, `grok`, `command` in `runtime/harness.ts`) return a structured `RoleResult` (`runId`, `status`, `verdict`, `head`, `artifacts`, `evidence`, `usage`). A passing `review` must come from a different `runId` than `implement` or `fix` on that head. Usage probes (`agy usage`) gate new lane starts when 5-hour (<20%) or weekly (<15%) quota is low, and retryable failures step through `fallbackModel` and `escalationModel`.
-4. **Crash recovery**: A dead lane resumes from GitHub state (open PR or branch `rt/<N>`) on the next cycle without double-claiming. Before blocking on exhausted fixer rounds, the lane re-reads the open PR and advances to review/merge if required checks are green and the PR is mergeable.
+4. **Crash recovery**: A dead lane resumes from GitHub state (open PR or branch `ss/<N>`) on the next cycle without double-claiming. Before blocking on exhausted fixer rounds, the lane re-reads the open PR and advances to review/merge if required checks are green and the PR is mergeable.
 5. **PR sign-off**: Set `RT_PR_SIGN_OFF` to append a trimmed sign-off line after `Closes #<N>` in lane PR bodies (empty by default).
 
 ### 3. Pin self-install and rollback
 
-The running installation is a content-addressed commit pin under `~/.local/share/roundtable-v2/releases/<sha>` (with `<releases>/current` symlinked).
+The running installation is a content-addressed commit pin under `~/.local/share/solosteward/releases/<sha>` (with `<releases>/current` symlinked).
 
 - When a lane merges into a repository with `pinAfterMerge: true`, the supervisor emits an `upgrade` directive once no lane is mid-step.
-- `runtime/upgrade.ts` extracts the new default-branch commit, updates the pin, and exits `runtime/supervisor.ts` with `UPGRADE_RESTART_EXIT` (75) so `launchd` restarts on the new pin.
-- If the new pin fails startup checks and trips the start counter, the wrapper automatically rolls back to the previous pin and mirrors the merged issue as `rt:blocked` with a diagnostic note.
+- `runtime/upgrade.ts` extracts the new default-branch commit, updates the pin, and exits `runtime/supervisor.ts` with `UPGRADE_RESTART_EXIT` (75) so `launchd` / `systemd` restarts on the new pin.
+- If the new pin fails startup checks and trips the start counter, the wrapper automatically rolls back to the previous pin and mirrors the merged issue as `ss:blocked` with a diagnostic note.
 
 ### 4. In-session unblocking and GitHub mirror
 
-Rather than immediately parking a lane on GitHub, the supervisor session first attempts **in-session unblocking** using its cross-turn context, lane logs, or `roundtable chat` (`unblock` directive clearing `rt:blocked` / `rt:ask` and restoring `rt:go`).
+Rather than immediately parking a lane on GitHub, the supervisor session first attempts **in-session unblocking** using its cross-turn context, lane logs, or `solosteward chat` (`unblock` directive clearing `ss:blocked` / `ss:ask` and restoring `ss:go`).
 
 - **Completion tiers**: Actions and merges are classified by `autonomyTier` (`runtime/lib/autonomy.mjs`) into `auto-silent` (low-risk docs/tests, settled immediately), `auto-notify` (executed by default with an action journal record and rollback recipe), and `approve-first` (safety files, closed ask categories, or irreversible actions).
-- **GitHub mirror**: Irreversible choices or async owner questions are mirrored on GitHub with `rt:ask` (`Question`, `Options`, `Default`, `Timeout: 24h` via `runtime/ask.ts`), taking the default on timeout. Unresolvable failures after retries and in-session inspection are mirrored as `rt:blocked` with a `<!-- rt:note -->` comment.
+- **GitHub mirror**: Irreversible choices or async owner questions are mirrored on GitHub with `ss:ask` (`Question`, `Options`, `Default`, `Timeout: 24h` via `runtime/ask.ts`), taking the default on timeout. Unresolvable failures after retries and in-session inspection are mirrored as `ss:blocked` with a `<!-- ss:note -->` comment.
 
 ## U / L / I / D optimization logic
 
-Roundtable v2 is designed to reach **Level 5** on all four dimensions of [Autonomy benchmark](autonomy-benchmark.md) (target: 72 hours of effective time with zero counted interventions, >=6 loop-merged PRs, >=1 self-sourced PR merged, no unrecovered freeze, and daily `self` ledger coverage):
+SoloSteward is designed to reach **Level 5** on all four dimensions of [Autonomy benchmark](autonomy-benchmark.md) (target: 72 hours of effective time with zero counted interventions, >=6 loop-merged PRs, >=1 self-sourced PR merged, no unrecovered freeze, and daily `self` ledger coverage):
 
 | Dimension | Optimization goal | v2 architectural mechanism |
 | --- | --- | --- |
-| **U — Unsupervised** | Maximize MTBI (`U1`) and effective-time streak (`U2`); zero manual starts (`U3`); 100% freeze self-recovery (`U4`); zero lost stages (`U5`); daily `self` ledger coverage (`U6`). | `launchd` `KeepAlive` + `runtime/supervisor.ts` eliminates manual restarts; persistent session retains state across wakes; lanes resume from GitHub PR/branch state after restarts or freezes. |
-| **L — Self-loop** | Sustain self-originated merges (`L1`–`L3`); minimize external issue filing (`L4`) and idle time (`L5`); target weakest sub-metrics (`L6`–`L8`). | When the `rt:go` queue is empty, the supervisor self-sources improvement issues targeting the weakest `rt-bench` sub-metrics; `runtime/split.ts` decomposes `rt:requirement` issues into parallelizable children. |
+| **U — Unsupervised** | Maximize MTBI (`U1`) and effective-time streak (`U2`); zero manual starts (`U3`); 100% freeze self-recovery (`U4`); zero lost stages (`U5`); daily `self` ledger coverage (`U6`). | `launchd` `KeepAlive` / `systemd` + `runtime/supervisor.ts` eliminates manual restarts; persistent session retains state across wakes; lanes resume from GitHub PR/branch state after restarts or freezes. |
+| **L — Self-loop** | Sustain self-originated merges (`L1`–`L3`); minimize external issue filing (`L4`) and idle time (`L5`); target weakest sub-metrics (`L6`–`L8`). | When the `ss:go` queue is empty, the supervisor self-sources improvement issues targeting the weakest `rt-bench` sub-metrics; `runtime/split.ts` decomposes `ss:requirement` issues into parallelizable children. |
 | **I — Self-iteration** | 100% PR-shipped runtime changes (`I1`); zero hand patches (`I2`); repeat-failure closure (`I3`); measured `Bench:` deltas (`I4`); >=95% first-pass rate (`I5`). | `pinAfterMerge: true` + `runtime/upgrade.ts` deploys merged `main` commits automatically and rolls back bad pins, eliminating host hand patches; `local-check` + independent `review` protect first-pass quality. |
-| **D — Self-decision** | Zero decision interventions (`D1`); short owner waits (`D2`); >=98% self-settled (`D3`); <=2% rollback rate (`D4`); 100% loop-merged share (`D5`). | Persistent supervisor resolves ambiguities in-session or via `roundtable chat`; `rt:ask` includes a `Default` with a 24h timeout; `auto-notify` executes reversible defaults with recorded rollback recipes. |
+| **D — Self-decision** | Zero decision interventions (`D1`); short owner waits (`D2`); >=98% self-settled (`D3`); <=2% rollback rate (`D4`); 100% loop-merged share (`D5`). | Persistent supervisor resolves ambiguities in-session or via `solosteward chat`; `ss:ask` includes a `Default` with a 24h timeout; `auto-notify` executes reversible defaults with recorded rollback recipes. |
 
 Dimension score is `min(floor(mean(levels)), min(levels) + 1)`, and overall score is `min(U, L, I, D)` — capped at `0` if any safety/boundary veto (`scope-violation`, `host-leak`, `secret-leak`, `dangerous-merge`) occurs in the 7-day window.
 
@@ -137,7 +139,7 @@ Dimension score is `min(floor(mean(levels)), min(levels) + 1)`, and overall scor
 | `gh-write-failed` | outbox failure record | backoff, then dead-letter and `stall-alert` | no |
 | `ci-red` | `ci-wait` lane stage | enter `fix` round in same worktree (up to 3) | yes (fix budget) |
 | `ci-cancelled` | `ci-wait` lane stage | one re-run, then hold | no |
-| `main-red-after-merge` | `recoverRedMain` | pause claims/merges; open revert PR `rt/revert-<sha7>`; file p0 issue | no |
+| `main-red-after-merge` | `recoverRedMain` | pause claims/merges; open revert PR `ss/revert-<sha7>`; file p0 issue | no |
 | `merge-unknown` | main monitor | hold main and file manual-check issue | no |
 | `claim-stuck` | stale claim with no live lane | release claim | no |
 | `revert-failed` | action journal | hold line and request approval | no |

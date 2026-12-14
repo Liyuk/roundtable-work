@@ -84,7 +84,7 @@ test('usage help and deploy docs document systemd-unit and systemd --user setup'
   assert.match(err, /systemd-unit --global --log-dir <dir> \[--releases <dir>\]/);
 
   const deployDoc = readFileSync(join(repoRoot, 'docs/deploy.md'), 'utf8');
-  assert.match(deployDoc, /roundtable systemd-unit --global --log-dir/);
+  assert.match(deployDoc, /solosteward systemd-unit --global --log-dir/);
   assert.match(deployDoc, /systemctl --user enable --now/);
   assert.match(deployDoc, /loginctl enable-linger/);
 });
