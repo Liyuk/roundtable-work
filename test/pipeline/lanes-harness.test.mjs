@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { formatAsk, parseAsk, settleAsks } from '../../runtime/ask.ts';
+import { formatAsk, parseAsk, postAsk, settleAsks } from '../../runtime/ask.ts';
 import { createForgeClient } from '../../runtime/forge-github.ts';
 import { assertLanePush, createGitClient } from '../../runtime/git-github.ts';
 import {
@@ -292,7 +292,7 @@ test('an ask times out to the default and a split files linked children', async 
   const settled = await settleAsks(forge, Date.parse('2026-06-01T00:00:00.000Z'));
   assert.equal(settled, 1);
   assert.equal(issue.labels.includes('rt:ask'), false);
-  assert.equal(issue.labels.includes('rt:blocked'), true);
+  assert.equal(issue.labels.includes('ss:blocked'), true);
   assert.match(comments.at(-1).body, /Resolved: default/);
 
   const parent = {
@@ -343,7 +343,7 @@ test('an ask times out to the default and a split files linked children', async 
   assert.equal(filed, 1);
   assert.equal(parent.labels.includes('rt:go'), false);
   assert.equal(parent.labels.includes('rt:requirement'), true);
-  assert.equal(created[0].labels.includes('rt:go'), true);
+  assert.equal(created[0].labels.includes('ss:go'), true);
   assert.match(created[0].body, /Parent: #30/);
   assert.match(created[0].body, /runtime\/a\.ts/);
   assert.match(childBody(30, { title: 'Child A', body: 'x', files: ['runtime/a.ts'] }), /Files: runtime\/a\.ts/);
@@ -1103,4 +1103,78 @@ test('createGitClient().status reports dirty files and clipped diff stat on a re
   assert.match(dirty.stat, /tracked\.txt/);
   assert.ok(dirty.dirty.join('\n').length <= 1500);
   assert.ok(dirty.stat.length <= 1500);
+});
+
+test('postAsk, settleAsks, and splitOpenRequirements handle ss:* labels and ignore ss:note comments', async () => {
+  const issue = {
+    number: 40,
+    title: 'SS Ask',
+    body: 'Parent requirement',
+    labels: ['ss:requirement', 'ss:go', 'rt:go'],
+    state: 'open',
+  };
+  const comments = [];
+  const forge = {
+    async listIssues() { return [issue]; },
+    async listComments(number) { return comments.filter((row) => row.number === number); },
+    async comment(number, body) { comments.push({ number, body, createdAt: '2020-01-01T00:00:00.000Z' }); },
+    async addLabels(_number, labels) { issue.labels.push(...labels); },
+    async removeLabels(_number, labels) { issue.labels = issue.labels.filter((label) => !labels.includes(label)); },
+    async createIssue() { throw new Error('not in this test'); },
+  };
+  await postAsk(forge, 40, { question: 'Proceed?', options: ['continue', 'block'], defaultOption: 'block', timeout: '1h' });
+  assert.equal(issue.labels.includes('ss:ask'), true);
+  comments.push({ number: 40, body: '<!-- ss:note -->\nIgnored note', createdAt: '2020-01-01T00:10:00.000Z' });
+  assert.equal(await settleAsks(forge, Date.parse('2020-01-01T00:30:00.000Z')), 0);
+  assert.equal(await settleAsks(forge, Date.parse('2026-06-01T00:00:00.000Z')), 1);
+  assert.equal(issue.labels.includes('ss:ask'), false);
+  assert.equal(issue.labels.includes('ss:blocked'), true);
+  assert.equal(issue.labels.includes('ss:go'), false);
+  assert.equal(issue.labels.includes('rt:go'), false);
+
+  const parent = {
+    number: 41,
+    title: 'SS Split',
+    body: 'Split me',
+    labels: ['ss:requirement', 'ss:go'],
+    state: 'open',
+  };
+  const created = [];
+  const splitForge = {
+    async listIssues() { return [parent, ...created]; },
+    async createIssue(input) {
+      const child = { number: 42, title: input.title, body: input.body, labels: [...input.labels], state: 'open' };
+      created.push(child);
+      return { number: 42 };
+    },
+    async removeLabels(_number, labels) { parent.labels = parent.labels.filter((label) => !labels.includes(label)); },
+    async addLabels() {},
+    async comment() {},
+    async listComments() { return []; },
+  };
+  const harness = {
+    name: 'command',
+    supportsJsonSchema: false,
+    async run() {
+      return {
+        result: {
+          runId: 'split-ss',
+          status: 'ok',
+          verdict: null,
+          head: null,
+          artifacts: [],
+          evidence: [JSON.stringify({ children: [{ title: 'Child SS', body: 'Do work.', files: ['runtime/b.ts'] }] })],
+          usage: { input: 1, output: 1, parseOk: true },
+        },
+        retryable: false,
+        tokens: { input: 1, output: 1, thinking: 0, cacheRead: 0, total: 2 },
+      };
+    },
+  };
+  const config = defaultProjectConfig();
+  config.roles.splitter = { harness: 'command', model: 'any-model', command: 'fake' };
+  const filed = await splitOpenRequirements({ config, forge: splitForge, harness, worktree: tmpdir() });
+  assert.equal(filed, 1);
+  assert.equal(parent.labels.includes('ss:go'), false);
+  assert.equal(created[0].labels.includes('ss:go'), true);
 });

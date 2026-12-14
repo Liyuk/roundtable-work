@@ -814,7 +814,7 @@ async function findFixIssueNumber(
   const issues = await deps.forge.listOpenIssues();
   for (const issue of issues) {
     const body = stripHtmlComments(issue.body);
-    if (!issueHasLabel(issue, 'rt:go')) continue;
+    if (!issueHasLabel(issue, 'ss:go') && !issueHasLabel(issue, 'rt:go')) continue;
     if (parseRequirementNumber(body) !== requirement) continue;
     if (failureSignatureField(body, signature)) return issue.number;
   }
@@ -860,7 +860,7 @@ async function openAcceptFixBlocks(
 async function postAcceptQuestion(deps: AcceptanceDeps, requirement: number): Promise<void> {
   const qId = questionAcceptId(requirement);
   await postQuestionOnce(deps, qId, 'accept_cap', QUESTION_ACCEPT_CAP);
-  await deps.forge.addLabels(requirement, ['rt:ask']);
+  await deps.forge.addLabels(requirement, ['ss:ask']);
 }
 
 async function usageBudgetSpent(deps: AcceptanceDeps): Promise<boolean> {
@@ -878,8 +878,8 @@ export async function runRequirementAcceptance(deps: AcceptanceDeps): Promise<Ac
   if (requirement == null) return 'idle';
 
   const issue = await deps.forge.getIssue(requirement);
-  if (!issue || !issueHasLabel(issue, 'rt:requirement')) return 'idle';
-  if (issueHasLabel(issue, 'rt:ask')) return 'idle';
+  if (!issue || (!issueHasLabel(issue, 'ss:requirement') && !issueHasLabel(issue, 'rt:requirement'))) return 'idle';
+  if (issueHasLabel(issue, 'ss:ask') || issueHasLabel(issue, 'rt:ask')) return 'idle';
 
   const required = mergeRequiredCheckNames(deps.settings);
   const phase = intakeDefaultBranchPhase(await deps.forge.listDefaultBranchCheckRuns(), required);
@@ -948,7 +948,7 @@ export async function runRequirementAcceptance(deps: AcceptanceDeps): Promise<Ac
       const created = await deps.forge.createIssue({
         title: `Fix requirement #${requirement} suite (${signature.slice(0, 8)})`,
         body: buildFixIssueBody(requirement, testLine, signature, runResult.failures),
-        labels: ['rt:go'],
+        labels: ['ss:go'],
       });
       fixIssue = created.number;
     }

@@ -436,7 +436,7 @@ test('D12 scratch proof: queue through acceptance with D7 and D9 kill drills', a
   const acceptance = completionDeps(layout, world);
   assert.equal(await runRequirementAcceptance(acceptance), 'fix-filed');
   assert.equal(state.created.length, 1);
-  assert.ok(state.created[0].labels.includes('rt:go'));
+  assert.ok(state.created[0].labels.includes('ss:go'));
   state.created[0].open = false;
   assert.equal(await runRequirementAcceptance(acceptance), 'closed');
   assert.equal(state.issues.get(REQ).open, false);
