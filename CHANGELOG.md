@@ -1,11 +1,18 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+All notable changes to **SoloSteward** (previously `roundtable-work`) will be documented in this file.
+Legacy Roundtable maintenance continues on [`release/roundtable-v0.2`](https://github.com/Liyuk/solosteward/tree/release/roundtable-v0.2) ([`roundtable-v0.2.3`](https://github.com/Liyuk/solosteward/releases/tag/roundtable-v0.2.3)).
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Changed
+
+- Rebranded project documentation (`README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`) to **SoloSteward** (`Liyuk/solosteward`, `solosteward` / `steward` CLI, `.solosteward.yml`, `ss:*` labels, `ss/<N>` branches) while noting legacy Roundtable maintenance on `release/roundtable-v0.2` (`roundtable-v0.2.3`).
+- Emitted `ss:*` labels and `ss/<N>` branches with read compatibility for legacy `rt:*` / `rt/<N>` (`#1141`).
+- Added `.solosteward.yml` configuration and `SOLOSTEWARD_*` environment variable support (`#1134`), and recognized `ss/` branches and `ss:self`/`ss:followup` labels in `rt-bench` (`#1135`).
 
 ### Added
 
