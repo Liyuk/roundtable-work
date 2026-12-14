@@ -543,6 +543,14 @@ function commandAdapter(input: { role: RoleConfig; spawn: ProcessSpawn; env?: No
       if (!command) return null;
       const env = {
         ...(input.env ?? process.env),
+        SOLOSTEWARD_PROMPT: opts.prompt,
+        SOLOSTEWARD_MODEL: opts.model,
+        SOLOSTEWARD_MODE: mode,
+        SOLOSTEWARD_SCHEMA: opts.schema,
+        SOLOSTEWARD_WORKTREE: opts.worktree,
+        SOLOSTEWARD_ROLE: opts.role,
+        SOLOSTEWARD_SESSION_ID: sessionId,
+        SOLOSTEWARD_RESUME: resume,
         ROUNDTABLE_PROMPT: opts.prompt,
         ROUNDTABLE_MODEL: opts.model,
         ROUNDTABLE_MODE: mode,

@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { createHarness } from '../runtime/harness.ts';
 import {
+  configCandidates,
+  findConfigPath,
   globalConfigFromDocument,
   HARNESS_PRESETS,
+  loadProjectConfig,
   parseConfigDocument,
   projectConfigFromDocument,
 } from '../runtime/project-config.ts';
@@ -255,4 +259,113 @@ test('docs/examples/roundtable-{claude,codex,pi}.yml parse cleanly without agy',
       assert.ok(parsed.roles[roleName].model, `${file} ${roleName} should specify a model`);
     }
   }
+});
+
+test('loadProjectConfig prefers .solosteward.yml / .solosteward.json and falls back to .roundtable.*', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'solosteward-cfg-'));
+  try {
+    assert.deepEqual(
+      configCandidates(dir).map((p) => p.slice(dir.length + 1)),
+      [
+        '.solosteward.yml',
+        '.solosteward.yaml',
+        '.solosteward.json',
+        '.roundtable.yml',
+        '.roundtable.yaml',
+        '.roundtable.json',
+      ],
+    );
+
+    // Missing config throws
+    await assert.rejects(() => loadProjectConfig(dir), /missing \.solosteward\.yml/);
+
+    // Falls back to .roundtable.json when only .roundtable.json exists
+    writeFileSync(join(dir, '.roundtable.json'), JSON.stringify({ checkCommand: 'echo rt-json', lanes: 1 }));
+    assert.equal(await findConfigPath(dir), join(dir, '.roundtable.json'));
+    assert.equal((await loadProjectConfig(dir)).checkCommand, 'echo rt-json');
+
+    // Falls back to .roundtable.yml over .roundtable.json when .solosteward.* is absent
+    writeFileSync(join(dir, '.roundtable.yml'), 'checkCommand: echo rt-yml\nlanes: 2\n');
+    assert.equal(await findConfigPath(dir), join(dir, '.roundtable.yml'));
+    assert.equal((await loadProjectConfig(dir)).checkCommand, 'echo rt-yml');
+
+    // .solosteward.json takes precedence over .roundtable.yml
+    writeFileSync(join(dir, '.solosteward.json'), JSON.stringify({ checkCommand: 'echo ss-json', lanes: 3 }));
+    assert.equal(await findConfigPath(dir), join(dir, '.solosteward.json'));
+    assert.equal((await loadProjectConfig(dir)).checkCommand, 'echo ss-json');
+
+    // .solosteward.yml takes precedence over .solosteward.json and .roundtable.yml
+    writeFileSync(join(dir, '.solosteward.yml'), 'checkCommand: echo ss-yml\nlanes: 4\n');
+    assert.equal(await findConfigPath(dir), join(dir, '.solosteward.yml'));
+    const loaded = await loadProjectConfig(dir);
+    assert.equal(loaded.checkCommand, 'echo ss-yml');
+    assert.equal(loaded.lanes, 4);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('command harness exposes SOLOSTEWARD_* env vars alongside legacy ROUNDTABLE_* vars', async () => {
+  const roleResult = JSON.stringify({
+    runId: 'r1',
+    status: 'ok',
+    verdict: 'pass',
+    head: null,
+    artifacts: [],
+    evidence: [],
+    usage: { input: 1, output: 1, parseOk: true },
+  });
+  const spawn = fakeSpawn(roleResult);
+  const adapter = createHarness({
+    role: { harness: 'command', model: 'm-test', command: 'echo ok', jsonSchema: true },
+    spawn,
+  });
+
+  await adapter.run({
+    role: 'implementer',
+    prompt: 'do work',
+    model: 'm-test',
+    worktree: '/tmp/wt-env',
+    timeoutSec: 30,
+    write: true,
+  });
+
+  assert.equal(spawn.calls.length, 1);
+  const env = spawn.calls[0].options.env;
+  assert.equal(env.SOLOSTEWARD_PROMPT, 'do work');
+  assert.equal(env.ROUNDTABLE_PROMPT, 'do work');
+  assert.equal(env.SOLOSTEWARD_MODEL, 'm-test');
+  assert.equal(env.ROUNDTABLE_MODEL, 'm-test');
+  assert.equal(env.SOLOSTEWARD_MODE, 'write');
+  assert.equal(env.ROUNDTABLE_MODE, 'write');
+  assert.ok(env.SOLOSTEWARD_SCHEMA);
+  assert.equal(env.SOLOSTEWARD_SCHEMA, env.ROUNDTABLE_SCHEMA);
+  assert.equal(env.SOLOSTEWARD_WORKTREE, '/tmp/wt-env');
+  assert.equal(env.ROUNDTABLE_WORKTREE, '/tmp/wt-env');
+  assert.equal(env.SOLOSTEWARD_ROLE, 'implementer');
+  assert.equal(env.ROUNDTABLE_ROLE, 'implementer');
+  assert.equal(env.SOLOSTEWARD_SESSION_ID, '');
+  assert.equal(env.ROUNDTABLE_SESSION_ID, '');
+  assert.equal(env.SOLOSTEWARD_RESUME, '0');
+  assert.equal(env.ROUNDTABLE_RESUME, '0');
+
+  await adapter.runSession({
+    role: 'supervisor',
+    prompt: 'check session',
+    model: 'm-sup',
+    worktree: '/tmp/wt-sup',
+    timeoutSec: 30,
+    write: false,
+    sessionId: 'sess-123',
+    resume: true,
+  });
+
+  assert.equal(spawn.calls.length, 2);
+  const sessionEnv = spawn.calls[1].options.env;
+  assert.equal(sessionEnv.SOLOSTEWARD_MODE, 'plan');
+  assert.equal(sessionEnv.ROUNDTABLE_MODE, 'plan');
+  assert.equal(sessionEnv.SOLOSTEWARD_SESSION_ID, 'sess-123');
+  assert.equal(sessionEnv.ROUNDTABLE_SESSION_ID, 'sess-123');
+  assert.equal(sessionEnv.SOLOSTEWARD_RESUME, '1');
+  assert.equal(sessionEnv.ROUNDTABLE_RESUME, '1');
 });
