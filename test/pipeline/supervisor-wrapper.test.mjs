@@ -7,7 +7,7 @@ import test from 'node:test';
 import { openInbox } from '../../runtime/inbox.ts';
 import { runProjectCycle } from '../../runtime/lanes.ts';
 import { defaultProjectConfig, writeProjectConfig } from '../../runtime/project-config.ts';
-import { addProject, dataRoot, emptyState, saveState, writePendingPin } from '../../runtime/registry.ts';
+import { addProject, dataRoot, emptyState, saveState, saveSupervisorSession, writePendingPin } from '../../runtime/registry.ts';
 import {
   MAX_NEW_GO_PER_WAKE,
   collectSupervisorSnapshot,
@@ -16,7 +16,8 @@ import {
   formatQueueStatus,
   parseSupervisorDirectives,
 } from '../../runtime/supervisor-control.ts';
-import { formatRegistryStatus, supervise, UPGRADE_RESTART_EXIT } from '../../runtime/supervisor.ts';
+import { createSupervisorSessionRunner } from '../../runtime/supervisor-session.ts';
+import { formatRegistryStatus, loadInboundWebhookConfig, supervise, UPGRADE_RESTART_EXIT } from '../../runtime/supervisor.ts';
 import { readActiveSha, recordSupervisedStart, writeActiveSha, writePreviousSha } from '../../runtime/upgrade.ts';
 
 test('supervise wakes session with pending inbox and tick events and marks inbox applied', async () => {
@@ -934,6 +935,155 @@ test('close directive parses and closes open non-active issues with a reason com
     assert.match(result.skippedCloses[0].reason, /close #44 refused: active lane holds issue/i);
     assert.equal(notes.length, 1);
     assert.match(notes[0], /close #44 refused: active lane holds issue/i);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('loadInboundWebhookConfig prefers SOLOSTEWARD_INBOX_* env vars with ROUNDTABLE_INBOX_* fallback', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-inbox-env-'));
+  try {
+    assert.deepEqual(
+      await loadInboundWebhookConfig(home, {
+        SOLOSTEWARD_INBOX_PORT: '9100',
+        SOLOSTEWARD_INBOX_HOST: '0.0.0.0',
+        SOLOSTEWARD_INBOX_SECRET: 'solo-secret',
+      }),
+      { host: '0.0.0.0', port: 9100, secret: 'solo-secret' },
+    );
+
+    assert.deepEqual(
+      await loadInboundWebhookConfig(home, {
+        SOLOSTEWARD_INBOX_PORT: '9200',
+        SOLOSTEWARD_INBOX_HOST: '127.0.0.2',
+        SOLOSTEWARD_INBOX_SECRET: 'new-secret',
+        ROUNDTABLE_INBOX_PORT: '8200',
+        ROUNDTABLE_INBOX_HOST: '127.0.0.3',
+        ROUNDTABLE_INBOX_SECRET: 'old-secret',
+      }),
+      { host: '127.0.0.2', port: 9200, secret: 'new-secret' },
+    );
+
+    assert.deepEqual(
+      await loadInboundWebhookConfig(home, {
+        SOLOSTEWARD_INBOX_PORT: '',
+        SOLOSTEWARD_INBOX_HOST: '   ',
+        SOLOSTEWARD_INBOX_SECRET: '',
+        ROUNDTABLE_INBOX_PORT: '8300',
+        ROUNDTABLE_INBOX_HOST: '127.0.0.4',
+        ROUNDTABLE_INBOX_SECRET: 'legacy-secret',
+      }),
+      { host: '127.0.0.4', port: 8300, secret: 'legacy-secret' },
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('supervise prefers SOLOSTEWARD_SUPERVISOR over ROUNDTABLE_SUPERVISOR', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-env-supervisor-'));
+  try {
+    const releases = join(home, 'releases');
+    mkdirSync(join(releases, 'newsha', 'bin'), { recursive: true });
+    writeFileSync(join(releases, 'newsha', 'bin', 'roundtable.ts'), '#!/usr/bin/env node\n');
+    await writePreviousSha(releases, 'oldsha');
+    await writeActiveSha(releases, 'newsha');
+    await writePendingPin(home, { sha: 'newsha', slug: 'acme__widget', issue: 77 });
+
+    const startsAt = join(dataRoot(home), 'supervisor-starts');
+    for (let i = 0; i < 5; i += 1) await recordSupervisedStart(startsAt);
+
+    let sessionWoken = false;
+    const rollbacks = [];
+    const code = await supervise({
+      home,
+      env: { ...process.env, SOLOSTEWARD_SUPERVISOR: 'launchd' },
+      entryPath: join(releases, 'newsha', 'bin', 'roundtable.ts'),
+      releasesRoot: releases,
+      once: true,
+      upgradeForge: {
+        async defaultBranchHead() { return 'oldsha'; },
+        async createIssue() { return { number: 101 }; },
+      },
+      onRollback: async (pending) => { rollbacks.push(pending); },
+      session: {
+        async ensureAlive() { sessionWoken = true; },
+        async deliver() { sessionWoken = true; },
+      },
+    });
+    assert.equal(code, UPGRADE_RESTART_EXIT);
+    assert.equal(sessionWoken, false);
+    assert.equal(rollbacks.length, 1);
+
+    // SOLOSTEWARD_SUPERVISOR=systemd overrides legacy ROUNDTABLE_SUPERVISOR=launchd.
+    let overriddenWoken = false;
+    const overriddenCode = await supervise({
+      home,
+      env: {
+        ...process.env,
+        SOLOSTEWARD_SUPERVISOR: 'systemd',
+        ROUNDTABLE_SUPERVISOR: 'launchd',
+      },
+      once: true,
+      session: {
+        async ensureAlive() {},
+        async deliver() { overriddenWoken = true; },
+      },
+    });
+    assert.equal(overriddenCode, 0);
+    assert.equal(overriddenWoken, true);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('supervisor-session prefers SOLOSTEWARD_SUPERVISOR_CONTEXT_THRESHOLD with ROUNDTABLE_* fallback', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-session-env-'));
+  try {
+    await saveSupervisorSession(home, {
+      sessionId: 'sess-1',
+      lastTurnAt: '2026-01-01T00:00:00.000Z',
+      status: 'idle',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      turnCount: 1,
+      harness: 'stub',
+      model: 'stub-model',
+      lastError: null,
+      contextTokens: 1500,
+    });
+
+    const baseOpts = {
+      home,
+      adapter: { name: 'stub' },
+      worktree: home,
+      model: 'stub-model',
+    };
+
+    const soloLower = createSupervisorSessionRunner({
+      ...baseOpts,
+      env: {
+        SOLOSTEWARD_SUPERVISOR_CONTEXT_THRESHOLD: '1000',
+        ROUNDTABLE_SUPERVISOR_CONTEXT_THRESHOLD: '2000',
+      },
+    });
+    assert.equal(await soloLower.willStartFreshSession(), true);
+
+    const soloHigher = createSupervisorSessionRunner({
+      ...baseOpts,
+      env: {
+        SOLOSTEWARD_SUPERVISOR_CONTEXT_THRESHOLD: '2000',
+        ROUNDTABLE_SUPERVISOR_CONTEXT_THRESHOLD: '1000',
+      },
+    });
+    assert.equal(await soloHigher.willStartFreshSession(), false);
+
+    const legacyFallback = createSupervisorSessionRunner({
+      ...baseOpts,
+      env: {
+        ROUNDTABLE_SUPERVISOR_CONTEXT_THRESHOLD: '1000',
+      },
+    });
+    assert.equal(await legacyFallback.willStartFreshSession(), true);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
