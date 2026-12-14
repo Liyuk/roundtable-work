@@ -565,9 +565,9 @@ export async function runLoop(ctx: RunContext): Promise<number> {
   return 0;
 }
 
-const IMPLEMENTER_BLOCK_COMMENT = 'Roundtable: the implementer failed repeatedly. This issue is rt:blocked until owner intervention.';
-const REVIEW_BLOCK_COMMENT = 'Roundtable: the reviewer failed repeatedly. This issue is rt:blocked until owner intervention.';
-const FIXER_BLOCK_COMMENT = 'Roundtable: fixer rounds for red checks are exhausted. This issue is rt:blocked until owner intervention.';
+const IMPLEMENTER_BLOCK_COMMENT = 'SoloSteward: the implementer failed repeatedly. This issue is ss:blocked until owner intervention.';
+const REVIEW_BLOCK_COMMENT = 'SoloSteward: the reviewer failed repeatedly. This issue is ss:blocked until owner intervention.';
+const FIXER_BLOCK_COMMENT = 'SoloSteward: fixer rounds for red checks are exhausted. This issue is ss:blocked until owner intervention.';
 
 async function blockLabeled(ctx: RunContext, issueNumber: number, blockId: string, kind: string, body: Record<string, unknown>, comment: string): Promise<void> {
   const forge = ctx.forge as ForgeClient & { addLabels?(number: number, labels: string[]): Promise<void> };
@@ -575,7 +575,7 @@ async function blockLabeled(ctx: RunContext, issueNumber: number, blockId: strin
   if (!inbox.row(blockId)) {
     inbox.append({ id: blockId, kind, body });
     await forge.addComment(issueNumber, comment);
-    if (forge.addLabels) await forge.addLabels(issueNumber, ['rt:blocked']);
+    if (forge.addLabels) await forge.addLabels(issueNumber, ['ss:blocked']);
   }
   releaseClaimsForIssue(inbox, issueNumber);
 }
