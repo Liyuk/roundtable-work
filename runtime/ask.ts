@@ -1,4 +1,5 @@
 /** Rare owner questions. One comment, four lines, default on timeout. */
+import { issueHasLabel } from './intake.ts';
 import type { LaneForge } from './lanes.ts';
 import { DEFAULT_ASK_TIMEOUT } from './project-config.ts';
 import type { SupervisorInbox } from './supervisor-inbox.ts';
@@ -54,32 +55,35 @@ export async function postAsk(
     createdAt: options.now ? new Date(options.now()).toISOString() : undefined,
   });
   await forge.comment(issue, formatAsk(ask));
-  await forge.addLabels(issue, ['rt:ask']);
+  await forge.addLabels(issue, ['ss:ask']);
 }
 
 export async function settleAsks(forge: LaneForge, now: number): Promise<number> {
   let settled = 0;
   for (const issue of await forge.listIssues()) {
-    if (issue.state !== 'open' || !issue.labels.includes('rt:ask')) continue;
+    if (issue.state !== 'open' || (!issueHasLabel(issue, 'ss:ask') && !issueHasLabel(issue, 'rt:ask'))) continue;
     const comments = await forge.listComments(issue.number);
     const askIndex = comments.findIndex((comment) => parseAsk(comment.body));
     if (askIndex < 0) continue;
     const askComment = comments[askIndex];
     const ask = parseAsk(askComment.body);
     if (!ask) continue;
-    const later = comments.slice(askIndex + 1).filter((comment) => !comment.body.startsWith('Question:') && !comment.body.startsWith('Resolved:') && !comment.body.startsWith('<!-- rt:'));
+    const later = comments.slice(askIndex + 1).filter((comment) => !comment.body.startsWith('Question:') && !comment.body.startsWith('Resolved:') && !comment.body.startsWith('<!-- ss:') && !comment.body.startsWith('<!-- rt:'));
     if (later.length) {
-      await forge.removeLabels(issue.number, ['rt:ask']);
+      const askLabels = ['ss:ask', 'rt:ask'].filter((label) => issueHasLabel(issue, label));
+      if (askLabels.length) await forge.removeLabels(issue.number, askLabels);
       settled += 1;
       continue;
     }
     const due = Date.parse(askComment.createdAt) + timeoutMs(ask.timeout);
     if (!Number.isFinite(due) || due > now) continue;
     await forge.comment(issue.number, `Resolved: default\n${ask.defaultOption}`);
-    await forge.removeLabels(issue.number, ['rt:ask']);
+    const askLabels = ['ss:ask', 'rt:ask'].filter((label) => issueHasLabel(issue, label));
+    if (askLabels.length) await forge.removeLabels(issue.number, askLabels);
     if (ask.defaultOption === 'block') {
-      await forge.addLabels(issue.number, ['rt:blocked']);
-      await forge.removeLabels(issue.number, ['rt:go']);
+      await forge.addLabels(issue.number, ['ss:blocked']);
+      const goLabels = ['ss:go', 'rt:go'].filter((label) => issueHasLabel(issue, label));
+      if (goLabels.length) await forge.removeLabels(issue.number, goLabels);
     }
     settled += 1;
   }

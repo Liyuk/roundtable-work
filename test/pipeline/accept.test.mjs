@@ -182,7 +182,7 @@ test('last child closed: one fail, one fix with rt:go, green suite closes requir
   assert.equal(await runRequirementAcceptance(d), 'fix-filed');
   assert.equal(state.created.length, 1);
   const fix = state.created[0];
-  assert.ok(fix.labels.includes('rt:go'));
+  assert.ok(fix.labels.includes('ss:go'));
   assert.match(fix.body, /^Requirement:\s*#900/m);
   assert.match(fix.body, /^Expected:/m);
   assert.match(fix.body, /^Test:\s*node scripts\/run-tests\.mjs/m);
@@ -258,7 +258,7 @@ test('a third failed round posts one question and files nothing more', async (t)
   assert.equal(await runRequirementAcceptance(d), 'question');
   assert.equal(state.created.length, 2);
   assert.ok(openInbox(workspace).row(`question:accept:${REQ}`));
-  assert.ok(state.issues.get(REQ).labels.includes('rt:ask'));
+  assert.ok(state.issues.get(REQ).labels.includes('ss:ask'));
   assert.equal(await runRequirementAcceptance(d), 'idle');
   assert.equal(state.created.length, 2);
 });

@@ -1,5 +1,6 @@
 /** One superagent call turns an rt:requirement + rt:go issue into child issues. */
 import { runWithPolicy, type HarnessAdapter } from './harness.ts';
+import { issueHasLabel } from './intake.ts';
 import { listedPaths, type IssueCard, type LaneForge } from './lanes.ts';
 import type { ProjectConfig } from './project-config.ts';
 import { postAsk, type Ask } from './ask.ts';
@@ -65,8 +66,9 @@ export async function splitOpenRequirements(input: {
   const issues = await input.forge.listIssues();
   for (const issue of issues) {
     if (issue.state !== 'open') continue;
-    if (!issue.labels.includes('rt:requirement') || !issue.labels.includes('rt:go')) continue;
-    if (issue.labels.includes('rt:ask') || issue.labels.includes('rt:blocked') || input.inbox?.hasPending(issue.number, input.slug)) continue;
+    const hasTag = (tag: string): boolean => issueHasLabel(issue, `ss:${tag}`) || issueHasLabel(issue, `rt:${tag}`);
+    if (!hasTag('requirement') || !hasTag('go')) continue;
+    if (hasTag('ask') || hasTag('blocked') || input.inbox?.hasPending(issue.number, input.slug)) continue;
     const outcome = await runWithPolicy(input.harness, {
       role: 'splitter',
       prompt: splitterPrompt(issue),
@@ -94,11 +96,14 @@ export async function splitOpenRequirements(input: {
       await input.forge.createIssue({
         title: child.title,
         body: childBody(issue.number, child),
-        labels: ['rt:go'],
+        labels: ['ss:go'],
       });
       filed += 1;
     }
-    if (payload.children.length) await input.forge.removeLabels(issue.number, ['rt:go']);
+    if (payload.children.length) {
+      const goLabels = ['ss:go', 'rt:go'].filter((label) => issueHasLabel(issue, label));
+      if (goLabels.length) await input.forge.removeLabels(issue.number, goLabels);
+    }
   }
   return filed;
 }

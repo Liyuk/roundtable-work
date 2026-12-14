@@ -430,7 +430,7 @@ test('implementer failure retries until cap, then blocks and releases the claim'
   let inbox = openInbox(layout.workspace);
   assert.equal(inbox.applied('claim:issue:72'), false);
   assert.equal(inbox.applied('implementer:issue:72'), false);
-  assert.equal(harness.state.issues.get(72).labels.includes('rt:blocked'), false);
+  assert.equal(harness.state.issues.get(72).labels.includes('ss:blocked'), false);
 
   await runImplementerPullRequest(ctx, 72);
   assert.equal(harness.state.pushes, 0);
@@ -441,7 +441,7 @@ test('implementer failure retries until cap, then blocks and releases the claim'
   );
   assert.equal(inbox.applied('claim:issue:72'), true);
   assert.ok(inbox.row('block:implementer:72'));
-  assert.equal(harness.state.issues.get(72).labels.includes('rt:blocked'), true);
+  assert.equal(harness.state.issues.get(72).labels.includes('ss:blocked'), true);
 });
 
 test('budget leaves the implementer step unapplied so a later start retries', async (t) => {

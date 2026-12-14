@@ -231,8 +231,8 @@ test('fixer rounds stop at acceptanceRounds and label rt:blocked once', async (t
   assert.equal(inbox.row('fixer:fail:92:1').body.head, OLD_HEAD);
   assert.ok(inbox.row('block:fixer:92'));
   assert.equal(state.comments.length, 1);
-  assert.match(state.comments[0], /rt:blocked/);
-  assert.deepEqual(state.labels, ['rt:blocked']);
+  assert.match(state.comments[0], /SoloSteward:.*ss:blocked/);
+  assert.deepEqual(state.labels, ['ss:blocked']);
   assert.equal(inbox.row(reviewJournalId(OLD_HEAD)), undefined);
 
   await runImplementerPullRequest(ctx, issueNumber);
