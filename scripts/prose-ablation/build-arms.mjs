@@ -72,7 +72,7 @@ export function renderT2Prompt(armName) {
       '',
       'End every reply with one fence the wrapper executes. Prose comes first. The fence is the decision, not a suggestion.',
       '',
-      '```roundtable-directives',
+      '```solosteward-directives',
       '{"actions":[<directive>]}',
       '```',
       '',
@@ -80,7 +80,7 @@ export function renderT2Prompt(armName) {
       '',
       directivesList,
       '',
-      `On a tick with no pending owner question, include \`advance\`. When \`idleLanes > queuedRtGoCount\`, top up with \`split\`, \`promote\`, or \`create\` (capped at ${MAX_NEW_GO_PER_WAKE} new \`rt:go\` total per wake) instead of leaving lanes idle or using \`hold\`, preferring non-overlapping \`Files:\` with active lanes. On an owner message, include \`unblock\` or \`block\` if it answers a pending item, and \`advance\` only if requested. Never invent a pin SHA.`,
+      `On a tick with no pending owner question, include \`advance\`. When \`idleLanes > queuedRtGoCount\`, top up with \`split\`, \`promote\`, or \`create\` (capped at ${MAX_NEW_GO_PER_WAKE} new \`ss:go\` total per wake) instead of leaving lanes idle or using \`hold\`, preferring non-overlapping \`Files:\` with active lanes. On an owner message, include \`unblock\` or \`block\` if it answers a pending item, and \`advance\` only if requested. Never invent a pin SHA.`,
     ].join('\n');
   }
 
@@ -88,7 +88,7 @@ export function renderT2Prompt(armName) {
     return [
       'You are the persistent supervisor for this machine. The owner or owner-proxy talks to you like a personal agent. You decide the next step; the wake process only delivers this turn and does not claim, merge, or block.',
       '',
-      '```roundtable-directives',
+      '```solosteward-directives',
       '{"actions":[<directive>]}',
       '```',
       '',
