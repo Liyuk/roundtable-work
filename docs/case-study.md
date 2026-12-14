@@ -1,6 +1,8 @@
-# Roundtable v2 Live Case Study
+# SoloSteward Live Case Study
 
-Measured on **2026-12-14** against commit `460c8a7` (`Liyuk/roundtable-work`) using `rt-bench --summary --state-dir ~/.roundtable/projects/Liyuk__roundtable-work/state` after symlink fix `#1111` and the `#1111`–`#1116` batch merged. Every figure in this document comes verbatim from that live measurement, the corresponding project ledger snapshot, or verified repository and pull-request metadata. Unmeasurable metrics are reported as `n/m` (level `0`), never filled with zeros or estimates.
+> Legacy note: SoloSteward was previously named Roundtable (`roundtable-work`). The legacy v0.2 line is preserved on the `release/roundtable-v0.2` branch. The `460c8a7` snapshot below was measured prior to the SoloSteward rebrand using the legacy `~/.roundtable` state directory; current SoloSteward installs use `~/.solosteward`, `.solosteward.yml`, `ss:*` labels, and `ss/<N>` branches.
+
+Measured on **2026-12-14** against commit `460c8a7` (`Liyuk/roundtable-work`, legacy `release/roundtable-v0.2` era) using `rt-bench --summary --state-dir ~/.roundtable/projects/Liyuk__roundtable-work/state` (now `~/.solosteward/projects/<owner>__<repo>/state` in SoloSteward) after symlink fix `#1111` and the `#1111`–`#1116` batch merged. Every figure in this document comes verbatim from that live measurement, the corresponding project ledger snapshot, or verified repository and pull-request metadata. Unmeasurable metrics are reported as `n/m` (level `0`), never filled with zeros or estimates.
 
 Benchmark specification: [autonomy-benchmark.md](autonomy-benchmark.md). Follow-up ledger-writer issue: [#1055](https://github.com/Liyuk/roundtable-work/issues/1055).
 
@@ -73,9 +75,9 @@ Fifteen of the 30 sub-metrics produced numeric values at `460c8a7`:
 - **U3 manual starts — `0` (level `5`, target `0`).** Computed from `state/sched.log`, preserving `by=unit|watchdog|manual` (`#1099` / `#1102`).
 - **U5 lost stages — `0` (level `5`, target `0`).** Computed from `state/sched.log` stage-end records.
 - **U6 self-ledger slices — `2/7` (level `1`, target `7/7`).** Computed from `state/interventions.jsonl`.
-- **L1 days with self merge — `0/7` (level `0`, target `7/7`).** Read from GitHub via `scripts/rt-bench/github.mjs`. No 24 h slice in the window contained a merged PR closing a self-originated (`rt:self`, non-decomposition) issue.
+- **L1 days with self merge — `0/7` (level `0`, target `7/7`).** Read from GitHub via `scripts/rt-bench/github.mjs`. No 24 h slice in the window contained a merged PR closing a self-originated (`ss:self` / legacy `rt:self`, non-decomposition) issue.
 - **L3 self share of merges — `0.0%` (level `0`, target `>=40%`).** Read from GitHub via `scripts/rt-bench/github.mjs`. Zero merged non-revert loop PRs in the window closed a self-originated issue.
-- **L4 external issues/day — `18.0` (level `0`, target `<=3/week`).** Read from GitHub via `scripts/rt-bench/github.mjs`. Issues created without `rt:self` or `rt:followup` averaged 18.0 per day across the measurement window.
+- **L4 external issues/day — `18.0` (level `0`, target `<=3/week`).** Read from GitHub via `scripts/rt-bench/github.mjs`. Issues created without `ss:self` / `ss:followup` (legacy `rt:self` / `rt:followup`) averaged 18.0 per day across the measurement window.
 - **L5 idle hours — `47.5 h` (level `0`, target `<=1 h`).** Computed by `scripts/rt-bench/metrics-li.mjs` from `state/queue-snapshot.jsonl`.
 - **D1 decision interventions — `0` (level `5`, target `0`).** Computed from `state/interventions.jsonl` / `state/decisions.jsonl`.
 - **D2 longest owner wait — `3.6 h` (level `5`, target `<=4 h`).** Preserved across `source=self` filtering in `#1100` / `#1104`.
