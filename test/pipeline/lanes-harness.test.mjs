@@ -167,10 +167,11 @@ test('the command adapter passes a free model id and puts the contract in the pr
   assert.equal(spawn.calls[0].options.env.ROUNDTABLE_MODE, 'write');
 });
 
-test('lane push refuses the default branch and any branch other than rt/<n>', () => {
+test('lane push refuses the default branch and any branch other than ss/<n> or rt/<n>', () => {
+  assert.doesNotThrow(() => assertLanePush('ss/12', 'main'));
   assert.doesNotThrow(() => assertLanePush('rt/12', 'main'));
   assert.throws(() => assertLanePush('main', 'main'), /default branch/);
-  assert.throws(() => assertLanePush('feature', 'main'), /rt\/<issue>/);
+  assert.throws(() => assertLanePush('feature', 'main'), /ss\/<issue> or rt\/<issue>/);
 });
 
 test('pull request body closes the issue and uses RT_PR_SIGN_OFF when set', () => {
