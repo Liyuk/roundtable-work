@@ -33,7 +33,7 @@ test('architecture doc has the required v2 and U/L/I/D sections', () => {
   for (const heading of [
     '## System architecture',
     '## Control plane and execution flow',
-    '### 1. Persistent supervisor session (`roundtable supervise`)',
+    '### 1. Persistent supervisor session (`solosteward supervise`)',
     '### 2. Lanes pipeline',
     '### 3. Pin self-install and rollback',
     '### 4. In-session unblocking and GitHub mirror',
