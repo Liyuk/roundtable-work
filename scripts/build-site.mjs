@@ -88,7 +88,7 @@ const GROUPS = [
         name: 'Inbox (ingress)',
         badge: 'Idempotent JSONL',
         kind: 'control',
-        summary: 'Append-only JSONL journals deduplicated by event ID buffer lane blocks, rt:ask replies, and external triggers across wakes.',
+        summary: 'Append-only JSONL journals deduplicated by event ID buffer lane blocks, ss:ask replies, and external triggers across wakes.',
         contract: 'Idempotent by event ID; replays unapplied rows on wake without duplicating claims or replies.',
         refs: ['runtime/supervisor-inbox.ts', 'runtime/inbox.ts'],
       },
@@ -142,8 +142,8 @@ const GROUPS = [
         name: 'Claim & split',
         badge: 'Queue intake',
         kind: 'lane',
-        summary: 'On an advance directive, fills free lanes (default 3, clamped to 4) with the oldest open rt:go issues, skipping rt:blocked, rt:ask, rt:requirement, pending inbox notices, and live rt:wip.',
-        contract: 'rt:requirement + rt:go splits into child issues that name target files; dead lanes resume from the open PR or rt/<N> branch.',
+        summary: 'On an advance directive, fills free lanes (default 3, clamped to 4) with the oldest open ss:go issues, skipping ss:blocked, ss:ask, ss:requirement, pending inbox notices, and live ss:wip.',
+        contract: 'ss:requirement + ss:go splits into child issues that name target files; dead lanes resume from the open PR or ss/<N> branch.',
         refs: ['runtime/lanes.ts'],
       },
       {
@@ -151,7 +151,7 @@ const GROUPS = [
         name: '7-stage pipeline',
         badge: 'implement → merge',
         kind: 'lane',
-        summary: 'Runs each issue end-to-end in worktree branch rt/<N>: implement (commit, no push), local-check, pr (Closes #N + sign-off), ci-wait, read-only review, up to 3 fix rounds, and squash merge.',
+        summary: 'Runs each issue end-to-end in worktree branch ss/<N>: implement (commit, no push), local-check, pr (Closes #N + sign-off), ci-wait, read-only review, up to 3 fix rounds, and squash merge.',
         contract: 'Updates from default branch before merge; re-reads the open PR before blocking if checks are green and mergeable.',
         refs: ['runtime/lanes.ts'],
       },
@@ -178,7 +178,7 @@ const GROUPS = [
         badge: 'Safe upgrade',
         kind: 'release',
         summary: 'Running code lives under releases/<sha> and releases/current via solosteward install --sha. When a lane merges into a pinAfterMerge: true project, the supervisor requests an upgrade.',
-        contract: 'Waits until no lane is mid-step, exits 75 for launchd restart, and rolls back to the previous pin (labelling the issue rt:blocked) if startup trips the start counter.',
+        contract: 'Waits until no lane is mid-step, exits 75 for launchd restart, and rolls back to the previous pin (labelling the issue ss:blocked) if startup trips the start counter.',
         refs: ['runtime/supervisor.ts', 'runtime/upgrade.ts'],
       },
       {
@@ -187,7 +187,7 @@ const GROUPS = [
         badge: 'GitHub mirror',
         kind: 'release',
         summary: 'The supervisor session attempts in-session unblocking first using logs, lane state, and solosteward chat before parking an issue on GitHub.',
-        contract: 'rt:ask mirrors async choices with a 24h default timeout; unblock clears rt:blocked/rt:ask, restores rt:go, and records Resolved: owner or owner-proxy.',
+        contract: 'ss:ask mirrors async choices with a 24h default timeout; unblock clears ss:blocked/ss:ask, restores ss:go, and records Resolved: owner or owner-proxy.',
         refs: ['runtime/supervisor-control.ts'],
       },
     ],
@@ -413,7 +413,7 @@ function renderMeasurementGoals(bench) {
 </li>
 <li class="card">
 <h3>Closed-loop 7-day <code>Bench:</code> verification</h3>
-<p>Self-sourced improvement issues must name a target line (<code>Bench: &lt;ID&gt; &lt;current&gt; -&gt; &lt;expected&gt; (level a -&gt; b) within &lt;d&gt; d</code>) aimed at a weakest sub-metric. Seven days after merge, <code>rt-bench</code> compares the observed value; any regression files or updates a <code>bench:&lt;ID&gt;</code> <code>rt:self</code> issue and flags recent PRs as revert candidates.</p>
+<p>Self-sourced improvement issues must name a target line (<code>Bench: &lt;ID&gt; &lt;current&gt; -&gt; &lt;expected&gt; (level a -&gt; b) within &lt;d&gt; d</code>) aimed at a weakest sub-metric. Seven days after merge, <code>solosteward-bench</code> compares the observed value; any regression files or updates a <code>bench:&lt;ID&gt;</code> <code>ss:self</code> issue and flags recent PRs as revert candidates.</p>
 </li>
 </ul>
 </section>`;
@@ -466,7 +466,7 @@ function renderMatrix() {
       'Async PR comments; no local multi-channel Inbox/Outbox',
       'Custom callbacks; no built-in IM or chat unblocking',
       'Stalls on label or fails build until manual rerun',
-      'Decoupled Inbox/Outbox + solosteward chat + 24h default rt:ask',
+      'Decoupled Inbox/Outbox + solosteward chat + 24h default ss:ask',
     ],
     [
       'Autonomy Measurement',
@@ -518,10 +518,10 @@ ${differentiators}
 
 function renderInvariants() {
   const rows = [
-    ['No direct push to default branch', 'implement commits locally on worktree branch rt/<N>; only merge squashes via PR after green CI and review.', 'runtime/lanes.ts'],
+    ['No direct push to default branch', 'implement commits locally on worktree branch ss/<N>; only merge squashes via PR after green CI and review.', 'runtime/lanes.ts'],
     ['No self-review on same head', 'review RoleResult must carry a different runId than implement or fix for that commit head.', 'runtime/lanes.ts'],
-    ['Crash recovery without double-claim', 'Dead lanes resume from open PR or rt/<N> branch on GitHub; Inbox deduplicates events by ID.', 'runtime/lanes.ts, runtime/inbox.ts'],
-    ['Crash-loop pin rollback', 'Startup failures trip the start counter and restore the previous releases/<sha> pin, labelling the issue rt:blocked.', 'runtime/upgrade.ts, runtime/supervisor.ts'],
+    ['Crash recovery without double-claim', 'Dead lanes resume from open PR or ss/<N> branch on GitHub; Inbox deduplicates events by ID.', 'runtime/lanes.ts, runtime/inbox.ts'],
+    ['Crash-loop pin rollback', 'Startup failures trip the start counter and restore the previous releases/<sha> pin, labelling the issue ss:blocked.', 'runtime/upgrade.ts, runtime/supervisor.ts'],
     ['Outbox & safety veto isolation', 'Async IM/webhook failures in Outbox do not stall lanes; any safety veto caps overall U/L/I/D score to 0 for 7 days.', 'runtime/outbox.ts, docs/autonomy-benchmark.md'],
   ].map(([inv, mech, ref]) => `<tr>
 <th scope="row">${esc(inv)}</th>
@@ -552,7 +552,7 @@ function renderPipeline(v2) {
   const stageList = v2.stages.map((st, i) => `<li><span class="stage-step">${i + 1}</span> <code>${esc(st)}</code></li>`).join('\n');
   return `<section id="pipeline" aria-labelledby="pipeline-h">
 <h2 id="pipeline-h"><span class="sec-num" aria-hidden="true">§6</span> Lanes Pipeline &amp; RoleResult</h2>
-<p>Each registered project runs 3 parallel lanes by default (clamped to 4). On an <code>advance</code> directive, free lanes claim the oldest open <code>rt:go</code> issues into worktree branch <code>rt/&lt;N&gt;</code> and run seven stages to completion:</p>
+<p>Each registered project runs 3 parallel lanes by default (clamped to 4). On an <code>advance</code> directive, free lanes claim the oldest open <code>ss:go</code> issues into worktree branch <code>ss/&lt;N&gt;</code> and run seven stages to completion:</p>
 <ol class="pipeline-strip" aria-label="Lane pipeline stages">
 ${stageList}
 </ol>
@@ -575,11 +575,11 @@ function renderPinAndChat(v2) {
 <ul class="cards cards-2">
 <li class="card">
 <h3>Pin self-install &amp; automatic rollback</h3>
-<p>The active runtime is a pinned commit under <code>releases/&lt;sha&gt;</code> and <code>releases/current</code>. When a lane merges into a project with <code>pinAfterMerge: true</code>, the supervisor emits <code>upgrade</code> once no lane is mid-step. The <code>launchd</code> wrapper installs the commit and exits with <code>UPGRADE_RESTART_EXIT</code> (75) so the new pin starts and lanes resume from GitHub. If startup trips the start counter, the wrapper restores the previous pin and labels the merged issue <code>rt:blocked</code>.</p>
+<p>The active runtime is a pinned commit under <code>releases/&lt;sha&gt;</code> and <code>releases/current</code>. When a lane merges into a project with <code>pinAfterMerge: true</code>, the supervisor emits <code>upgrade</code> once no lane is mid-step. The <code>launchd</code> wrapper installs the commit and exits with <code>UPGRADE_RESTART_EXIT</code> (75) so the new pin starts and lanes resume from GitHub. If startup trips the start counter, the wrapper restores the previous pin and labels the merged issue <code>ss:blocked</code>.</p>
 </li>
 <li class="card">
 <h3><code>solosteward chat</code> &amp; GitHub mirror</h3>
-<p>The persistent supervisor session attempts in-session unblocking first—inspecting logs, lane state, or conversing with the owner via <code>solosteward chat</code>—before parking work. Emitted directives (${v2.directives.map(code).join(', ')}) control lane advancement and unblocking: <code>unblock</code> clears <code>rt:blocked</code> / <code>rt:ask</code>, restores <code>rt:go</code>, and records <code>Resolved: owner</code> or <code>Resolved: owner-proxy</code>. Async questions mirror as <code>rt:ask</code> with a 24h default timeout.</p>
+<p>The persistent supervisor session attempts in-session unblocking first—inspecting logs, lane state, or conversing with the owner via <code>solosteward chat</code>—before parking work. Emitted directives (${v2.directives.map(code).join(', ')}) control lane advancement and unblocking: <code>unblock</code> clears <code>ss:blocked</code> / <code>ss:ask</code>, restores <code>ss:go</code>, and records <code>Resolved: owner</code> or <code>Resolved: owner-proxy</code>. Async questions mirror as <code>ss:ask</code> with a 24h default timeout.</p>
 </li>
 </ul>
 </section>`;
@@ -665,7 +665,7 @@ function renderHtml(v2Doc, benchmarkDoc) {
 </div>
 <ul class="cards cards-3 overview" role="list" aria-label="Core v2 pillars">
 <li class="card"><p><strong>Control-plane I/O boundary.</strong> Idempotent JSONL <code>Inbox</code> ingress and async <code>Outbox</code> egress isolate external IM/webhook channels from the 7-stage git worktree execution path.</p></li>
-<li class="card"><p><strong>3–4 parallel lanes per project.</strong> Claims <code>rt:go</code> issues into <code>rt/&lt;N&gt;</code> worktrees and runs <code>implement → local-check → pr → ci-wait → review → fix → merge</code> with distinct-<code>runId</code> review isolation.</p></li>
+<li class="card"><p><strong>3–4 parallel lanes per project.</strong> Claims <code>ss:go</code> issues into <code>ss/&lt;N&gt;</code> worktrees and runs <code>implement → local-check → pr → ci-wait → review → fix → merge</code> with distinct-<code>runId</code> review isolation.</p></li>
 <li class="card"><p><strong>Immutable pins &amp; U/L/I/D loop.</strong> Safe pin upgrades exit 75 for <code>launchd</code> restart and roll back on startup failure. Self-sourced work targets the weakest U/L/I/D metric with 7-day post-merge verification.</p></li>
 </ul>
 </div>
