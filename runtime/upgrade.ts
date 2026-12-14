@@ -7,6 +7,7 @@ import { basename, dirname, join } from 'node:path';
 import { openInbox, type InboxHandle } from './inbox.ts';
 import { runJournalStep, type Settings } from './pipeline.ts';
 import type { ProcessSpawn } from './types.ts';
+import { existsSync } from 'node:fs';
 
 export const PACKAGE_BIN = 'bin/roundtable.ts';
 export const CURRENT_LINK = 'current';
@@ -30,10 +31,15 @@ export function releasesRootForEntry(entryPath: string): string {
   return dirname(dirname(dirname(entryPath)));
 }
 
-/** Default `~/.local/share/roundtable-v2/releases` (or `$XDG_DATA_HOME/roundtable-v2/releases`) — same layout as `<releases>/current/bin/roundtable.ts`. */
+/** Default `~/.local/share/solosteward/releases` (falling back to `~/.local/share/roundtable-v2/releases` if legacy exists), or `$XDG_DATA_HOME/...` / `SOLOSTEWARD_RELEASES_DIR` (`ROUNDTABLE_RELEASES_DIR`). */
 export function defaultReleasesRoot(home: string = homedir(), env: NodeJS.ProcessEnv = process.env): string {
+  const override = env.SOLOSTEWARD_RELEASES_DIR?.trim() || env.ROUNDTABLE_RELEASES_DIR?.trim();
+  if (override) return override;
   const dataHome = env.XDG_DATA_HOME?.trim();
-  const base = dataHome ? join(dataHome, 'roundtable-v2') : join(home, '.local', 'share', 'roundtable-v2');
+  const shareRoot = dataHome || join(home, '.local', 'share');
+  const nextBase = join(shareRoot, 'solosteward');
+  const legacyBase = join(shareRoot, 'roundtable-v2');
+  const base = !existsSync(nextBase) && existsSync(legacyBase) ? legacyBase : nextBase;
   return join(base, 'releases');
 }
 

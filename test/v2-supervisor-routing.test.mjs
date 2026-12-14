@@ -194,7 +194,7 @@ test('M=1 defaults project for directives; M>=2 refuses missing project and reje
     { home, supervisor: 'alpha', openForge, onNote: (line) => notes1.push(line) },
   );
   assert.equal(res1.skippedActions, undefined);
-  assert.ok(alpha1Forge.issues.find((i) => i.number === 10).labels.includes('rt:go'));
+  assert.ok(alpha1Forge.issues.find((i) => i.number === 10).labels.includes('ss:go'));
   assert.equal(alpha1Forge.created.length, 1);
   assert.deepEqual(alpha1Forge.closed, [11]);
 
@@ -263,7 +263,7 @@ test('M=1 defaults project for directives; M>=2 refuses missing project and reje
     onNote: (line) => m2Notes.push(line),
   });
   assert.equal(okRes.skippedActions, undefined);
-  assert.ok(alpha2Forge.issues.find((i) => i.number === 20).labels.includes('rt:go'));
+  assert.ok(alpha2Forge.issues.find((i) => i.number === 20).labels.includes('ss:go'));
 });
 
 test('per-supervisor memory.md, transcript.jsonl, and lane-stages.json are isolated and do not collide', async (t) => {
@@ -366,7 +366,7 @@ test('loadSupervisorBinding merges partial overrides over base supervisor.json a
   });
   await bindProjectSupervisor(home, pAlpha.slug, 'alpha');
 
-  mkdirSync(join(home, '.roundtable'), { recursive: true });
+  mkdirSync(join(home, '.solosteward'), { recursive: true });
   writeFileSync(
     supervisorConfigPath(home),
     JSON.stringify({
@@ -377,7 +377,7 @@ test('loadSupervisorBinding merges partial overrides over base supervisor.json a
     }),
   );
 
-  mkdirSync(join(home, '.roundtable', 'supervisors', 'alpha'), { recursive: true });
+  mkdirSync(join(home, '.solosteward', 'supervisors', 'alpha'), { recursive: true });
   writeFileSync(
     supervisorConfigPath(home, 'alpha'),
     JSON.stringify({

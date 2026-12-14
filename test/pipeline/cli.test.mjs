@@ -177,12 +177,12 @@ test('install without --releases defaults to global share releases dir and not d
   });
   const stdout = { write: () => {} };
   assert.equal(await main(['install', '--sha', sha, '--repo', repo], { home, env: { ...process.env, XDG_DATA_HOME: '' }, stdout }), 0);
-  const defaultRoot = join(home, '.local', 'share', 'roundtable-v2', 'releases');
+  const defaultRoot = join(home, '.local', 'share', 'solosteward', 'releases');
   assert.equal(await readActiveSha(defaultRoot), sha);
   assert.equal(existsSync(join(base, 'releases')), false);
 
   assert.equal(await main(['install', '--sha', sha, '--repo', repo], { home, env: { ...process.env, XDG_DATA_HOME: xdg }, stdout }), 0);
-  const xdgRoot = join(xdg, 'roundtable-v2', 'releases');
+  const xdgRoot = join(xdg, 'solosteward', 'releases');
   assert.equal(await readActiveSha(xdgRoot), sha);
 });
 
@@ -201,7 +201,7 @@ test('launchd-plist uses global default releases root unless --releases override
   let out = '';
   const stdout = { write: (s) => { out += s; } };
   assert.equal(await main(['launchd-plist', '--workspace', ws], { home, env: { ...process.env, XDG_DATA_HOME: '' }, stdout }), 0);
-  assert.ok(out.includes(join(home, '.local', 'share', 'roundtable-v2', 'releases', CURRENT_LINK, PACKAGE_BIN)));
+  assert.ok(out.includes(join(home, '.local', 'share', 'solosteward', 'releases', CURRENT_LINK, PACKAGE_BIN)));
   assert.equal(out.includes(join(base, 'releases')), false);
 
   out = '';
@@ -210,7 +210,7 @@ test('launchd-plist uses global default releases root unless --releases override
 
   out = '';
   assert.equal(await main(['launchd-plist', '--global', '--log-dir', join(home, 'logs')], { home, env: { ...process.env, XDG_DATA_HOME: '' }, stdout }), 0);
-  assert.ok(out.includes(join(home, '.local', 'share', 'roundtable-v2', 'releases', CURRENT_LINK, PACKAGE_BIN)));
+  assert.ok(out.includes(join(home, '.local', 'share', 'solosteward', 'releases', CURRENT_LINK, PACKAGE_BIN)));
 });
 
 test('init flags seed e2e command and required checks', async (t) => {

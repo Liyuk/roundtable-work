@@ -196,7 +196,7 @@ test('deliverSupervisorWake includes Queue status when idleLanes > queuedRtGoCou
 
 test('supervisor-session.md lists directive format and action types', async () => {
   const prompt = await loadSupervisorRolePrompt();
-  assert.match(prompt, /roundtable-directives/);
+  assert.match(prompt, /solosteward-directives/);
   assert.match(prompt, /"type":"split"/);
   assert.match(prompt, /"type":"create"/);
   assert.match(prompt, /"type":"promote"/);

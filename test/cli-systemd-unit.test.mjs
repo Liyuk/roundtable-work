@@ -25,6 +25,7 @@ test('renderGlobalSystemdUnit renders a systemd --user unit with supervise, rest
   assert.match(unit, /^RestartSec=5$/m);
   assert.match(unit, /^StandardOutput=append:\/var\/log\/roundtable\/supervisor\.out\.log$/m);
   assert.match(unit, /^StandardError=append:\/var\/log\/roundtable\/supervisor\.err\.log$/m);
+  assert.match(unit, /^Environment=SOLOSTEWARD_SUPERVISOR=systemd$/m);
   assert.match(unit, /^Environment=ROUNDTABLE_SUPERVISOR=systemd$/m);
   assert.match(unit, /^Environment="PATH=\/usr\/local\/bin:\/usr\/bin:\/bin:\/usr\/sbin:\/sbin"$/m);
   assert.match(unit, /^WantedBy=default\.target$/m);
@@ -49,7 +50,7 @@ test('systemd-unit --global uses default releases root unless --releases overrid
     stdout,
   });
   assert.equal(codeDefault, 0);
-  const defaultEntry = join(home, '.local', 'share', 'roundtable-v2', 'releases', CURRENT_LINK, PACKAGE_BIN);
+  const defaultEntry = join(home, '.local', 'share', 'solosteward', 'releases', CURRENT_LINK, PACKAGE_BIN);
   assert.ok(out.includes(defaultEntry));
   assert.ok(out.includes(`StandardOutput=append:${join(logDir, 'supervisor.out.log')}`));
   assert.ok(out.includes(`StandardError=append:${join(logDir, 'supervisor.err.log')}`));

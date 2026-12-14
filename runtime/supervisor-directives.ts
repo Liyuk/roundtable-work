@@ -44,19 +44,19 @@ export const DIRECTIVES = {
   },
   block: {
     shape: '{"type":"block","issue":123,"project":"owner__repo","reply":"...","by":"owner"}',
-    summary: 'keep lane parked and mirror rt:blocked',
+    summary: 'keep lane parked and mirror ss:blocked',
   },
   split: {
     shape: '{"type":"split","issue":123,"project":"owner__repo","children":[{"title":"...","body":"...","files":["path"],"acceptance":"..."}]}',
-    summary: 'split parent issue into rt:go child issues',
+    summary: 'split parent issue into ss:go child issues',
   },
   create: {
     shape: '{"type":"create","project":"owner__repo","title":"...","body":"...","files":["path"],"acceptance":"..."}',
-    summary: 'create standalone rt:go feature or bug issue',
+    summary: 'create standalone ss:go feature or bug issue',
   },
   promote: {
     shape: '{"type":"promote","issue":123,"project":"owner__repo"}',
-    summary: 'add rt:go to an existing open feature issue',
+    summary: 'add ss:go to an existing open feature issue',
   },
   close: {
     shape: '{"type":"close","issue":123,"project":"owner__repo","reason":"..."}',
@@ -81,7 +81,7 @@ export const DIRECTIVES = {
 } as const satisfies Record<SupervisorAction['type'], DirectiveMeta>;
 
 export function parseSupervisorDirectives(text: string): SupervisorAction[] {
-  const fence = /```roundtable-directives\s*([\s\S]*?)```/g;
+  const fence = /```(?:solosteward|roundtable)-directives\s*([\s\S]*?)```/g;
   let body: string | null = null;
   for (const match of text.matchAll(fence)) body = match[1] ?? null;
   if (body == null) return [];

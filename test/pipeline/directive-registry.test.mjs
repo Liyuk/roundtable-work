@@ -27,13 +27,15 @@ test('DIRECTIVES registry entries have non-empty summaries of at most 60 charact
 test('every registry type round-trips through parseSupervisorDirectives and unknown types are rejected', () => {
   for (const [type, meta] of Object.entries(DIRECTIVES)) {
     const sample = meta.shape.replace('"<commit>"', '"0123456"');
-    const fenced = `\`\`\`roundtable-directives\n{"actions":[${sample}]}\n\`\`\``;
-    const parsed = parseSupervisorDirectives(fenced);
-    assert.equal(parsed.length, 1, `${type} should round-trip through parseSupervisorDirectives`);
-    assert.equal(parsed[0].type, type);
+    for (const fenceName of ['solosteward-directives', 'roundtable-directives']) {
+      const fenced = `\`\`\`${fenceName}\n{"actions":[${sample}]}\n\`\`\``;
+      const parsed = parseSupervisorDirectives(fenced);
+      assert.equal(parsed.length, 1, `${type} (${fenceName}) should round-trip through parseSupervisorDirectives`);
+      assert.equal(parsed[0].type, type);
+    }
   }
 
-  const unknown = '```roundtable-directives\n{"actions":[{"type":"not_in_registry"}]}\n```';
+  const unknown = '```solosteward-directives\n{"actions":[{"type":"not_in_registry"}]}\n```';
   assert.deepEqual(parseSupervisorDirectives(unknown), []);
 });
 

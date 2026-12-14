@@ -6,8 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { unitEntryPath } from './upgrade.ts';
 
 export const LAUNCHD_SUPERVISOR = 'launchd';
+export const LAUNCHD_SUPERVISOR_LABEL = 'io.solosteward.supervisor';
+export const SYSTEMD_UNIT_NAME = 'solosteward.service';
 
-const UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/roundtable.service', import.meta.url);
+const UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/solosteward.service', import.meta.url);
+const LEGACY_UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/roundtable.service', import.meta.url);
 const ROLLBACK_UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/roundtable-rollback.service', import.meta.url);
 
 export type UnitInput = { workspace: string; entry: string };
@@ -56,6 +59,7 @@ function renderLaunchdPlistXml(options: {
     '\t<dict><key>SuccessfulExit</key><false/></dict>',
     '\t<key>ThrottleInterval</key>', `\t<integer>${options.throttleInterval}</integer>`,
     '\t<key>EnvironmentVariables</key>', '\t<dict>',
+    `\t\t<key>SOLOSTEWARD_SUPERVISOR</key>`, `\t\t<string>${LAUNCHD_SUPERVISOR}</string>`,
     `\t\t<key>ROUNDTABLE_SUPERVISOR</key>`, `\t\t<string>${LAUNCHD_SUPERVISOR}</string>`,
     '\t\t<key>PATH</key>', `\t\t${row(options.pathValue)}`,
     '\t</dict>',
@@ -75,7 +79,14 @@ export function renderSystemdUnit(input: UnitInput, template = ''): string {
 
 /** Load the shipped systemd user unit template. */
 export async function loadUnitTemplate(): Promise<string> {
-  return readFile(fileURLToPath(UNIT_TEMPLATE_URL), 'utf8');
+  try {
+    return await readFile(fileURLToPath(UNIT_TEMPLATE_URL), 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return readFile(fileURLToPath(LEGACY_UNIT_TEMPLATE_URL), 'utf8');
+    }
+    throw err;
+  }
 }
 
 /** Load the shipped systemd rollback unit template. */
@@ -92,7 +103,7 @@ export function renderGlobalSystemdUnit(input: GlobalServiceUnitInput): string {
   const execStart = `${quoteArg(nodePath)} ${quoteArg(entry)} supervise`;
   const content = [
     '[Unit]',
-    'Description=Roundtable supervisor',
+    'Description=SoloSteward supervisor',
     'After=network-online.target',
     '',
     '[Service]',
@@ -103,6 +114,7 @@ export function renderGlobalSystemdUnit(input: GlobalServiceUnitInput): string {
     'KillMode=control-group',
     `StandardOutput=append:${join(input.logDir, 'supervisor.out.log')}`,
     `StandardError=append:${join(input.logDir, 'supervisor.err.log')}`,
+    'Environment=SOLOSTEWARD_SUPERVISOR=systemd',
     'Environment=ROUNDTABLE_SUPERVISOR=systemd',
     `Environment="PATH=${pathValue}"`,
     '',
@@ -118,7 +130,7 @@ export function renderGlobalLaunchdPlist(input: GlobalServiceUnitInput): string 
   const nodePath = input.nodePath ?? process.execPath;
   const entry = unitEntryPath(input.releasesRoot);
   return renderLaunchdPlistXml({
-    label: 'io.roundtable.supervisor',
+    label: LAUNCHD_SUPERVISOR_LABEL,
     args: [nodePath, entry, 'supervise'],
     stdoutPath: join(input.logDir, 'supervisor.out.log'),
     stderrPath: join(input.logDir, 'supervisor.err.log'),

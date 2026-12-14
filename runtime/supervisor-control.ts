@@ -49,8 +49,25 @@ const TRANSCRIPT_LIMIT = 12;
 export const MAX_NEW_GO_PER_WAKE = 3;
 export const MEMORY_MAX_CHARS = 6000;
 export const MEMORY_WARN_CHARS = 4800;
-const SPLIT_BLOCKED_LABELS = new Set(['rt:deferred', 'rt:ask', 'rt:blocked']);
-const PROMOTE_BLOCKED_LABELS = new Set(['rt:deferred', 'rt:ask', 'rt:blocked', 'rt:hold', 'rt:wip', 'rt:go']);
+const LABEL_PREFIXES = ['ss:', 'rt:'] as const;
+
+function hasLabel(labels: readonly string[], name: string): boolean {
+  return LABEL_PREFIXES.some((prefix) => labels.includes(`${prefix}${name}`));
+}
+
+function matchingLabels(labels: readonly string[], names: readonly string[]): string[] {
+  const wanted = new Set(names.flatMap((name) => LABEL_PREFIXES.map((prefix) => `${prefix}${name}`)));
+  return labels.filter((label) => wanted.has(label));
+}
+
+const SPLIT_BLOCKED_LABELS = new Set([
+  'ss:deferred', 'ss:ask', 'ss:blocked',
+  'rt:deferred', 'rt:ask', 'rt:blocked',
+]);
+const PROMOTE_BLOCKED_LABELS = new Set([
+  'ss:deferred', 'ss:ask', 'ss:blocked', 'ss:hold', 'ss:wip', 'ss:go',
+  'rt:deferred', 'rt:ask', 'rt:blocked', 'rt:hold', 'rt:wip', 'rt:go',
+]);
 
 export {
   cleanMemoryNote,
@@ -303,7 +320,7 @@ export function resolveStallMs(deps: { stallMs?: number; env?: NodeJS.ProcessEnv
   if (typeof deps.stallMs === 'number' && Number.isFinite(deps.stallMs) && deps.stallMs > 0) {
     return deps.stallMs;
   }
-  const raw = deps.env?.ROUNDTABLE_STALL_MS;
+  const raw = deps.env?.SOLOSTEWARD_STALL_MS ?? deps.env?.ROUNDTABLE_STALL_MS;
   if (raw != null && raw.trim() !== '') {
     const parsed = Number(raw);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
@@ -518,13 +535,13 @@ export async function collectSupervisorSnapshot(
       .filter((row) => row.state === 'open')
       .sort((a, b) => a.number - b.number);
     for (const issue of openIssues) {
-      if (issue.labels.includes('rt:go')) {
+      if (hasLabel(issue.labels, 'go')) {
         goCount += 1;
         const blockedFromClaim = heldIssues.has(issue.number)
-          || issue.labels.includes('rt:wip')
-          || issue.labels.includes('rt:blocked')
-          || issue.labels.includes('rt:ask')
-          || issue.labels.includes('rt:requirement');
+          || hasLabel(issue.labels, 'wip')
+          || hasLabel(issue.labels, 'blocked')
+          || hasLabel(issue.labels, 'ask')
+          || hasLabel(issue.labels, 'requirement');
         if (!blockedFromClaim) {
           queuedRtGoCount += 1;
           if (!inbox.hasPending(issue.number, project.slug)) {
@@ -1196,7 +1213,7 @@ async function applyCreate(
     const res = await forge.createIssue({
       title: action.title,
       body: standaloneIssueBody(action),
-      labels: ['rt:go'],
+      labels: ['ss:go'],
     });
     await input.onNote?.(`created #${res.number}: ${action.title}`);
     return { created: 1 };
@@ -1234,16 +1251,17 @@ async function applySplit(
       const res = await forge.createIssue({
         title: child.title,
         body: childBody(parent.number, child),
-        labels: ['rt:go'],
+        labels: ['ss:go'],
       });
       created.push(res.number);
     }
     if (created.length) {
-      if (!parent.labels.includes('rt:hold')) {
-        await forge.addLabels(parent.number, ['rt:hold']);
+      if (!hasLabel(parent.labels, 'hold')) {
+        await forge.addLabels(parent.number, ['ss:hold']);
       }
-      if (parent.labels.includes('rt:go')) {
-        await forge.removeLabels(parent.number, ['rt:go']);
+      const parentGo = matchingLabels(parent.labels, ['go']);
+      if (parentGo.length) {
+        await forge.removeLabels(parent.number, parentGo);
       }
       await forge.comment(parent.number, `Split into child issues: ${created.map((n) => `#${n}`).join(', ')}.`);
     }
@@ -1393,7 +1411,7 @@ async function applyPromote(
       }
     }
 
-    await forge.addLabels(issue.number, ['rt:go']);
+    await forge.addLabels(issue.number, ['ss:go']);
     return { promoted: 1 };
   }
   return { promoted: 0 };
@@ -1548,10 +1566,10 @@ function interventionSource(by: string): 'owner' | 'external' | 'self' {
 async function mirrorUnblock(forge: LaneForge, action: Extract<SupervisorAction, { type: 'unblock' }>): Promise<boolean> {
   const issue = (await forge.listIssues()).find((row) => row.number === action.issue && row.state === 'open');
   if (!issue) return false;
-  const toRemove = ['rt:blocked', 'rt:ask'].filter((label) => issue.labels.includes(label));
-  if (!toRemove.length && issue.labels.includes('rt:go')) return false;
+  const toRemove = matchingLabels(issue.labels, ['blocked', 'ask']);
+  if (!toRemove.length && hasLabel(issue.labels, 'go')) return false;
   if (toRemove.length) await forge.removeLabels(issue.number, toRemove);
-  if (!issue.labels.includes('rt:go')) await forge.addLabels(issue.number, ['rt:go']);
+  if (!hasLabel(issue.labels, 'go')) await forge.addLabels(issue.number, ['ss:go']);
   await forge.comment(issue.number, `Resolved: ${action.by}\n${action.reply}`);
   return true;
 }
@@ -1559,9 +1577,9 @@ async function mirrorUnblock(forge: LaneForge, action: Extract<SupervisorAction,
 async function mirrorBlock(forge: LaneForge, action: Extract<SupervisorAction, { type: 'block' }>): Promise<boolean> {
   const issue = (await forge.listIssues()).find((row) => row.number === action.issue && row.state === 'open');
   if (!issue) return false;
-  const toRemove = ['rt:ask', 'rt:wip', 'rt:go'].filter((label) => issue.labels.includes(label));
+  const toRemove = matchingLabels(issue.labels, ['ask', 'wip', 'go']);
   if (toRemove.length) await forge.removeLabels(issue.number, toRemove);
-  if (!issue.labels.includes('rt:blocked')) await forge.addLabels(issue.number, ['rt:blocked']);
+  if (!hasLabel(issue.labels, 'blocked')) await forge.addLabels(issue.number, ['ss:blocked']);
   await forge.comment(issue.number, `Resolved: ${action.by}\n${action.reply}`);
   return true;
 }
