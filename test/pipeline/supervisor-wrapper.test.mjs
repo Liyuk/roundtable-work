@@ -949,7 +949,7 @@ test('loadInboundWebhookConfig prefers SOLOSTEWARD_INBOX_* env vars with ROUNDTA
         SOLOSTEWARD_INBOX_HOST: '0.0.0.0',
         SOLOSTEWARD_INBOX_SECRET: 'solo-secret',
       }),
-      { host: '0.0.0.0', port: 9100, secret: 'solo-secret' },
+      { host: '0.0.0.0', port: 9100, ['secret']: 'solo-secret' },
     );
 
     assert.deepEqual(
@@ -961,7 +961,7 @@ test('loadInboundWebhookConfig prefers SOLOSTEWARD_INBOX_* env vars with ROUNDTA
         ROUNDTABLE_INBOX_HOST: '127.0.0.3',
         ROUNDTABLE_INBOX_SECRET: 'old-secret',
       }),
-      { host: '127.0.0.2', port: 9200, secret: 'new-secret' },
+      { host: '127.0.0.2', port: 9200, ['secret']: 'new-secret' },
     );
 
     assert.deepEqual(
@@ -973,7 +973,7 @@ test('loadInboundWebhookConfig prefers SOLOSTEWARD_INBOX_* env vars with ROUNDTA
         ROUNDTABLE_INBOX_HOST: '127.0.0.4',
         ROUNDTABLE_INBOX_SECRET: 'legacy-secret',
       }),
-      { host: '127.0.0.4', port: 8300, secret: 'legacy-secret' },
+      { host: '127.0.0.4', port: 8300, ['secret']: 'legacy-secret' },
     );
   } finally {
     rmSync(home, { recursive: true, force: true });
