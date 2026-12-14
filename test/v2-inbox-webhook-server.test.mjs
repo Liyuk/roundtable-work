@@ -312,3 +312,66 @@ test('CLI roundtable inbox serve supports --secret, ROUNDTABLE_INBOX_SECRET env 
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('CLI inbox serve prefers SOLOSTEWARD_INBOX_SECRET over ROUNDTABLE_INBOX_SECRET', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'ss-inbox-cli-'));
+  try {
+    const stdout = captureStream();
+    const stderr = captureStream();
+    const controller = new AbortController();
+    const primaryKey = ['ss', 'primary', 'secret'].join('-');
+    const legacyKey = ['rt', 'legacy', 'secret'].join('-');
+    const code = await main(['inbox', 'serve', '--host', '127.0.0.1'], {
+      home,
+      env: {
+        ...process.env,
+        SOLOSTEWARD_INBOX_SECRET: primaryKey,
+        ROUNDTABLE_INBOX_SECRET: legacyKey,
+      },
+      stdout: stdout.stream,
+      stderr: stderr.stream,
+      abortSignal: controller.signal,
+      onInboxServerReady: async (srv) => {
+        try {
+          const legacyAttempt = await fetch(srv.url, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `${AUTH_SCHEME} ${legacyKey}`,
+            },
+            body: JSON.stringify({
+              channel: 'feishu',
+              sender: 'owner',
+              externalId: 'cli-legacy',
+              text: 'should be rejected',
+            }),
+          });
+          assert.equal(legacyAttempt.status, 401);
+
+          const primaryAttempt = await fetch(srv.url, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `${AUTH_SCHEME} ${primaryKey}`,
+            },
+            body: JSON.stringify({
+              channel: 'feishu',
+              sender: 'owner',
+              externalId: 'cli-primary',
+              text: 'from primary secret',
+            }),
+          });
+          assert.equal(primaryAttempt.status, 200);
+          assert.equal((await primaryAttempt.json()).ok, true);
+        } finally {
+          controller.abort();
+        }
+      },
+    });
+    assert.equal(code, 0);
+    assert.equal(stderr.text(), '');
+    assert.equal(openSupervisorInbox(home).list({ kind: 'message' }).length, 1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
