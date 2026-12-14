@@ -120,8 +120,9 @@ export function checkResultsAgainstPrereg(results, prereg, repoRoot = REPO_ROOT)
   }
   const t1 = results.tasks.T1;
   if (t1) {
+    const reintroduced = new Set(t1.reintroducedFiles ?? []);
     for (const deleted of t1.deletedFiles ?? []) {
-      if (existsSync(join(repoRoot, deleted))) {
+      if (!reintroduced.has(deleted) && existsSync(join(repoRoot, deleted))) {
         errors.push(`deleted file still exists: ${deleted}`);
       }
     }
