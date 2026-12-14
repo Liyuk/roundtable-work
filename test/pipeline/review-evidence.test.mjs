@@ -232,7 +232,7 @@ test('a second empty reject blocks the lane and fix-round count stays 0', async 
   assert.deepEqual(ctx.roleCalls.map((c) => c.role), ['reviewer', 'reviewer']);
   assert.equal(ctx.state.lanes[0].fixRound, 0);
   assert.equal(ctx.state.lanes[0].lastLog, 'reviewer rejected without evidence');
-  assert.equal(ctx.issue.labels.includes('rt:blocked'), true);
+  assert.equal(ctx.issue.labels.includes('ss:blocked'), true);
   assert.equal(ctx.comments.length, 1);
   assert.match(ctx.comments[0], /reviewer rejected without evidence/);
   assert.equal(ctx.pr.merged, false);
@@ -296,7 +296,7 @@ test('a second pass without evidence blocks the lane with reviewer passed withou
   assert.deepEqual(ctx.roleCalls.map((c) => c.role), ['reviewer', 'reviewer']);
   assert.equal(ctx.state.lanes[0].fixRound, 0);
   assert.equal(ctx.state.lanes[0].lastLog, 'reviewer passed without evidence');
-  assert.equal(ctx.issue.labels.includes('rt:blocked'), true);
+  assert.equal(ctx.issue.labels.includes('ss:blocked'), true);
   assert.equal(ctx.comments.length, 1);
   assert.match(ctx.comments[0], /reviewer passed without evidence/);
   assert.equal(ctx.pr.merged, false);
@@ -322,7 +322,7 @@ test('reviewer prompt includes Facts block before diff without implementer/fixer
     },
   };
   let prOpened = false;
-  ctx.forge.findPull = async (branch) => (prOpened && branch === 'rt/985' ? ctx.pr : null);
+  ctx.forge.findPull = async (branch) => (prOpened && branch === 'ss/985' ? ctx.pr : null);
   ctx.forge.openPull = async () => {
     prOpened = true;
     return { number: ctx.pr.number };
@@ -400,7 +400,7 @@ test('block verdict is unchanged', async (t) => {
   assert.deepEqual(ctx.roleCalls.map((c) => c.role), ['reviewer']);
   assert.equal(ctx.state.lanes[0].fixRound, 0);
   assert.equal(ctx.state.lanes[0].lastLog, 'reviewer blocked');
-  assert.equal(ctx.issue.labels.includes('rt:blocked'), true);
+  assert.equal(ctx.issue.labels.includes('ss:blocked'), true);
   assert.equal(ctx.comments.length, 1);
   assert.match(ctx.comments[0], /reviewer blocked/);
   assert.equal(ctx.pr.merged, false);

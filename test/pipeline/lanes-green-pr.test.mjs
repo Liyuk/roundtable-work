@@ -259,7 +259,7 @@ test('fixer failure blocks with rt:blocked when CI is still red', async () => {
     save: async () => {},
   });
 
-  assert.equal(issue.labels.includes('rt:blocked'), true);
+  assert.equal(issue.labels.includes('ss:blocked'), true);
   assert.equal(issue.labels.includes('rt:go'), false);
   assert.equal(issue.labels.includes('rt:wip'), false);
   assert.equal(pr.merged, false);

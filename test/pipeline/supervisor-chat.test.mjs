@@ -212,7 +212,7 @@ test('lane block is surfaced to the session and an owner-proxy reply resumes it'
       slug: project.slug,
     });
 
-    assert.equal(issue.labels.includes('rt:blocked'), true);
+    assert.equal(issue.labels.includes('ss:blocked'), true);
     assert.equal(issue.labels.includes('rt:go'), false);
     const pending = openSupervisorInbox(home).pending(project.slug);
     assert.equal(pending.length, 1);

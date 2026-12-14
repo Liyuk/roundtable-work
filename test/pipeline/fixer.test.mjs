@@ -470,7 +470,7 @@ test('lane stops after fixer round 1 when local-check repeats the same failure s
   assert.equal(checkRuns, 2);
   assert.equal(h.comments.length, 1);
   assert.match(h.comments[0], /same failure twice after fixer round 1: not ok # - widget check/);
-  assert.ok(h.addedLabels.includes('rt:blocked'));
+  assert.ok(h.addedLabels.includes('ss:blocked'));
   assert.equal(state.lanes[0].stage, 'idle');
   assert.equal(state.lanes[0].failureSigs, undefined);
 

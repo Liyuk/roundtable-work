@@ -4,7 +4,7 @@ import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/prom
 import { dirname, join } from 'node:path';
 
 import { createHarness, type HarnessAdapter } from './harness.ts';
-import { checksPhase, laneBranch, listedPaths, type IssueCard, type LaneForge } from './lanes.ts';
+import { checksPhase, findLanePull, listedPaths, type IssueCard, type LaneForge } from './lanes.ts';
 import { recordIntervention } from './lib/interventions.mjs';
 import { loadGlobalConfig, loadProjectConfig, resolveSupervisorRole, type RoleConfig } from './project-config.ts';
 import {
@@ -468,7 +468,7 @@ export async function collectSupervisorSnapshot(
         let ciPhase: 'pending' | 'red' | 'green' | null = null;
         if (lane.issue != null && lane.pr != null && forge) {
           try {
-            headSha = lane.head ?? (await forge.findPull(laneBranch(lane.issue)))?.headSha ?? null;
+            headSha = lane.head ?? (await findLanePull(forge, lane.issue))?.headSha ?? null;
             if (headSha) {
               ciPhase = checksPhase(await forge.checks(headSha), requiredChecks);
             }
@@ -1364,7 +1364,7 @@ async function applyPromote(
     const issue = issues.find((row) => row.number === action.issue && row.state === 'open');
     if (!issue) continue;
     if (issue.labels.some((label) => PROMOTE_BLOCKED_LABELS.has(label))) return { promoted: 0 };
-    const pr = await forge.findPull(laneBranch(issue.number));
+    const pr = await findLanePull(forge, issue.number);
     if (pr && !pr.merged) return { promoted: 0 };
 
     const deps = parseDependencyIssues(issue.body, issue.number);
@@ -1548,7 +1548,7 @@ function interventionSource(by: string): 'owner' | 'external' | 'self' {
 async function mirrorUnblock(forge: LaneForge, action: Extract<SupervisorAction, { type: 'unblock' }>): Promise<boolean> {
   const issue = (await forge.listIssues()).find((row) => row.number === action.issue && row.state === 'open');
   if (!issue) return false;
-  const toRemove = ['rt:blocked', 'rt:ask'].filter((label) => issue.labels.includes(label));
+  const toRemove = ['ss:blocked', 'ss:ask', 'rt:blocked', 'rt:ask'].filter((label) => issue.labels.includes(label));
   if (!toRemove.length && issue.labels.includes('rt:go')) return false;
   if (toRemove.length) await forge.removeLabels(issue.number, toRemove);
   if (!issue.labels.includes('rt:go')) await forge.addLabels(issue.number, ['rt:go']);
@@ -1559,7 +1559,7 @@ async function mirrorUnblock(forge: LaneForge, action: Extract<SupervisorAction,
 async function mirrorBlock(forge: LaneForge, action: Extract<SupervisorAction, { type: 'block' }>): Promise<boolean> {
   const issue = (await forge.listIssues()).find((row) => row.number === action.issue && row.state === 'open');
   if (!issue) return false;
-  const toRemove = ['rt:ask', 'rt:wip', 'rt:go'].filter((label) => issue.labels.includes(label));
+  const toRemove = ['ss:ask', 'ss:wip', 'ss:go', 'rt:ask', 'rt:wip', 'rt:go'].filter((label) => issue.labels.includes(label));
   if (toRemove.length) await forge.removeLabels(issue.number, toRemove);
   if (!issue.labels.includes('rt:blocked')) await forge.addLabels(issue.number, ['rt:blocked']);
   await forge.comment(issue.number, `Resolved: ${action.by}\n${action.reply}`);

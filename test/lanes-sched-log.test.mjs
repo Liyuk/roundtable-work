@@ -177,7 +177,7 @@ test('sched.log write failure never blocks claiming or aborts the lane cycle', a
 
     assert.deepEqual(result, { restart: false });
     assert.equal(state.lanes[0].issue, 88);
-    assert.deepEqual(forge.addedLabels, [{ issue: 88, labels: ['rt:wip'] }]);
+    assert.deepEqual(forge.addedLabels, [{ issue: 88, labels: ['ss:wip'] }]);
     assert.ok(logs.some((line) => line.includes('claimed #88')));
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -208,5 +208,5 @@ test('runLaneCycle claims normally when home or slug is omitted', async () => {
 
   assert.deepEqual(result, { restart: false });
   assert.equal(state.lanes[0].issue, 99);
-  assert.deepEqual(forge.addedLabels, [{ issue: 99, labels: ['rt:wip'] }]);
+  assert.deepEqual(forge.addedLabels, [{ issue: 99, labels: ['ss:wip'] }]);
 });
