@@ -242,6 +242,12 @@ export type InboundWebhookConfig = {
   secret?: string;
 };
 
+function readEnvString(env: NodeJS.ProcessEnv, primary: string, fallback: string): string {
+  const primaryVal = typeof env[primary] === 'string' ? env[primary].trim() : '';
+  if (primaryVal) return primaryVal;
+  return typeof env[fallback] === 'string' ? env[fallback].trim() : '';
+}
+
 function parsePort(raw: unknown): number | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw === 'string') {
@@ -271,16 +277,16 @@ export async function loadInboundWebhookConfig(
     ? (parsed as Record<string, unknown>)
     : null;
 
-  const envPort = parsePort(env.ROUNDTABLE_INBOX_PORT);
+  const envPort = parsePort(env.SOLOSTEWARD_INBOX_PORT) ?? parsePort(env.ROUNDTABLE_INBOX_PORT);
   const filePort = row ? parsePort(row.inboxPort) : undefined;
   const port = envPort ?? filePort;
   if (port === undefined) return null;
 
-  const envHost = typeof env.ROUNDTABLE_INBOX_HOST === 'string' ? env.ROUNDTABLE_INBOX_HOST.trim() : '';
+  const envHost = readEnvString(env, 'SOLOSTEWARD_INBOX_HOST', 'ROUNDTABLE_INBOX_HOST');
   const fileHost = row && typeof row.inboxHost === 'string' ? row.inboxHost.trim() : '';
   const host = envHost || fileHost || '127.0.0.1';
 
-  const envSecret = typeof env.ROUNDTABLE_INBOX_SECRET === 'string' ? env.ROUNDTABLE_INBOX_SECRET.trim() : '';
+  const envSecret = readEnvString(env, 'SOLOSTEWARD_INBOX_SECRET', 'ROUNDTABLE_INBOX_SECRET');
   const fileSecret = row && typeof row.inboxSecret === 'string' ? row.inboxSecret.trim() : '';
   const authKey = envSecret || fileSecret || undefined;
 
@@ -515,7 +521,8 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
   const home = deps.home ?? homedir();
   const env = deps.env ?? process.env;
   const startsAt = join(dataRoot(home), 'supervisor-starts');
-  if (env.ROUNDTABLE_SUPERVISOR === 'launchd') {
+  const supervisorKind = readEnvString(env, 'SOLOSTEWARD_SUPERVISOR', 'ROUNDTABLE_SUPERVISOR');
+  if (supervisorKind === 'launchd') {
     const starts = await recordSupervisedStart(startsAt);
     if (supervisedStartLimitExceeded(starts)) {
       return rollbackPending(deps, home, startsAt);
@@ -527,7 +534,7 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
   const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
   const gapThresholdMs = Math.max(cycleMs * 2, 120_000);
   const startBy: 'unit' | 'watchdog' | 'manual' = deps.startBy
-    ?? (env.ROUNDTABLE_SUPERVISOR === 'launchd' ? 'unit' : 'manual');
+    ?? (supervisorKind === 'launchd' ? 'unit' : 'manual');
   const trackers = new Map<string, SupervisorWakeTracker>();
   const startedSlugs = new Set<string>();
   const lastTickBySlug = new Map<string, number>();
