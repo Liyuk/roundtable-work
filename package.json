@@ -13,6 +13,23 @@
     "README.md"
   ],
   "description": "A 7x24 self-upgrading engineering loop driven by a persistent supervisor session and parallel execution lanes.",
+  "homepage": "https://github.com/Liyuk/roundtable-work#readme",
+  "bugs": {
+    "url": "https://github.com/Liyuk/roundtable-work/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Liyuk/roundtable-work.git"
+  },
+  "keywords": [
+    "autonomous-agents",
+    "coding-agent",
+    "github-automation",
+    "agent-orchestration",
+    "git-worktree",
+    "typescript",
+    "nodejs"
+  ],
   "license": "MIT",
   "type": "module",
   "engines": {
