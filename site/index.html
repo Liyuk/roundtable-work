@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
-<title>Roundtable v2: Systems Architecture Specification</title>
-<meta name="description" content="Roundtable v2 technical architecture specification: persistent Chief control plane with Inbox/Outbox boundaries, parallel git worktree lanes, pin self-install and rollback, and U/L/I/D autonomy optimization.">
+<title>SoloSteward v2: Systems Architecture Specification</title>
+<meta name="description" content="SoloSteward v2 technical architecture specification: persistent Chief control plane with Inbox/Outbox boundaries, parallel git worktree lanes, pin self-install and rollback, and U/L/I/D autonomy optimization.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="styles.css">
 <script src="app.js" defer></script>
@@ -16,7 +16,7 @@
 <header class="site-header">
 <div class="wrap">
 <div class="topbar">
-<p class="brand">Roundtable v2 <span class="spec-badge">Architecture Spec</span></p>
+<p class="brand">SoloSteward v2 <span class="spec-badge">Architecture Spec</span></p>
 <nav aria-label="Page sections">
 <ul class="nav-list">
 <li><a href="#abstract">§0 Abstract</a></li>
@@ -34,10 +34,10 @@
 <div class="hero">
 <div>
 <p class="eyebrow">Technical Architecture Specification</p>
-<h1>Roundtable v2: Persistent Chief Control Plane, Parallel Lanes &amp; U/L/I/D Autonomy</h1>
+<h1>SoloSteward v2: Persistent Chief Control Plane, Parallel Lanes &amp; U/L/I/D Autonomy</h1>
 </div>
 <div>
-<p class="lead">One global pinned install drives an unattended engineering team across repositories. A persistent supervisor (Chief) session operates behind an idempotent <code>Inbox</code> and async <code>Outbox</code> boundary while 3–4 parallel git worktree lanes execute directly on GitHub under typed <code>RoleResult</code> contracts.</p>
+<p class="lead">SoloSteward (<code>Liyuk/solosteward</code>, previously <code>roundtable-work</code>) drives an unattended engineering team across repositories from one global pinned install. A persistent supervisor (Chief) session operates behind an idempotent <code>Inbox</code> and async <code>Outbox</code> boundary while 3–4 parallel git worktree lanes execute directly on GitHub under typed <code>RoleResult</code> contracts.</p>
 </div>
 </div>
 <ul class="cards cards-3 overview" role="list" aria-label="Core v2 pillars">
@@ -54,7 +54,7 @@
 <h2 id="abstract-h"><span class="sec-num" aria-hidden="true">§0</span> Abstract &amp; Core Design Thesis</h2>
 <div class="abstract-box">
 <p>Unattended autonomous engineering systems fail in four predictable ways: stateless cron or CI agents lose cross-cycle memory and repeat failed actions; single-agent loops self-review their own commits and approve blind spots; self-modifying daemons brick their own host binary during self-upgrade; and human bottlenecks stall execution whenever async questions park work.</p>
-<p><strong>Architectural thesis:</strong> Roundtable v2 separates a <em>persistent Chief control plane</em>—bounded by an idempotent JSONL <code>Inbox</code> at ingress and a pluggable async <code>Outbox</code> at egress—from <em>3–4 parallel git worktree lanes</em> directly connected to GitHub. A thin <code>launchd</code> liveness shell handles only process restarts, atomic commit-pin upgrades, and crash-loop rollback, while all judgment, cross-turn memory, in-session unblocking, and <code>U/L/I/D</code> autonomy optimization live in the persistent supervisor session.</p>
+<p><strong>Architectural thesis:</strong> SoloSteward v2 separates a <em>persistent Chief control plane</em>—bounded by an idempotent JSONL <code>Inbox</code> at ingress and a pluggable async <code>Outbox</code> at egress—from <em>3–4 parallel git worktree lanes</em> directly connected to GitHub. A thin <code>launchd</code> liveness shell handles only process restarts, atomic commit-pin upgrades, and crash-loop rollback, while all judgment, cross-turn memory, in-session unblocking, and <code>U/L/I/D</code> autonomy optimization live in the persistent supervisor session.</p>
 </div>
 <ul class="cards cards-2" aria-label="Core design principles">
 <li class="card"><h3>1. Deterministic Shell vs. Judgmental Chief</h3><p>Keep <code>launchd</code> and <code>runtime/supervisor.ts</code> strictly mechanical (liveness, inbox delivery, <code>exit 75</code> pin swap) while prioritization, splitting, and unblocking live in one persistent Chief session.</p></li>
@@ -108,7 +108,7 @@
 </ul>
 </div>
 <noscript><p class="banner" role="note">JavaScript is off. The diagram is still shown, and every component is described in the reference table below.</p></noscript>
-<p class="arch-hint">Select any node to inspect its role, contract, and source path. One persistent supervisor session drives parallel worktree lanes, upgrades pinned releases safely, unblocks via <code>roundtable chat</code>, and targets the weakest U/L/I/D metric.</p>
+<p class="arch-hint">Select any node to inspect its role, contract, and source path. One persistent supervisor session drives parallel worktree lanes, upgrades pinned releases safely, unblocks via <code>solosteward chat</code>, and targets the weakest U/L/I/D metric.</p>
 <div class="arch" data-arch>
 <div class="lanes">
 <div class="lane lane-control" role="group" aria-labelledby="lane-control-h">
@@ -200,7 +200,7 @@
 <summary>All 14 v2 components as a table</summary>
 <div class="table-wrap">
 <table>
-<caption>Roundtable v2 architecture components</caption>
+<caption>SoloSteward v2 architecture components</caption>
 <thead>
 <tr>
 <th scope="col">Component</th>
@@ -235,7 +235,7 @@
 <tr data-module="cli-surface" data-kind="control">
 <th scope="row">status &amp; chat</th>
 <td data-label="Layer"><span class="status kind-control">Control plane</span></td>
-<td data-label="What it does">roundtable status prints every registered project, lane id, issue, title, stage, started-at, and last log line. roundtable chat connects the owner or owner-proxy directly to the supervisor session.</td>
+<td data-label="What it does">solosteward status prints every registered project, lane id, issue, title, stage, started-at, and last log line. solosteward chat connects the owner or owner-proxy directly to the supervisor session.</td>
 <td data-label="Contract">Steers priorities or resolves blocks directly in the persistent supervisor session.</td>
 <td data-label="Source"><code>runtime/cli.ts</code></td>
 </tr>
@@ -270,14 +270,14 @@
 <tr data-module="pin-install" data-kind="release">
 <th scope="row">Pin self-install</th>
 <td data-label="Layer"><span class="status kind-release">Pin &amp; unblocking</span></td>
-<td data-label="What it does">Running code lives under releases/&lt;sha&gt; and releases/current via roundtable install --sha. When a lane merges into a pinAfterMerge: true project, the supervisor requests an upgrade.</td>
+<td data-label="What it does">Running code lives under releases/&lt;sha&gt; and releases/current via solosteward install --sha. When a lane merges into a pinAfterMerge: true project, the supervisor requests an upgrade.</td>
 <td data-label="Contract">Waits until no lane is mid-step, exits 75 for launchd restart, and rolls back to the previous pin (labelling the issue rt:blocked) if startup trips the start counter.</td>
 <td data-label="Source"><code>runtime/supervisor.ts</code> <code>runtime/upgrade.ts</code></td>
 </tr>
 <tr data-module="chat-unblock" data-kind="release">
 <th scope="row">Chat unblocking</th>
 <td data-label="Layer"><span class="status kind-release">Pin &amp; unblocking</span></td>
-<td data-label="What it does">The supervisor session attempts in-session unblocking first using logs, lane state, and roundtable chat before parking an issue on GitHub.</td>
+<td data-label="What it does">The supervisor session attempts in-session unblocking first using logs, lane state, and solosteward chat before parking an issue on GitHub.</td>
 <td data-label="Contract">rt:ask mirrors async choices with a 24h default timeout; unblock clears rt:blocked/rt:ask, restores rt:go, and records Resolved: owner or owner-proxy.</td>
 <td data-label="Source"><code>runtime/supervisor-control.ts</code></td>
 </tr>
@@ -317,7 +317,7 @@
 
 <section id="measurement" aria-labelledby="measurement-h">
 <h2 id="measurement-h"><span class="sec-num" aria-hidden="true">§3</span> Measurement Goals &amp; Quantitative Exit Criteria (U/L/I/D)</h2>
-<p>Roundtable v2 optimizes four scored autonomy dimensions toward Level 5: <strong>Unsupervised (U)</strong>, <strong>Self-Loop (L)</strong>, <strong>Self-Iteration (I)</strong>, and <strong>Self-Decision (D)</strong>. The #414 exit criterion requires a 72h effective-time window with 0 counted interventions, at least 6 loop-merged PRs, at least 1 self-sourced issue merged, 0 unrecovered freezes, and 100% 24h <code>self</code> ledger coverage.</p>
+<p>SoloSteward v2 optimizes four scored autonomy dimensions toward Level 5: <strong>Unsupervised (U)</strong>, <strong>Self-Loop (L)</strong>, <strong>Self-Iteration (I)</strong>, and <strong>Self-Decision (D)</strong>. The #414 exit criterion requires a 72h effective-time window with 0 counted interventions, at least 6 loop-merged PRs, at least 1 self-sourced issue merged, 0 unrecovered freezes, and 100% 24h <code>self</code> ledger coverage.</p>
 <ul class="cards cards-2">
 <li class="card">
 <h3>Weakest-link scoring &amp; 7-day safety veto</h3>
@@ -334,7 +334,7 @@
 <h2 id="matrix-h"><span class="sec-num" aria-hidden="true">§4</span> Competitive Landscape &amp; Differentiation Matrix</h2>
 <div class="table-wrap">
 <table>
-<caption>Architectural comparison across 4 industry categories and Roundtable v2</caption>
+<caption>Architectural comparison across 4 industry categories and SoloSteward v2</caption>
 <thead>
 <tr>
 <th scope="col">Dimension</th>
@@ -342,7 +342,7 @@
 <th scope="col">Cloud Issue-to-PR Bots (Devin, Copilot Coding Agent, Sweep)</th>
 <th scope="col">Multi-Agent Frameworks (OpenHands, AutoGen, CrewAI, LangGraph)</th>
 <th scope="col">v1 Single-Queue Daemon / Stateless CI Cron</th>
-<th scope="col">Roundtable v2 (Chief + Parallel Lanes)</th>
+<th scope="col">SoloSteward v2 (Chief + Parallel Lanes)</th>
 </tr>
 </thead>
 <tbody>
@@ -352,7 +352,7 @@
 <td data-label="Cloud Issue-to-PR Bots">Stateless per-ticket sandbox; no cross-issue Chief memory</td>
 <td data-label="Multi-Agent Frameworks">Developer-managed state; no built-in cross-cycle daemon</td>
 <td data-label="v1 Daemon / CI Cron">Local TSV or stateless cron; loses cross-cycle judgment</td>
-<td data-label="Roundtable v2"><strong>Persistent Chief session resumes across ticks and inbox events</strong></td>
+<td data-label="SoloSteward v2"><strong>Persistent Chief session resumes across ticks and inbox events</strong></td>
 </tr>
 <tr>
 <th scope="row">Execution Parallelism</th>
@@ -360,7 +360,7 @@
 <td data-label="Cloud Issue-to-PR Bots">Isolated per-ticket cloud VMs; no shared local repo budget</td>
 <td data-label="Multi-Agent Frameworks">Generic graph/crew runtime; no GitHub + worktree lane state machine</td>
 <td data-label="v1 Daemon / CI Cron">Single serialized queue or ad-hoc CI triggers</td>
-<td data-label="Roundtable v2"><strong>3–4 parallel git worktree lanes per project with quota gating</strong></td>
+<td data-label="SoloSteward v2"><strong>3–4 parallel git worktree lanes per project with quota gating</strong></td>
 </tr>
 <tr>
 <th scope="row">Review Isolation</th>
@@ -368,7 +368,7 @@
 <td data-label="Cloud Issue-to-PR Bots">PR output only; relies on external CI or human review</td>
 <td data-label="Multi-Agent Frameworks">Prompt-level role hints; no structural runId enforcement</td>
 <td data-label="v1 Daemon / CI Cron">Single-process coupling or author self-approval risk</td>
-<td data-label="Roundtable v2"><strong>Typed RoleResult requires distinct runId on same head</strong></td>
+<td data-label="SoloSteward v2"><strong>Typed RoleResult requires distinct runId on same head</strong></td>
 </tr>
 <tr>
 <th scope="row">Self-Upgrade &amp; Rollback</th>
@@ -376,7 +376,7 @@
 <td data-label="Cloud Issue-to-PR Bots">Vendor-managed SaaS; no self-hosted pin upgrade loop</td>
 <td data-label="Multi-Agent Frameworks">Library dependency; no launchd or pin rollback</td>
 <td data-label="v1 Daemon / CI Cron">In-place edits or manual deploy risk bricking runner</td>
-<td data-label="Roundtable v2"><strong>Immutable releases/&lt;sha&gt; pins, exit 75 restart, start-burst rollback</strong></td>
+<td data-label="SoloSteward v2"><strong>Immutable releases/&lt;sha&gt; pins, exit 75 restart, start-burst rollback</strong></td>
 </tr>
 <tr>
 <th scope="row">Human Unblocking</th>
@@ -384,7 +384,7 @@
 <td data-label="Cloud Issue-to-PR Bots">Async PR comments; no local multi-channel Inbox/Outbox</td>
 <td data-label="Multi-Agent Frameworks">Custom callbacks; no built-in IM or chat unblocking</td>
 <td data-label="v1 Daemon / CI Cron">Stalls on label or fails build until manual rerun</td>
-<td data-label="Roundtable v2"><strong>Decoupled Inbox/Outbox + roundtable chat + 24h default rt:ask</strong></td>
+<td data-label="SoloSteward v2"><strong>Decoupled Inbox/Outbox + solosteward chat + 24h default rt:ask</strong></td>
 </tr>
 <tr>
 <th scope="row">Autonomy Measurement</th>
@@ -392,12 +392,12 @@
 <td data-label="Cloud Issue-to-PR Bots">Task-level pass rates; no U/L/I/D self-iteration</td>
 <td data-label="Multi-Agent Frameworks">Task benchmarks only; no 72h zero-intervention scoring</td>
 <td data-label="v1 Daemon / CI Cron">Basic pass/fail logs; no bottleneck or veto scoring</td>
-<td data-label="Roundtable v2"><strong>Closed-loop U/L/I/D scoring, 72h exit criteria, 7-day safety veto</strong></td>
+<td data-label="SoloSteward v2"><strong>Closed-loop U/L/I/D scoring, 72h exit criteria, 7-day safety veto</strong></td>
 </tr>
 </tbody>
 </table>
 </div>
-<ul class="cards cards-highlights" aria-label="Roundtable v2 differentiators">
+<ul class="cards cards-highlights" aria-label="SoloSteward v2 differentiators">
 <li class="card highlight-card">
 <div class="highlight-head"><span class="highlight-no" aria-hidden="true">01</span><h3>7x24 Persistent Chief + Self-Iteration Loop</h3></div>
 <p>One persistent Chief session retains cross-cycle context and self-sources improvement issues targeting the weakest U/L/I/D sub-metric when the queue empties.</p>
@@ -416,7 +416,7 @@
 </li>
 <li class="card highlight-card">
 <div class="highlight-head"><span class="highlight-no" aria-hidden="true">05</span><h3>Local-First Multi-Channel Inbox / Chat / Outbox Control Plane</h3></div>
-<p>Idempotent JSONL <code>Inbox</code> ingress, direct <code>roundtable chat</code> in-session unblocking, and async <code>Outbox</code> egress decouple IM/webhooks from git worktree lanes.</p>
+<p>Idempotent JSONL <code>Inbox</code> ingress, direct <code>solosteward chat</code> in-session unblocking, and async <code>Outbox</code> egress decouple IM/webhooks from git worktree lanes.</p>
 </li>
 </ul>
 </section>
@@ -496,8 +496,8 @@
 <p>The active runtime is a pinned commit under <code>releases/&lt;sha&gt;</code> and <code>releases/current</code>. When a lane merges into a project with <code>pinAfterMerge: true</code>, the supervisor emits <code>upgrade</code> once no lane is mid-step. The <code>launchd</code> wrapper installs the commit and exits with <code>UPGRADE_RESTART_EXIT</code> (75) so the new pin starts and lanes resume from GitHub. If startup trips the start counter, the wrapper restores the previous pin and labels the merged issue <code>rt:blocked</code>.</p>
 </li>
 <li class="card">
-<h3><code>roundtable chat</code> &amp; GitHub mirror</h3>
-<p>The persistent supervisor session attempts in-session unblocking first—inspecting logs, lane state, or conversing with the owner via <code>roundtable chat</code>—before parking work. Emitted directives (<code>advance</code>, <code>hold</code>, <code>unblock</code>, <code>block</code>, <code>split</code>, <code>create</code>, <code>promote</code>, <code>close</code>, <code>remember</code>, <code>replace_memory</code>, <code>upgrade</code>, <code>restart</code>) control lane advancement and unblocking: <code>unblock</code> clears <code>rt:blocked</code> / <code>rt:ask</code>, restores <code>rt:go</code>, and records <code>Resolved: owner</code> or <code>Resolved: owner-proxy</code>. Async questions mirror as <code>rt:ask</code> with a 24h default timeout.</p>
+<h3><code>solosteward chat</code> &amp; GitHub mirror</h3>
+<p>The persistent supervisor session attempts in-session unblocking first—inspecting logs, lane state, or conversing with the owner via <code>solosteward chat</code>—before parking work. Emitted directives (<code>advance</code>, <code>hold</code>, <code>unblock</code>, <code>block</code>, <code>split</code>, <code>create</code>, <code>promote</code>, <code>close</code>, <code>remember</code>, <code>replace_memory</code>, <code>upgrade</code>, <code>restart</code>) control lane advancement and unblocking: <code>unblock</code> clears <code>rt:blocked</code> / <code>rt:ask</code>, restores <code>rt:go</code>, and records <code>Resolved: owner</code> or <code>Resolved: owner-proxy</code>. Async questions mirror as <code>rt:ask</code> with a 24h default timeout.</p>
 </li>
 </ul>
 </section>
@@ -550,7 +550,7 @@
 </main>
 <footer class="site-footer">
 <div class="wrap">
-<p>Static documentation generated from <code>docs/design/v2.md</code> and <code>docs/autonomy-benchmark.md</code>. No forms, cookies, network requests, or privileged actions.</p>
+<p>SoloSteward (<code>Liyuk/solosteward</code>, previously <code>roundtable-work</code>) static documentation generated from <code>docs/design/v2.md</code> and <code>docs/autonomy-benchmark.md</code>. No forms, cookies, network requests, or privileged actions.</p>
 <p><a href="#main">Back to the top of the content</a></p>
 </div>
 </footer>
