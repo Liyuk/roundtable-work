@@ -1,14 +1,14 @@
 # SoloSteward
 
+*(Previously `roundtable-work` — legacy Roundtable maintenance continues on [`release/roundtable-v0.2`](https://github.com/Liyuk/solosteward/tree/release/roundtable-v0.2) / [`roundtable-v0.2.3`](https://github.com/Liyuk/solosteward/releases/tag/roundtable-v0.2.3))*
+
 [![CI](https://github.com/Liyuk/solosteward/actions/workflows/check.yml/badge.svg)](https://github.com/Liyuk/solosteward/actions/workflows/check.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js 24](https://img.shields.io/badge/node-24-brightgreen.svg)](package.json)
 
-*(Previously `roundtable-work` — legacy Roundtable maintenance continues on [`release/roundtable-v0.2`](https://github.com/Liyuk/solosteward/tree/release/roundtable-v0.2) / [`roundtable-v0.2.3`](https://github.com/Liyuk/solosteward/releases/tag/roundtable-v0.2.3))*
+SoloSteward (`solosteward` / `steward`) is a self-upgrading autonomous engineering loop driven by a persistent supervisor session and parallel git-worktree lanes. It treats GitHub issues as the queue, ships every change through pull requests and required CI, keeps running under a host supervisor, and talks back through a direct chat command instead of parking work silently.
 
-SoloSteward (`solosteward`, alias `steward`) is a self-upgrading autonomous engineering loop driven by a persistent supervisor session and parallel git-worktree lanes. It treats GitHub issues as the queue, ships every change through pull requests and required CI, keeps running under a host supervisor, and talks back through a direct chat command instead of parking work silently.
-
-This repository self-hosts on SoloSteward (previously Roundtable Work). As of the initial v2 self-hosting milestone, `gh pr list --repo Liyuk/solosteward --state merged --limit 1000 --json headRefName,number` reported 460 merged pull requests (428 from `rt/*` legacy branches; new work uses `ss/*` branches).
+This repository self-hosts on SoloSteward. As of the initial v2 self-hosting milestone, `gh pr list --repo Liyuk/solosteward --state merged --limit 1000 --json headRefName,number` reported 460 merged pull requests (428 from legacy `rt/*` branches; new work uses `ss/*` branches).
 
 ## Architecture
 
@@ -21,9 +21,9 @@ flowchart LR
   SUP <-- "solosteward chat / inbox / outbox" --> GH
 ```
 
-- **Persistent supervisor session**: one Chief session per supervisor (`solosteward supervise` or `steward supervise` keeps it alive and restarts on crash or pin upgrade) retains context across wakes, unblocks lanes in-session, and answers `solosteward chat`.
+- **Persistent supervisor session**: one Chief session per supervisor (`solosteward supervise` or `steward supervise` keeps it alive and restarts on crash or pin upgrade) retains context across wakes, unblocks lanes in-session, and answers `solosteward chat` / `steward chat`.
 - **Parallel lanes**: each registered project runs up to 3–4 concurrent lanes on `ss/<N>` branches through `implement` -> `local-check` -> `pr` -> `ci-wait` -> `review` -> `fix` -> `merge`.
-- **Roles and harnesses**: roles return a structured `RoleResult` via `agy`, `grok`, `claude`, `codex`, or the generic `command` adapter; a passing review must come from a different `runId` than the implementer or fixer on that head.
+- **Roles and harnesses**: roles return a structured `RoleResult` via `agy`, `grok`, `claude`, `codex`, `pi`, or the generic `command` adapter; a passing review must come from a different `runId` than the implementer or fixer on that head.
 - **GitHub issues as the queue**: open issues labelled `ss:go` are claimed (`ss:wip`), requirements (`ss:requirement`) are split into child issues, and async escalations mirror to `ss:ask` (with a default and timeout) or `ss:blocked`.
 
 See [docs/architecture.md](docs/architecture.md) for the full control plane and module catalog, and [docs/design/v2.md](docs/design/v2.md) for layout, config, and lifecycle details.
@@ -34,31 +34,32 @@ See [docs/architecture.md](docs/architecture.md) for the full control plane and 
 
 - **Node.js** `>=24 <25` (matches `engines.node` in [package.json](package.json))
 - **GitHub CLI (`gh`)** signed in on the host (the repository stores no credentials)
-- **An agent harness**: `claude`, `codex`, `agy`, `grok`, or any CLI configured through the `command` adapter in `.solosteward.yml`
+- **An agent harness**: `claude`, `codex`, `pi`, `agy`, `grok`, or any CLI configured through the `command` adapter in `.solosteward.yml`
 
 ### 1. Install and register a repository
 
 ```bash
 git clone https://github.com/Liyuk/solosteward.git
 cd solosteward
-npm link   # exposes `solosteward` and `steward`
 solosteward install --sha "$(git rev-parse HEAD)" --repo .
 solosteward add /path/to/your/repo
 ```
+
+(`steward` is available as a short CLI alias for `solosteward`.)
 
 ### 2. Add a `.solosteward.yml` preset to your repository
 
 Copy one of the ready-to-use harness presets into the root of `/path/to/your/repo` as `.solosteward.yml`:
 
-- **Claude Code CLI (`claude -p`)**: [docs/examples/solosteward-claude.yml](https://github.com/Liyuk/solosteward/blob/main/docs/examples/solosteward-claude.yml)
+- **Claude Code CLI (`claude -p`)**: [docs/examples/solosteward-claude.yml](docs/examples/solosteward-claude.yml)
   ```bash
   cp docs/examples/solosteward-claude.yml /path/to/your/repo/.solosteward.yml
   ```
-- **OpenAI Codex CLI (`codex exec`)**: [docs/examples/solosteward-codex.yml](https://github.com/Liyuk/solosteward/blob/main/docs/examples/solosteward-codex.yml)
+- **OpenAI Codex CLI (`codex exec`)**: [docs/examples/solosteward-codex.yml](docs/examples/solosteward-codex.yml)
   ```bash
   cp docs/examples/solosteward-codex.yml /path/to/your/repo/.solosteward.yml
   ```
-- **Pi CLI (`pi -p`)**: [docs/examples/solosteward-pi.yml](https://github.com/Liyuk/solosteward/blob/main/docs/examples/solosteward-pi.yml)
+- **Pi CLI (`pi -p`)**: [docs/examples/solosteward-pi.yml](docs/examples/solosteward-pi.yml)
   ```bash
   cp docs/examples/solosteward-pi.yml /path/to/your/repo/.solosteward.yml
   ```
@@ -90,11 +91,9 @@ solosteward status
 solosteward chat "What is queued?"
 ```
 
-(The `steward` alias can be used interchangeably with `solosteward`.)
-
 ## How SoloSteward Compares
 
-| Capability | SoloSteward (`solosteward`) | Single-shot coding agents | Multi-agent chat frameworks |
+| Capability | SoloSteward (`solosteward` / `steward`) | Single-shot coding agents | Multi-agent chat frameworks |
 |---|---|---|---|
 | **Work queue** | GitHub Issues (`ss:go`, `ss:requirement`) | Manual prompt per task | Ad-hoc prompt or script |
 | **Execution isolation** | Parallel git worktrees (`ss/<N>`) | Single working directory | Shared workspace or in-memory state |

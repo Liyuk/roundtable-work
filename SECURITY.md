@@ -2,7 +2,7 @@
 
 ## Safety Boundaries
 
-SoloSteward (previously `roundtable-work`) is designed to run autonomous engineering lanes under strict code- and CI-enforced boundaries:
+SoloSteward *(previously `roundtable-work`)* is designed to run autonomous engineering lanes under strict code- and CI-enforced boundaries:
 
 - **No-secrets policy**: This repository stores no credentials, API keys, or tokens. Host authentication (such as `gh` CLI credentials) stays on the host and must never be committed to the repository.
 - **Sensitive paths**: Sensitive files and directories are configured via `sensitivePaths` in `.solosteward.yml` (for example, `.env` and `credentials.json`). Diff excerpts and failure signatures touching sensitive paths are redacted by [runtime/redact.ts](runtime/redact.ts) before logging or escalation, and such files must never be committed.

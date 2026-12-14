@@ -1,6 +1,8 @@
 # Contributing to SoloSteward
 
-Thank you for contributing to SoloSteward (`solosteward`, previously `roundtable-work`). This repository self-hosts on the v2 autonomous engineering loop, where both human contributors and automated lanes ship changes through GitHub issues, pull requests, and required CI. Legacy Roundtable maintenance continues on [`release/roundtable-v0.2`](https://github.com/Liyuk/solosteward/tree/release/roundtable-v0.2) ([`roundtable-v0.2.3`](https://github.com/Liyuk/solosteward/releases/tag/roundtable-v0.2.3)).
+*(Previously `roundtable-work` — legacy Roundtable maintenance continues on [`release/roundtable-v0.2`](https://github.com/Liyuk/solosteward/tree/release/roundtable-v0.2) / [`roundtable-v0.2.3`](https://github.com/Liyuk/solosteward/releases/tag/roundtable-v0.2.3))*
+
+Thank you for contributing to SoloSteward (`solosteward` / `steward`). This repository self-hosts on the v2 autonomous engineering loop, where both human contributors and automated lanes ship changes through GitHub issues, pull requests, and required CI.
 
 ## Prerequisites
 
@@ -22,7 +24,7 @@ Additional checks run in CI ([.github/workflows/check.yml](.github/workflows/che
 
 - `npm run check:architecture-refs` — verifies code paths and issue references in [docs/architecture.md](docs/architecture.md) exist.
 - `npm run build:site -- --check` and `npm run validate:site` — verifies [site/](site/) matches a fresh build of [docs/architecture.md](docs/architecture.md).
-- `npm run check:leaks` — runs `npm test` and verifies no temporary `ss-*`/`rt-*` or state directory entries leak.
+- `npm run check:leaks` — runs `npm test` and verifies no temporary `ss-*` / `rt-*` or state directory entries leak.
 - `npm run doctor` — checks local Node, Git, and agent harness availability.
 
 Note that `npm run check` ([scripts/check.mjs](scripts/check.mjs)) validates all Markdown files in the repository to ensure local links resolve and backticked repo paths exist.
