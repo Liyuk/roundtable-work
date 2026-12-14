@@ -350,7 +350,7 @@ test('genuine red CI surfaces failing job name and log excerpt to fixer prompt, 
 
     // Cycle 2: still red at maxFixRounds -> rt:blocked with job name + log excerpt
     await runLaneCycle(deps);
-    assert.ok(addedLabels.some((entry) => entry.labels.includes('rt:blocked')));
+    assert.ok(addedLabels.some((entry) => entry.labels.includes('ss:blocked')));
     assert.equal(comments.length, 1);
     assert.match(comments[0].body, /check \(ubuntu-latest\)/);
     assert.match(comments[0].body, /AssertionError: expected 200 to equal 500/);

@@ -248,7 +248,7 @@ process.exit(1);
 test('prepareRevertBranch uses a state-dir worktree and reuses an existing remote branch', async (t) => {
   const { workspace, bare, parentEnv, ghPath } = await workspaceWithBareRemote(t, { ghBody: baseFakeGh() });
   const mergeSha = execFileSync(GIT, ['-C', workspace, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  const branch = `rt/revert-${mergeSha.slice(0, 7)}`;
+  const branch = `ss/revert-${mergeSha.slice(0, 7)}`;
   git(['branch', branch, 'main'], workspace);
   git(['push', 'origin', branch], workspace);
   const beforeBranch = execFileSync(GIT, ['-C', workspace, 'branch', '--show-current'], { encoding: 'utf8' }).trim();
@@ -272,7 +272,7 @@ test('prepareRevertBranch builds revert in a temporary worktree under state', as
   const beforeBranch = execFileSync(GIT, ['-C', workspace, 'branch', '--show-current'], { encoding: 'utf8' }).trim();
   const forge = await createForgeClient({ workspace, gh: ghPath, env: parentEnv });
   const out = await forge.prepareRevertBranch(mergeSha);
-  assert.match(out.branch, /^rt\/revert-/);
+  assert.match(out.branch, /^ss\/revert-/);
   assert.ok(out.headSha);
   assert.equal(execFileSync(GIT, ['-C', workspace, 'branch', '--show-current'], { encoding: 'utf8' }).trim(), beforeBranch);
   const remoteHead = execFileSync(GIT, ['-C', bare, 'rev-parse', `refs/heads/${out.branch}`], { encoding: 'utf8' }).trim();

@@ -655,8 +655,9 @@ export async function runRedDefaultBranchRevert(deps: CompletionDeps): Promise<R
     inbox.append({ id: revertClaim, kind: 'claim', body: { revert: mergeSha } });
   }
 
-  const expectedBranch = `rt/revert-${mergeSha.slice(0, 7)}`;
-  let revertPr = await deps.forge.findPullRequestForBranch(expectedBranch);
+  const suffix = `revert-${mergeSha.slice(0, 7)}`;
+  const [expectedBranch, legacyBranch] = [`ss/${suffix}`, `rt/${suffix}`];
+  let revertPr = (await deps.forge.findPullRequestForBranch(expectedBranch)) ?? (await deps.forge.findPullRequestForBranch(legacyBranch));
   const journalBeforeOpen = actions.row(revId);
 
   if (!revertPr) {
@@ -668,15 +669,13 @@ export async function runRedDefaultBranchRevert(deps: CompletionDeps): Promise<R
       });
     }
     const prepared = await deps.forge.prepareRevertBranch(mergeSha);
-    if (prepared.branch !== expectedBranch) {
-      throw new Error('prepareRevertBranch returned unexpected branch name');
-    }
+    if (prepared.branch !== expectedBranch && prepared.branch !== legacyBranch) throw new Error('prepareRevertBranch returned unexpected branch name');
     await deps.forge.createPullRequest({
       branch: prepared.branch,
       title: `Revert ${mergeSha.slice(0, 7)} after red default branch`,
       body: `Reverts recorded merge commit ${mergeSha}.`,
     });
-    revertPr = await deps.forge.findPullRequestForBranch(expectedBranch);
+    revertPr = await deps.forge.findPullRequestForBranch(prepared.branch);
   } else if (!journalBeforeOpen) {
     actions.append({
       id: revId,

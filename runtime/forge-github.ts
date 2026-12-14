@@ -431,7 +431,7 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
 
     async prepareRevertBranch(mergeSha: string) {
       const r = await repo();
-      const branch = `rt/revert-${mergeSha.slice(0, 7)}`;
+      const branch = `ss/revert-${mergeSha.slice(0, 7)}`;
       await run('git', ['-C', opts.workspace, 'fetch', 'origin'], opts);
       if (await remoteBranchExists(branch)) {
         const headSha = (await run('git', ['-C', opts.workspace, 'rev-parse', `refs/remotes/origin/${branch}`], opts)).trim();

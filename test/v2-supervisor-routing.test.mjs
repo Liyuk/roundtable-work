@@ -194,7 +194,7 @@ test('M=1 defaults project for directives; M>=2 refuses missing project and reje
     { home, supervisor: 'alpha', openForge, onNote: (line) => notes1.push(line) },
   );
   assert.equal(res1.skippedActions, undefined);
-  assert.ok(alpha1Forge.issues.find((i) => i.number === 10).labels.includes('rt:go'));
+  assert.ok(alpha1Forge.issues.find((i) => i.number === 10).labels.includes('ss:go'));
   assert.equal(alpha1Forge.created.length, 1);
   assert.deepEqual(alpha1Forge.closed, [11]);
 
@@ -212,7 +212,7 @@ test('M=1 defaults project for directives; M>=2 refuses missing project and reje
   assert.match(crossNotes[0], /not owned by supervisor "alpha"/);
   assert.equal(crossRes.skippedPromotes?.length, 1);
   assert.equal(crossRes.skippedActions?.length, 3);
-  assert.equal(betaForge.issues.find((i) => i.number === 99).labels.includes('rt:go'), false);
+  assert.equal(betaForge.issues.find((i) => i.number === 99).labels.includes('ss:go'), false);
   assert.equal(betaForge.created.length, 0);
 
   // Add second project to alpha -> M=2
@@ -263,7 +263,7 @@ test('M=1 defaults project for directives; M>=2 refuses missing project and reje
     onNote: (line) => m2Notes.push(line),
   });
   assert.equal(okRes.skippedActions, undefined);
-  assert.ok(alpha2Forge.issues.find((i) => i.number === 20).labels.includes('rt:go'));
+  assert.ok(alpha2Forge.issues.find((i) => i.number === 20).labels.includes('ss:go'));
 });
 
 test('per-supervisor memory.md, transcript.jsonl, and lane-stages.json are isolated and do not collide', async (t) => {
