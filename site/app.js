@@ -1,4 +1,4 @@
-// Progressive enhancement for the Roundtable v2 architecture diagram.
+// Progressive enhancement for the SoloSteward v2 architecture diagram.
 // Plain JS, no frameworks, no network requests, no stored state.
 (() => {
   'use strict';
