@@ -142,7 +142,7 @@ function makeForge(t, init = {}) {
   if (init.revertHead) state.revertHead = init.revertHead;
   if (init.activeMergeSha) state.activeMergeSha = init.activeMergeSha;
 
-  const revertBranchFor = (mergeSha) => `rt/revert-${mergeSha.slice(0, 7)}`;
+  const revertBranchFor = (mergeSha) => `ss/revert-${mergeSha.slice(0, 7)}`;
 
   const forge = {
     listOpenIssues: async () => [],
