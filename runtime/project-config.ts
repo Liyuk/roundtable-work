@@ -58,7 +58,14 @@ export type GlobalConfig = {
   supervisor?: RoleConfig;
 };
 
-const CONFIG_FILES = ['.roundtable.yml', '.roundtable.yaml', '.roundtable.json'];
+const CONFIG_FILES = [
+  '.solosteward.yml',
+  '.solosteward.yaml',
+  '.solosteward.json',
+  '.roundtable.yml',
+  '.roundtable.yaml',
+  '.roundtable.json',
+];
 const GLOBAL_CONFIG_FILES = ['config.yml', 'config.yaml', 'config.json'];
 
 export function clampLanes(value: unknown): number {
@@ -308,7 +315,7 @@ export function resolveSupervisorRole(
 
 export async function loadProjectConfig(checkout: string): Promise<ProjectConfig> {
   const path = await findConfigPath(checkout);
-  if (!path) throw new Error('missing .roundtable.yml (or .roundtable.json)');
+  if (!path) throw new Error('missing .solosteward.yml (or .roundtable.yml)');
   const text = await readFile(path, 'utf8');
   return projectConfigFromDocument(parseConfigDocument(text));
 }
