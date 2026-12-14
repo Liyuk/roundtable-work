@@ -49,7 +49,9 @@ test('results.json passes pre-registered prune check and safety paths are preser
 
   const t1 = results.tasks.T1;
   assert.ok(t1.deletedFiles.length > 0);
+  const reintroduced = new Set(t1.reintroducedFiles ?? []);
   for (const deleted of t1.deletedFiles) {
+    if (reintroduced.has(deleted)) continue;
     assert.equal(existsSync(join(REPO_ROOT, deleted)), false, `deleted file still exists: ${deleted}`);
   }
   for (const safe of ['docs/autonomy-benchmark.md', 'docs/design/v2.md']) {

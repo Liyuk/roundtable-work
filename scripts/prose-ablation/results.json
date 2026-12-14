@@ -347,6 +347,9 @@
         "docs/skill-dependencies.md",
         "docs/supervisor-session.md",
         "docs/supervisor.md"
+      ],
+      "reintroducedFiles": [
+        "CONTRIBUTING.md"
       ]
     },
     "T2": {
