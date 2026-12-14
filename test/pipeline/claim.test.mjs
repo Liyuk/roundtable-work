@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { openInbox } from '../../runtime/inbox.ts';
-import { poll } from '../../runtime/intake.ts';
+import { isAdmittedChild, poll } from '../../runtime/intake.ts';
 import {
   parseWeeklyUsagePercent,
   runLoop,
@@ -207,4 +207,41 @@ test('after a claim is marked applied, the next poll claims another issue', asyn
     claimIssue: second,
   });
   assert.equal(second.value, 21);
+});
+
+test('isAdmittedChild accepts ss:* labels and rejects ss:hold, ss:ask, ss:blocked', () => {
+  const parentSs = { number: 30, body: 'Requirement root', labels: ['ss:requirement'] };
+  const parentRt = { number: 30, body: 'Requirement root', labels: ['rt:requirement'] };
+  const child = { number: 31, body: admittedBody(31, 30), labels: ['ss:go'] };
+
+  assert.equal(isAdmittedChild(child, parentSs), true);
+  assert.equal(isAdmittedChild(child, parentRt), true);
+  assert.equal(isAdmittedChild({ ...child, labels: ['rt:go'] }, parentSs), true);
+
+  for (const blocker of ['ss:hold', 'ss:ask', 'ss:blocked']) {
+    assert.equal(isAdmittedChild({ ...child, labels: ['ss:go', blocker] }, parentSs), false);
+  }
+  assert.equal(isAdmittedChild(child, { number: 30, body: 'Not a req', labels: [] }), false);
+});
+
+test('poll claims ss:go/ss:requirement issues and skips ss:blocked or refuses missing Test:', async (t) => {
+  const layout = pinLayout(t);
+  const forge = makeForge([
+    { number: 40, body: 'Requirement: #39\nExpected: ok\nNo test', labels: ['ss:go', 'ss:blocked'] },
+    { number: 41, body: 'Requirement: #39\nExpected: ok\nNo test', labels: ['ss:go'] },
+    { number: 42, body: admittedBody(42, 39), labels: ['ss:go'] },
+    { number: 39, body: 'Requirement root', labels: ['ss:requirement'] },
+  ]);
+  const claimIssue = { value: null };
+  const stats = await poll({
+    workspace: layout.workspace,
+    forge: forge.client,
+    usagePaused: { value: false },
+    claimIssue,
+  });
+  assert.equal(stats.claimedIssue, 42);
+  assert.equal(claimIssue.value, 42);
+  assert.equal(forge.state.comments.length, 1);
+  assert.equal(forge.state.comments[0].number, 41);
+  assert.ok(openInbox(layout.workspace).row('claim:issue:42'));
 });
