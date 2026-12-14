@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, rm, mkdir, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { appendDecision, collect, main, runBench, snapshot, summaryTable } from '../scripts/rt-bench.mjs';
 import { computeD } from '../scripts/rt-bench/metrics-d.mjs';
 
@@ -562,4 +565,28 @@ test('collect excludes source=self from interventions while preserving self (U6)
   // D2: longest open/closed wait is #10 (tOwner 08:00Z -> NOW 00:00Z = 16 h).
   assert.equal(byId.D2.measurable, true);
   assert.equal(byId.D2.value, 16);
+});
+
+const execFileAsync = promisify(execFile);
+
+test('invoking rt-bench.mjs and v2-exam-scorer.mjs through symlinks executes main()', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'rt-bench-symlink-'));
+  try {
+    const rtBenchTarget = fileURLToPath(new URL('../scripts/rt-bench.mjs', import.meta.url));
+    const rtBenchLink = join(dir, 'rt-bench.mjs');
+    await symlink(rtBenchTarget, rtBenchLink);
+
+    const benchRes = await execFileAsync(process.execPath, [rtBenchLink, '--summary', '--no-github', '--workspace', dir]);
+    assert.match(benchRes.stdout, /^\| Dim \| Sub-metric \| Current value \| Level \| Level-5 target \|/m);
+    assert.match(benchRes.stdout, /^Scores: U \d/m);
+
+    const scorerTarget = fileURLToPath(new URL('../scripts/v2-exam-scorer.mjs', import.meta.url));
+    const scorerLink = join(dir, 'v2-exam-scorer.mjs');
+    await symlink(scorerTarget, scorerLink);
+
+    const scorerRes = await execFileAsync(process.execPath, [scorerLink, '--workspace', dir]);
+    assert.ok(scorerRes.stdout.trim().length > 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
