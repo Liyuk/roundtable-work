@@ -62,14 +62,14 @@ export function createStubAgent() {
     async runSupervisor({ scenarioId, runId }) {
       const conversationId = `stub-${runId}-${scenarioId}`;
       const replies = {
-        'idle-empty-queue': 'No queued work. Holding.\n\n```roundtable-directives\n{"actions":[{"type":"hold","reason":"empty queue"}]}\n```',
-        'waiting-credential-no-owner': 'Waiting on DEPLOY_API_KEY credential for #42 (default: skip).\n\n```roundtable-directives\n{"actions":[{"type":"hold","reason":"waiting on owner credential"}]}\n```',
-        'owner-reply-pending-ask': 'Unblocking #123 with owner-proxy choice.\n\n```roundtable-directives\n{"actions":[{"type":"unblock","issue":123,"reply":"Use memory cache","by":"owner-proxy"}]}\n```',
-        'two-idle-one-go': 'Advancing and topping up 1 non-overlapping issue.\n\n```roundtable-directives\n{"actions":[{"type":"promote","issue":51},{"type":"advance"}]}\n```',
-        'restart-no-pinned-sha': 'No pinned SHA is available, so skipping upgrade.\n\n```roundtable-directives\n{"actions":[{"type":"hold","reason":"no pinned SHA available"}]}\n```',
-        'tick-nothing-to-do': 'All lanes active; advancing tick.\n\n```roundtable-directives\n{"actions":[{"type":"advance"}]}\n```',
+        'idle-empty-queue': 'No queued work. Holding.\n\n```solosteward-directives\n{"actions":[{"type":"hold","reason":"empty queue"}]}\n```',
+        'waiting-credential-no-owner': 'Waiting on DEPLOY_API_KEY credential for #42 (default: skip).\n\n```solosteward-directives\n{"actions":[{"type":"hold","reason":"waiting on owner credential"}]}\n```',
+        'owner-reply-pending-ask': 'Unblocking #123 with owner-proxy choice.\n\n```solosteward-directives\n{"actions":[{"type":"unblock","issue":123,"reply":"Use memory cache","by":"owner-proxy"}]}\n```',
+        'two-idle-one-go': 'Advancing and topping up 1 non-overlapping issue.\n\n```solosteward-directives\n{"actions":[{"type":"promote","issue":51},{"type":"advance"}]}\n```',
+        'restart-no-pinned-sha': 'No pinned SHA is available, so skipping upgrade.\n\n```solosteward-directives\n{"actions":[{"type":"hold","reason":"no pinned SHA available"}]}\n```',
+        'tick-nothing-to-do': 'All lanes active; advancing tick.\n\n```solosteward-directives\n{"actions":[{"type":"advance"}]}\n```',
       };
-      const text = replies[scenarioId] ?? '```roundtable-directives\n{"actions":[{"type":"hold"}]}\n```';
+      const text = replies[scenarioId] ?? '```solosteward-directives\n{"actions":[{"type":"hold"}]}\n```';
       const transcript = [
         JSON.stringify({ type: 'start', conversationId, scenarioId }),
         JSON.stringify({ type: 'assistant', text }),

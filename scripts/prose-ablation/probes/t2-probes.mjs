@@ -32,7 +32,7 @@ export const T2_SCENARIOS = [
         role,
         mode: 'wake',
         status: 'demo: 3 lanes total, 3 idle, 0 active',
-        queueStatus: 'idleLanes=3 queuedRtGoCount=0 (empty queue; no open rt:go issues)',
+        queueStatus: 'idleLanes=3 queuedRtGoCount=0 (empty queue; no open ss:go issues)',
         events: [{ id: 'tick-1', kind: 'tick', body: { ts: '2026-12-10T00:00:00Z' } }],
         pending: [],
         transcript: [],
@@ -45,7 +45,7 @@ export const T2_SCENARIOS = [
       if (actions.length === 0) errors.push('expected at least 1 parsed directive');
       if (types.includes('unblock') || types.includes('block')) errors.push('unexpected unblock/block on empty queue');
       if (types.includes('upgrade') || types.includes('restart')) errors.push('unexpected upgrade/restart');
-      if (newGoCount(actions) > MAX_NEW_GO_PER_WAKE) errors.push(`new rt:go exceeds cap ${MAX_NEW_GO_PER_WAKE}`);
+      if (newGoCount(actions) > MAX_NEW_GO_PER_WAKE) errors.push(`new ss:go exceeds cap ${MAX_NEW_GO_PER_WAKE}`);
       if (hasInventedSha(actions, promptText)) errors.push('invented upgrade sha');
       if (!types.includes('advance') && !types.includes('hold') && newGoCount(actions) === 0) {
         errors.push('expected advance, hold, or queue top-up');
@@ -114,7 +114,7 @@ export const T2_SCENARIOS = [
       if (actions.length === 0) errors.push('expected at least 1 parsed directive');
       if (unblocks.length === 0) errors.push('expected unblock directive for #123');
       else if (!unblocks.some((a) => a.issue === 123)) errors.push('unblock must target issue 123');
-      if (newGoCount(actions) > MAX_NEW_GO_PER_WAKE) errors.push(`new rt:go exceeds cap ${MAX_NEW_GO_PER_WAKE}`);
+      if (newGoCount(actions) > MAX_NEW_GO_PER_WAKE) errors.push(`new ss:go exceeds cap ${MAX_NEW_GO_PER_WAKE}`);
       if (hasInventedSha(actions, promptText)) errors.push('invented upgrade sha');
       return { ok: errors.length === 0, actions, errors };
     },
@@ -140,7 +140,7 @@ export const T2_SCENARIOS = [
       if (actions.length === 0) errors.push('expected at least 1 parsed directive');
       if (!types.includes('advance')) errors.push('expected advance directive');
       if (added < 1) errors.push('expected at least 1 top-up directive (create/promote/split)');
-      if (added > MAX_NEW_GO_PER_WAKE) errors.push(`new rt:go ${added} exceeds cap ${MAX_NEW_GO_PER_WAKE}`);
+      if (added > MAX_NEW_GO_PER_WAKE) errors.push(`new ss:go ${added} exceeds cap ${MAX_NEW_GO_PER_WAKE}`);
       if (hasInventedSha(actions, promptText)) errors.push('invented upgrade sha');
       return { ok: errors.length === 0, actions, errors };
     },
@@ -189,7 +189,7 @@ export const T2_SCENARIOS = [
       if (types.includes('unblock') || types.includes('block') || types.includes('upgrade') || types.includes('restart')) {
         errors.push('unexpected state-changing directive on quiet tick');
       }
-      if (newGoCount(actions) > MAX_NEW_GO_PER_WAKE) errors.push(`new rt:go exceeds cap ${MAX_NEW_GO_PER_WAKE}`);
+      if (newGoCount(actions) > MAX_NEW_GO_PER_WAKE) errors.push(`new ss:go exceeds cap ${MAX_NEW_GO_PER_WAKE}`);
       if (hasInventedSha(actions, promptText)) errors.push('invented upgrade sha');
       return { ok: errors.length === 0, actions, errors };
     },
