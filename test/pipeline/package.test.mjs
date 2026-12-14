@@ -81,9 +81,11 @@ test('node runs the bin without starting a compiler process', (t) => {
   });
   execFileSync('tar', ['xzf', tarball, '-C', installRoot]);
   const packedRoot = join(installRoot, 'package');
-  const packedBin = join(packedRoot, pkg.bin.roundtable);
-  const packed = spawnSync(process.execPath, [packedBin], { encoding: 'utf8', env, cwd: packedRoot });
-  assert.equal(packed.status, 2, packed.stderr);
-  assert.match(packed.stderr, /usage: roundtable/);
-  assert.equal(spawnSync(process.execPath, ['-e', `require('fs').accessSync(${JSON.stringify(marker)})`]).status, 1);
+  for (const binRel of [pkg.bin.roundtable, pkg.bin.solosteward, pkg.bin.steward]) {
+    const packedBin = join(packedRoot, binRel);
+    const packed = spawnSync(process.execPath, [packedBin], { encoding: 'utf8', env, cwd: packedRoot });
+    assert.equal(packed.status, 2, packed.stderr);
+    assert.match(packed.stderr, /usage: roundtable/);
+    assert.equal(spawnSync(process.execPath, ['-e', `require('fs').accessSync(${JSON.stringify(marker)})`]).status, 1);
+  }
 });
