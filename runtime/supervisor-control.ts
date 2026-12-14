@@ -4,7 +4,7 @@ import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/prom
 import { dirname, join } from 'node:path';
 
 import { createHarness, type HarnessAdapter } from './harness.ts';
-import { checksPhase, laneBranch, listedPaths, type IssueCard, type LaneForge } from './lanes.ts';
+import { checksPhase, findLanePull, listedPaths, type IssueCard, type LaneForge } from './lanes.ts';
 import { recordIntervention } from './lib/interventions.mjs';
 import { loadGlobalConfig, loadProjectConfig, resolveSupervisorRole, type RoleConfig } from './project-config.ts';
 import {
@@ -49,8 +49,11 @@ const TRANSCRIPT_LIMIT = 12;
 export const MAX_NEW_GO_PER_WAKE = 3;
 export const MEMORY_MAX_CHARS = 6000;
 export const MEMORY_WARN_CHARS = 4800;
-const SPLIT_BLOCKED_LABELS = new Set(['rt:deferred', 'rt:ask', 'rt:blocked']);
-const PROMOTE_BLOCKED_LABELS = new Set(['rt:deferred', 'rt:ask', 'rt:blocked', 'rt:hold', 'rt:wip', 'rt:go']);
+const SPLIT_BLOCKED_LABELS = new Set(['ss:deferred', 'ss:ask', 'ss:blocked', 'rt:deferred', 'rt:ask', 'rt:blocked']);
+const PROMOTE_BLOCKED_LABELS = new Set([
+  'ss:deferred', 'ss:ask', 'ss:blocked', 'ss:hold', 'ss:wip', 'ss:go',
+  'rt:deferred', 'rt:ask', 'rt:blocked', 'rt:hold', 'rt:wip', 'rt:go',
+]);
 
 export {
   cleanMemoryNote,
@@ -468,7 +471,7 @@ export async function collectSupervisorSnapshot(
         let ciPhase: 'pending' | 'red' | 'green' | null = null;
         if (lane.issue != null && lane.pr != null && forge) {
           try {
-            headSha = lane.head ?? (await forge.findPull(laneBranch(lane.issue)))?.headSha ?? null;
+            headSha = lane.head ?? (await findLanePull(forge, lane.issue))?.headSha ?? null;
             if (headSha) {
               ciPhase = checksPhase(await forge.checks(headSha), requiredChecks);
             }
@@ -518,12 +521,16 @@ export async function collectSupervisorSnapshot(
       .filter((row) => row.state === 'open')
       .sort((a, b) => a.number - b.number);
     for (const issue of openIssues) {
-      if (issue.labels.includes('rt:go')) {
+      if (issue.labels.includes('ss:go') || issue.labels.includes('rt:go')) {
         goCount += 1;
         const blockedFromClaim = heldIssues.has(issue.number)
+          || issue.labels.includes('ss:wip')
           || issue.labels.includes('rt:wip')
+          || issue.labels.includes('ss:blocked')
           || issue.labels.includes('rt:blocked')
+          || issue.labels.includes('ss:ask')
           || issue.labels.includes('rt:ask')
+          || issue.labels.includes('ss:requirement')
           || issue.labels.includes('rt:requirement');
         if (!blockedFromClaim) {
           queuedRtGoCount += 1;
@@ -1196,7 +1203,7 @@ async function applyCreate(
     const res = await forge.createIssue({
       title: action.title,
       body: standaloneIssueBody(action),
-      labels: ['rt:go'],
+      labels: ['ss:go'],
     });
     await input.onNote?.(`created #${res.number}: ${action.title}`);
     return { created: 1 };
@@ -1234,16 +1241,17 @@ async function applySplit(
       const res = await forge.createIssue({
         title: child.title,
         body: childBody(parent.number, child),
-        labels: ['rt:go'],
+        labels: ['ss:go'],
       });
       created.push(res.number);
     }
     if (created.length) {
-      if (!parent.labels.includes('rt:hold')) {
-        await forge.addLabels(parent.number, ['rt:hold']);
+      if (!parent.labels.includes('ss:hold')) {
+        await forge.addLabels(parent.number, ['ss:hold']);
       }
-      if (parent.labels.includes('rt:go')) {
-        await forge.removeLabels(parent.number, ['rt:go']);
+      const goToRemove = ['ss:go', 'rt:go'].filter((label) => parent.labels.includes(label));
+      if (goToRemove.length) {
+        await forge.removeLabels(parent.number, goToRemove);
       }
       await forge.comment(parent.number, `Split into child issues: ${created.map((n) => `#${n}`).join(', ')}.`);
     }
@@ -1364,7 +1372,7 @@ async function applyPromote(
     const issue = issues.find((row) => row.number === action.issue && row.state === 'open');
     if (!issue) continue;
     if (issue.labels.some((label) => PROMOTE_BLOCKED_LABELS.has(label))) return { promoted: 0 };
-    const pr = await forge.findPull(laneBranch(issue.number));
+    const pr = await findLanePull(forge, issue.number);
     if (pr && !pr.merged) return { promoted: 0 };
 
     const deps = parseDependencyIssues(issue.body, issue.number);
@@ -1393,7 +1401,7 @@ async function applyPromote(
       }
     }
 
-    await forge.addLabels(issue.number, ['rt:go']);
+    await forge.addLabels(issue.number, ['ss:go']);
     return { promoted: 1 };
   }
   return { promoted: 0 };
@@ -1548,10 +1556,10 @@ function interventionSource(by: string): 'owner' | 'external' | 'self' {
 async function mirrorUnblock(forge: LaneForge, action: Extract<SupervisorAction, { type: 'unblock' }>): Promise<boolean> {
   const issue = (await forge.listIssues()).find((row) => row.number === action.issue && row.state === 'open');
   if (!issue) return false;
-  const toRemove = ['rt:blocked', 'rt:ask'].filter((label) => issue.labels.includes(label));
-  if (!toRemove.length && issue.labels.includes('rt:go')) return false;
+  const toRemove = ['ss:blocked', 'ss:ask', 'rt:blocked', 'rt:ask'].filter((label) => issue.labels.includes(label));
+  if (!toRemove.length && issue.labels.includes('ss:go')) return false;
   if (toRemove.length) await forge.removeLabels(issue.number, toRemove);
-  if (!issue.labels.includes('rt:go')) await forge.addLabels(issue.number, ['rt:go']);
+  if (!issue.labels.includes('ss:go')) await forge.addLabels(issue.number, ['ss:go']);
   await forge.comment(issue.number, `Resolved: ${action.by}\n${action.reply}`);
   return true;
 }
@@ -1559,9 +1567,9 @@ async function mirrorUnblock(forge: LaneForge, action: Extract<SupervisorAction,
 async function mirrorBlock(forge: LaneForge, action: Extract<SupervisorAction, { type: 'block' }>): Promise<boolean> {
   const issue = (await forge.listIssues()).find((row) => row.number === action.issue && row.state === 'open');
   if (!issue) return false;
-  const toRemove = ['rt:ask', 'rt:wip', 'rt:go'].filter((label) => issue.labels.includes(label));
+  const toRemove = ['ss:ask', 'ss:wip', 'ss:go', 'rt:ask', 'rt:wip', 'rt:go'].filter((label) => issue.labels.includes(label));
   if (toRemove.length) await forge.removeLabels(issue.number, toRemove);
-  if (!issue.labels.includes('rt:blocked')) await forge.addLabels(issue.number, ['rt:blocked']);
+  if (!issue.labels.includes('ss:blocked')) await forge.addLabels(issue.number, ['ss:blocked']);
   await forge.comment(issue.number, `Resolved: ${action.by}\n${action.reply}`);
   return true;
 }

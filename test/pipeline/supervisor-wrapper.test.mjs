@@ -501,8 +501,8 @@ test('promote skips candidates with open dependencies and promotes once closed',
       [{ type: 'promote', issue: 11 }, { type: 'promote', issue: 12 }],
       { home, openForge: async () => forge },
     );
-    assert.equal(issues.find((i) => i.number === 11).labels.includes('rt:go'), false);
-    assert.equal(issues.find((i) => i.number === 12).labels.includes('rt:go'), false);
+    assert.equal(issues.find((i) => i.number === 11).labels.includes('ss:go'), false);
+    assert.equal(issues.find((i) => i.number === 12).labels.includes('ss:go'), false);
     assert.equal(first.skippedPromotes?.length, 2);
     assert.match(first.skippedPromotes[0].reason, /#11.*open dependency #10/i);
     assert.match(first.skippedPromotes[1].reason, /#12.*open dependency #10/i);
@@ -517,8 +517,8 @@ test('promote skips candidates with open dependencies and promotes once closed',
       [{ type: 'promote', issue: 11 }, { type: 'promote', issue: 12 }],
       { home, openForge: async () => forge },
     );
-    assert.equal(issues.find((i) => i.number === 11).labels.includes('rt:go'), true);
-    assert.equal(issues.find((i) => i.number === 12).labels.includes('rt:go'), true);
+    assert.equal(issues.find((i) => i.number === 11).labels.includes('ss:go'), true);
+    assert.equal(issues.find((i) => i.number === 12).labels.includes('ss:go'), true);
     assert.equal(second.skippedPromotes, undefined);
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -543,9 +543,9 @@ test('promote skips candidates with unpassed operator-run or exam prerequisites 
       [{ type: 'promote', issue: 20 }, { type: 'promote', issue: 21 }, { type: 'promote', issue: 22 }],
       { home, openForge: async () => forge },
     );
-    assert.equal(issues.find((i) => i.number === 20).labels.includes('rt:go'), false);
-    assert.equal(issues.find((i) => i.number === 21).labels.includes('rt:go'), false);
-    assert.equal(issues.find((i) => i.number === 22).labels.includes('rt:go'), true);
+    assert.equal(issues.find((i) => i.number === 20).labels.includes('ss:go'), false);
+    assert.equal(issues.find((i) => i.number === 21).labels.includes('ss:go'), false);
+    assert.equal(issues.find((i) => i.number === 22).labels.includes('ss:go'), true);
     assert.equal(first.skippedPromotes?.length, 2);
     assert.match(first.skippedPromotes[0].reason, /unpassed operator-run\/exam prerequisite/i);
     assert.match(first.skippedPromotes[1].reason, /unpassed operator-run\/exam prerequisite/i);
@@ -561,8 +561,8 @@ test('promote skips candidates with unpassed operator-run or exam prerequisites 
       [{ type: 'promote', issue: 20 }, { type: 'promote', issue: 21 }],
       { home, openForge: async () => forge },
     );
-    assert.equal(issues.find((i) => i.number === 20).labels.includes('rt:go'), true);
-    assert.equal(issues.find((i) => i.number === 21).labels.includes('rt:go'), true);
+    assert.equal(issues.find((i) => i.number === 20).labels.includes('ss:go'), true);
+    assert.equal(issues.find((i) => i.number === 21).labels.includes('ss:go'), true);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -725,7 +725,7 @@ test('executeSupervisorActions creates standalone rt:go issues and enforces MAX_
 
     const standalone = created[0];
     assert.equal(standalone.title, 'Standalone bugfix');
-    assert.deepEqual(standalone.labels, ['rt:go']);
+    assert.deepEqual(standalone.labels, ['ss:go']);
     assert.doesNotMatch(standalone.body, /^Parent:/m);
     assert.match(standalone.body, /^Files: runtime\/a\.ts$/m);
     assert.match(standalone.body, /^Acceptance: Null input does not throw\.$/m);
@@ -733,7 +733,7 @@ test('executeSupervisorActions creates standalone rt:go issues and enforces MAX_
 
     assert.equal(created[1].title, 'Child 1');
     assert.equal(created[2].title, 'Child 2');
-    assert.equal(issues.find((i) => i.number === 11).labels.includes('rt:go'), false);
+    assert.equal(issues.find((i) => i.number === 11).labels.includes('ss:go'), false);
     assert.equal(notes.length, 1);
     assert.match(notes[0], /created #99: Standalone bugfix/);
   } finally {
