@@ -41,11 +41,35 @@ import {
   resolveRunningPin,
   runPinRollback,
   supervisedStartLimitExceeded,
-  unitEntryPath,
   UPGRADE_RESTART_EXIT,
   type UpgradeForge,
   type UpgradeHooks,
 } from './upgrade.ts';
+import {
+  LAUNCHD_SUPERVISOR,
+  loadRollbackUnitTemplate,
+  loadUnitTemplate,
+  renderGlobalLaunchdPlist,
+  renderGlobalSystemdUnit,
+  renderLaunchdPlist,
+  renderSystemdUnit,
+  type GlobalServiceUnitInput,
+  type LaunchdPlistInput,
+  type UnitInput,
+} from './service-units.ts';
+
+export {
+  LAUNCHD_SUPERVISOR,
+  loadRollbackUnitTemplate,
+  loadUnitTemplate,
+  renderGlobalLaunchdPlist,
+  renderGlobalSystemdUnit,
+  renderLaunchdPlist,
+  renderSystemdUnit,
+  type GlobalServiceUnitInput,
+  type LaunchdPlistInput,
+  type UnitInput,
+};
 
 const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'systemd-unit', 'add', 'supervise', 'chat', 'supervisor', 'inbox', 'outbox']);
 
@@ -91,10 +115,7 @@ const USAGE = `usage: roundtable <command> [--workspace <path>]
 `;
 
 export const REFUSED_MARKER = 'refused';
-export const LAUNCHD_SUPERVISOR = 'launchd';
 
-const UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/roundtable.service', import.meta.url);
-const ROLLBACK_UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/roundtable-rollback.service', import.meta.url);
 const FORGE_MODULE = new URL('./forge-github.ts', import.meta.url);
 const GIT_MODULE = new URL('./git-github.ts', import.meta.url);
 
@@ -156,114 +177,6 @@ export type CliDeps = {
   abortSignal?: AbortSignal;
   onInboxServerReady?: (server: InboundWebhookServer) => void | Promise<void>;
 };
-
-type UnitInput = { workspace: string; entry: string };
-
-export type LaunchdPlistInput = { workspace: string; releasesRoot: string; nodePath?: string };
-
-export function renderSystemdUnit(input: UnitInput, template = ''): string {
-  const body = template || '';
-  const content = body
-    .replaceAll('<workspace>', input.workspace)
-    .replaceAll('<entry>', input.entry);
-  const executable = content.split('\n').filter((line) => line.trim() && !line.trimStart().startsWith('#')).join('\n');
-  if (/<[a-z-]+>/.test(executable)) throw new Error('unresolved systemd unit placeholder');
-  return content;
-}
-
-export async function loadUnitTemplate(): Promise<string> {
-  return readFile(fileURLToPath(UNIT_TEMPLATE_URL), 'utf8');
-}
-
-export async function loadRollbackUnitTemplate(): Promise<string> {
-  return readFile(fileURLToPath(ROLLBACK_UNIT_TEMPLATE_URL), 'utf8');
-}
-
-export function renderGlobalSystemdUnit(input: { releasesRoot: string; logDir: string; nodePath?: string }): string {
-  const nodePath = input.nodePath ?? process.execPath;
-  const entry = unitEntryPath(input.releasesRoot);
-  const pathValue = `${dirname(nodePath)}:/usr/bin:/bin:/usr/sbin:/sbin`;
-  const quoteArg = (value: string) => (/\s/.test(value) ? `"${value.replace(/["\\]/g, '\\$&')}"` : value);
-  const execStart = `${quoteArg(nodePath)} ${quoteArg(entry)} supervise`;
-  const content = [
-    '[Unit]',
-    'Description=Roundtable supervisor',
-    'After=network-online.target',
-    '',
-    '[Service]',
-    'Type=simple',
-    `ExecStart=${execStart}`,
-    'Restart=always',
-    'RestartSec=5',
-    'KillMode=control-group',
-    `StandardOutput=append:${join(input.logDir, 'supervisor.out.log')}`,
-    `StandardError=append:${join(input.logDir, 'supervisor.err.log')}`,
-    'Environment=ROUNDTABLE_SUPERVISOR=systemd',
-    `Environment="PATH=${pathValue}"`,
-    '',
-    '[Install]',
-    'WantedBy=default.target',
-  ].join('\n') + '\n';
-  const executable = content.split('\n').filter((line) => line.trim() && !line.trimStart().startsWith('#')).join('\n');
-  if (/<[a-z-]+>/.test(executable)) throw new Error('unresolved systemd unit placeholder');
-  return content;
-}
-
-export function renderGlobalLaunchdPlist(input: { releasesRoot: string; logDir: string; nodePath?: string }): string {
-  const nodePath = input.nodePath ?? process.execPath;
-  const entry = unitEntryPath(input.releasesRoot);
-  const args = [nodePath, entry, 'supervise'];
-  const pathValue = `${dirname(nodePath)}:/usr/bin:/bin:/usr/sbin:/sbin`;
-  const esc = (value: string) => value.replace(/[<>&]/g, (c) => `&#${c.charCodeAt(0)};`);
-  const row = (s: string) => `\t<string>${esc(s)}</string>`;
-  return [
-    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>',
-    '\t<key>Label</key>', row('io.roundtable.supervisor'),
-    '\t<key>ProgramArguments</key>', '\t<array>',
-    ...args.map((a) => `\t\t${row(a)}`),
-    '\t</array>',
-    '\t<key>StandardOutPath</key>', `\t${row(join(input.logDir, 'supervisor.out.log'))}`,
-    '\t<key>StandardErrorPath</key>', `\t${row(join(input.logDir, 'supervisor.err.log'))}`,
-    '\t<key>RunAtLoad</key>', '\t<true/>',
-    '\t<key>KeepAlive</key>',
-    '\t<dict><key>SuccessfulExit</key><false/></dict>',
-    '\t<key>ThrottleInterval</key>', '\t<integer>10</integer>',
-    '\t<key>EnvironmentVariables</key>', '\t<dict>',
-    '\t\t<key>ROUNDTABLE_SUPERVISOR</key>', '\t\t<string>launchd</string>',
-    '\t\t<key>PATH</key>', `\t\t${row(pathValue)}`,
-    '\t</dict>',
-    '</dict></plist>',
-  ].join('\n') + '\n';
-}
-
-export function renderLaunchdPlist(input: LaunchdPlistInput): string {
-  const nodePath = input.nodePath ?? process.execPath;
-  const entry = unitEntryPath(input.releasesRoot);
-  const args = [nodePath, entry, 'run', '--workspace', input.workspace];
-  const pathValue = `${dirname(nodePath)}:/usr/bin:/bin:/usr/sbin:/sbin`;
-  const logDir = join(input.workspace, '.roundtable', 'state');
-  const esc = (value: string) => value.replace(/[<>&]/g, (c) => `&#${c.charCodeAt(0)};`);
-  const row = (s: string) => `\t<string>${esc(s)}</string>`;
-  return [
-    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>',
-    '\t<key>Label</key>', row('io.roundtable.drainer'),
-    '\t<key>ProgramArguments</key>', '\t<array>',
-    ...args.map((a) => `\t\t${row(a)}`),
-    '\t</array>',
-    '\t<key>WorkingDirectory</key>', `\t${row(input.workspace)}`,
-    '\t<key>StandardOutPath</key>', `\t${row(join(logDir, 'roundtable.out.log'))}`,
-    '\t<key>StandardErrorPath</key>', `\t${row(join(logDir, 'roundtable.err.log'))}`,
-    '\t<key>RunAtLoad</key>', '\t<true/>',
-    '\t<key>KeepAlive</key>',
-    '\t<dict><key>SuccessfulExit</key><false/></dict>',
-    '\t<key>ThrottleInterval</key>', '\t<integer>720</integer>',
-    '\t<key>EnvironmentVariables</key>', '\t<dict>',
-    '\t\t<key>ROUNDTABLE_SUPERVISOR</key>', '\t\t<string>launchd</string>',
-    '\t\t<key>PATH</key>', `\t\t${row(pathValue)}`,
-    '\t</dict>',
-    '</dict></plist>',
-  ].join('\n') + '\n';
-}
 
 export function refusedMarkerPath(workspace: string): string {
   return join(workspace, '.roundtable', 'state', REFUSED_MARKER);

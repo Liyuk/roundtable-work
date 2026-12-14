@@ -1,0 +1,144 @@
+/** Pure launchd plist and systemd unit rendering and placeholder-validation helpers. */
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { unitEntryPath } from './upgrade.ts';
+
+export const LAUNCHD_SUPERVISOR = 'launchd';
+
+const UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/roundtable.service', import.meta.url);
+const ROLLBACK_UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/roundtable-rollback.service', import.meta.url);
+
+export type UnitInput = { workspace: string; entry: string };
+
+export type LaunchdPlistInput = { workspace: string; releasesRoot: string; nodePath?: string };
+
+export type GlobalServiceUnitInput = { releasesRoot: string; logDir: string; nodePath?: string };
+
+function assertNoUnresolvedPlaceholders(content: string): void {
+  const executable = content
+    .split('\n')
+    .filter((line) => line.trim() && !line.trimStart().startsWith('#'))
+    .join('\n');
+  if (/<[a-z-]+>/.test(executable)) throw new Error('unresolved systemd unit placeholder');
+}
+
+function defaultServicePath(nodePath: string): string {
+  return `${dirname(nodePath)}:/usr/bin:/bin:/usr/sbin:/sbin`;
+}
+
+function escapeXml(value: string): string {
+  return value.replace(/[<>&]/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+function renderLaunchdPlistXml(options: {
+  label: string;
+  args: string[];
+  workingDirectory?: string;
+  stdoutPath: string;
+  stderrPath: string;
+  throttleInterval: number;
+  pathValue: string;
+}): string {
+  const row = (s: string) => `\t<string>${escapeXml(s)}</string>`;
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>',
+    '\t<key>Label</key>', row(options.label),
+    '\t<key>ProgramArguments</key>', '\t<array>',
+    ...options.args.map((a) => `\t\t${row(a)}`),
+    '\t</array>',
+    ...(options.workingDirectory ? ['\t<key>WorkingDirectory</key>', `\t${row(options.workingDirectory)}`] : []),
+    '\t<key>StandardOutPath</key>', `\t${row(options.stdoutPath)}`,
+    '\t<key>StandardErrorPath</key>', `\t${row(options.stderrPath)}`,
+    '\t<key>RunAtLoad</key>', '\t<true/>',
+    '\t<key>KeepAlive</key>',
+    '\t<dict><key>SuccessfulExit</key><false/></dict>',
+    '\t<key>ThrottleInterval</key>', `\t<integer>${options.throttleInterval}</integer>`,
+    '\t<key>EnvironmentVariables</key>', '\t<dict>',
+    `\t\t<key>ROUNDTABLE_SUPERVISOR</key>`, `\t\t<string>${LAUNCHD_SUPERVISOR}</string>`,
+    '\t\t<key>PATH</key>', `\t\t${row(options.pathValue)}`,
+    '\t</dict>',
+    '</dict></plist>',
+  ].join('\n') + '\n';
+}
+
+/** Render a workspace systemd unit from a template and verify no unresolved placeholders remain. */
+export function renderSystemdUnit(input: UnitInput, template = ''): string {
+  const body = template || '';
+  const content = body
+    .replaceAll('<workspace>', input.workspace)
+    .replaceAll('<entry>', input.entry);
+  assertNoUnresolvedPlaceholders(content);
+  return content;
+}
+
+/** Load the shipped systemd user unit template. */
+export async function loadUnitTemplate(): Promise<string> {
+  return readFile(fileURLToPath(UNIT_TEMPLATE_URL), 'utf8');
+}
+
+/** Load the shipped systemd rollback unit template. */
+export async function loadRollbackUnitTemplate(): Promise<string> {
+  return readFile(fileURLToPath(ROLLBACK_UNIT_TEMPLATE_URL), 'utf8');
+}
+
+/** Render the global machine supervisor systemd --user unit. */
+export function renderGlobalSystemdUnit(input: GlobalServiceUnitInput): string {
+  const nodePath = input.nodePath ?? process.execPath;
+  const entry = unitEntryPath(input.releasesRoot);
+  const pathValue = defaultServicePath(nodePath);
+  const quoteArg = (value: string) => (/\s/.test(value) ? `"${value.replace(/["\\]/g, '\\$&')}"` : value);
+  const execStart = `${quoteArg(nodePath)} ${quoteArg(entry)} supervise`;
+  const content = [
+    '[Unit]',
+    'Description=Roundtable supervisor',
+    'After=network-online.target',
+    '',
+    '[Service]',
+    'Type=simple',
+    `ExecStart=${execStart}`,
+    'Restart=always',
+    'RestartSec=5',
+    'KillMode=control-group',
+    `StandardOutput=append:${join(input.logDir, 'supervisor.out.log')}`,
+    `StandardError=append:${join(input.logDir, 'supervisor.err.log')}`,
+    'Environment=ROUNDTABLE_SUPERVISOR=systemd',
+    `Environment="PATH=${pathValue}"`,
+    '',
+    '[Install]',
+    'WantedBy=default.target',
+  ].join('\n') + '\n';
+  assertNoUnresolvedPlaceholders(content);
+  return content;
+}
+
+/** Render the global machine supervisor LaunchAgent plist. */
+export function renderGlobalLaunchdPlist(input: GlobalServiceUnitInput): string {
+  const nodePath = input.nodePath ?? process.execPath;
+  const entry = unitEntryPath(input.releasesRoot);
+  return renderLaunchdPlistXml({
+    label: 'io.roundtable.supervisor',
+    args: [nodePath, entry, 'supervise'],
+    stdoutPath: join(input.logDir, 'supervisor.out.log'),
+    stderrPath: join(input.logDir, 'supervisor.err.log'),
+    throttleInterval: 10,
+    pathValue: defaultServicePath(nodePath),
+  });
+}
+
+/** Render the per-workspace LaunchAgent plist. */
+export function renderLaunchdPlist(input: LaunchdPlistInput): string {
+  const nodePath = input.nodePath ?? process.execPath;
+  const entry = unitEntryPath(input.releasesRoot);
+  const logDir = join(input.workspace, '.roundtable', 'state');
+  return renderLaunchdPlistXml({
+    label: 'io.roundtable.drainer',
+    args: [nodePath, entry, 'run', '--workspace', input.workspace],
+    workingDirectory: input.workspace,
+    stdoutPath: join(logDir, 'roundtable.out.log'),
+    stderrPath: join(logDir, 'roundtable.err.log'),
+    throttleInterval: 720,
+    pathValue: defaultServicePath(nodePath),
+  });
+}
