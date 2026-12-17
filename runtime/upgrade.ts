@@ -9,7 +9,7 @@ import { runJournalStep, type Settings } from './pipeline.ts';
 import type { ProcessSpawn } from './types.ts';
 import { existsSync } from 'node:fs';
 
-export const PACKAGE_BIN = 'bin/roundtable.ts';
+export const PACKAGE_BIN = 'bin/solosteward.ts';
 export const CURRENT_LINK = 'current';
 export const UPGRADE_RESTART_EXIT = 75;
 export const STARTS_JOURNAL = 'starts.jsonl';

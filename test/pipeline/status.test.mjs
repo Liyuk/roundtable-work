@@ -271,7 +271,7 @@ test('roundtable status uses the real scorer on fixture journals', async (t) => 
 
   const lines = [];
   const code = await main(['status', '--workspace', layout.workspace], {
-    entryPath: join(repoRoot, 'bin/roundtable.ts'),
+    entryPath: join(repoRoot, 'bin/solosteward.ts'),
     stdout: { write: (text) => { lines.push(text); } },
   });
   assert.equal(code, 0);
