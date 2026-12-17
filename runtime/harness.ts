@@ -347,9 +347,9 @@ export function splitCommand(template: string, vars: Record<string, string>): st
   return args.filter((part) => part !== '');
 }
 
-type Collected = { code: number; stdout: string; stderr: string };
+export type Collected = { code: number; stdout: string; stderr: string };
 
-function collect(spawn: ProcessSpawn, command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv }, timeoutSec: number): Promise<Collected> {
+export function collect(spawn: ProcessSpawn, command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv }, timeoutSec: number): Promise<Collected> {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -368,7 +368,7 @@ function collect(spawn: ProcessSpawn, command: string, args: string[], options: 
       return;
     }
     const timer = setTimeout(() => {
-      stderr += '\nroundtable: harness timed out';
+      stderr += '\nsolosteward: harness timed out';
       try { child.kill('SIGKILL'); } catch { /* already gone */ }
       finish(124);
     }, Math.max(1, timeoutSec) * 1000);
