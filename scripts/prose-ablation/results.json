@@ -349,6 +349,7 @@
         "docs/supervisor.md"
       ],
       "reintroducedFiles": [
+        ".github/PULL_REQUEST_TEMPLATE.md",
         "CONTRIBUTING.md"
       ]
     },

@@ -196,8 +196,14 @@ export async function clearRefusedMarker(workspace: string): Promise<void> {
   }
 }
 
+function readEnvString(env: NodeJS.ProcessEnv, primary: string, fallback: string): string {
+  const primaryVal = typeof env[primary] === 'string' ? env[primary].trim() : '';
+  if (primaryVal) return primaryVal;
+  return typeof env[fallback] === 'string' ? env[fallback].trim() : '';
+}
+
 export async function finishConfigRefusal(workspace: string, env: NodeJS.ProcessEnv, reason: string): Promise<number> {
-  if (env.ROUNDTABLE_SUPERVISOR === LAUNCHD_SUPERVISOR) {
+  if (readEnvString(env, 'SOLOSTEWARD_SUPERVISOR', 'ROUNDTABLE_SUPERVISOR') === LAUNCHD_SUPERVISOR) {
     await writeRefusedMarker(workspace, reason);
   }
   return CONFIG_REFUSAL;
@@ -1258,7 +1264,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         }
         const rawSecret = parsed.values.secret;
         const sharedSecret = (rawSecret === undefined || rawSecret === 'env'
-          ? env.ROUNDTABLE_INBOX_SECRET
+          ? readEnvString(env, 'SOLOSTEWARD_INBOX_SECRET', 'ROUNDTABLE_INBOX_SECRET')
           : rawSecret)?.trim() || undefined;
 
         const { startInboundWebhookServer } = await import('./inbox-ingest.ts');
@@ -1548,7 +1554,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     },
     async run() {
       const workspace = await resolveWorkspace(cwd, workspaceFlag);
-      if (env.ROUNDTABLE_SUPERVISOR === LAUNCHD_SUPERVISOR) {
+      if (readEnvString(env, 'SOLOSTEWARD_SUPERVISOR', 'ROUNDTABLE_SUPERVISOR') === LAUNCHD_SUPERVISOR) {
         const starts = await recordSupervisedStart(workspace);
         if (supervisedStartLimitExceeded(starts)) {
           const releasesRoot = releasesRootForEntry(entryPath);

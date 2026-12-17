@@ -326,7 +326,7 @@ export type UpgradeRunDeps = {
 
 function upgradeFailureBody(sha: string, step: string, detail: string): string {
   return [
-    'Roundtable pin upgrade failed checks and the candidate was removed.',
+    'SoloSteward pin upgrade failed checks and the candidate was removed.',
     `Candidate: ${sha}`,
     `Step: ${step}`,
     detail.trim(),
@@ -375,7 +375,7 @@ export async function runUpgradeOneShot(deps: UpgradeRunDeps): Promise<'upgraded
       }
       const message = err instanceof Error ? err.message : String(err);
       await deps.forge.createIssue({
-        title: 'Roundtable pin upgrade refused',
+        title: 'SoloSteward pin upgrade refused',
         body: upgradeFailureBody(head, failureStep(message), message),
         labels: ['type:bug', 'ss:self'],
       });
@@ -407,7 +407,7 @@ export async function runPinRollback(deps: RollbackDeps): Promise<boolean> {
     await swapCurrentSymlink(deps.releasesRoot, previous);
     if (deps.forge) {
       await deps.forge.createIssue({
-        title: 'Roundtable pin rolled back after restart budget',
+        title: 'SoloSteward pin rolled back after restart budget',
         body: [
           'The upgraded pin exhausted the unit start limit.',
           `Failed pin: ${deps.failedSha}`,
