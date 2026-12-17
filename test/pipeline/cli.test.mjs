@@ -81,7 +81,7 @@ test('unknown command prints v2 usage and exits non-zero without legacy fallback
   assert.equal(code, 2);
   const output = err.join('');
   assert.match(output, /roundtable: unknown command: unknown-legacy-command/);
-  assert.match(output, /usage: roundtable <command>/);
+  assert.match(output, /usage: solosteward <command>/);
 });
 
 test('rendered systemd unit uses on-failure restart, hourly burst of five, and skips exit 78', async () => {
@@ -391,7 +391,7 @@ test('status prints version, last journal record, and counters without spawning 
 test('node runs the package bin and prints v2 usage', () => {
   const r = spawnSync(process.execPath, [BIN], { encoding: 'utf8' });
   assert.equal(r.status, 2);
-  assert.match(r.stderr, /usage: roundtable/);
+  assert.match(r.stderr, /usage: solosteward/);
   assert.match(r.stderr, /\binit\b/);
   assert.match(r.stderr, /\bdoctor\b/);
   assert.match(r.stderr, /\brun\b/);
