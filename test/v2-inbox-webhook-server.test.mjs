@@ -186,7 +186,50 @@ test('startInboundWebhookServer enforces shared auth via Authorization header or
     assert.equal(okHeader.status, 200);
     assert.equal((await okHeader.json()).ok, true);
 
-    assert.equal(openSupervisorInbox(home).list({ kind: 'message' }).length, 2);
+    const okSolostewardHeader = await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-solosteward-secret': sharedKey },
+      body: JSON.stringify({ channel: 'telegram', sender: 'bob', externalId: 'tg-3', text: 'via solosteward header' }),
+    });
+    assert.equal(okSolostewardHeader.status, 200);
+    assert.equal((await okSolostewardHeader.json()).ok, true);
+
+    const preferValidSolosteward = await fetch(server.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-solosteward-secret': sharedKey,
+        'x-roundtable-secret': wrongKey,
+      },
+      body: JSON.stringify({ channel: 'telegram', sender: 'bob', externalId: 'tg-4', text: 'prefer solosteward' }),
+    });
+    assert.equal(preferValidSolosteward.status, 200);
+    assert.equal((await preferValidSolosteward.json()).ok, true);
+
+    const preferWrongSolosteward = await fetch(server.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-solosteward-secret': wrongKey,
+        'x-roundtable-secret': sharedKey,
+      },
+      body: payload,
+    });
+    assert.equal(preferWrongSolosteward.status, 401);
+
+    const fallbackWhenBlank = await fetch(server.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-solosteward-secret': '   ',
+        'x-roundtable-secret': sharedKey,
+      },
+      body: JSON.stringify({ channel: 'telegram', sender: 'bob', externalId: 'tg-5', text: 'fallback from blank' }),
+    });
+    assert.equal(fallbackWhenBlank.status, 200);
+    assert.equal((await fallbackWhenBlank.json()).ok, true);
+
+    assert.equal(openSupervisorInbox(home).list({ kind: 'message' }).length, 5);
   } finally {
     await server.close();
     rmSync(home, { recursive: true, force: true });
@@ -307,6 +350,69 @@ test('CLI roundtable inbox serve supports --secret, ROUNDTABLE_INBOX_SECRET env 
     assert.equal(code, 0);
     assert.equal(stderr.text(), '');
     assert.match(stdout.text(), /roundtable inbox: listening on http:\/\/127\.0\.0\.1:\d+/);
+    assert.equal(openSupervisorInbox(home).list({ kind: 'message' }).length, 1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('CLI inbox serve prefers SOLOSTEWARD_INBOX_SECRET over ROUNDTABLE_INBOX_SECRET', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'ss-inbox-cli-'));
+  try {
+    const stdout = captureStream();
+    const stderr = captureStream();
+    const controller = new AbortController();
+    const primaryKey = ['ss', 'primary', 'secret'].join('-');
+    const legacyKey = ['rt', 'legacy', 'secret'].join('-');
+    const code = await main(['inbox', 'serve', '--host', '127.0.0.1'], {
+      home,
+      env: {
+        ...process.env,
+        SOLOSTEWARD_INBOX_SECRET: primaryKey,
+        ROUNDTABLE_INBOX_SECRET: legacyKey,
+      },
+      stdout: stdout.stream,
+      stderr: stderr.stream,
+      abortSignal: controller.signal,
+      onInboxServerReady: async (srv) => {
+        try {
+          const legacyAttempt = await fetch(srv.url, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `${AUTH_SCHEME} ${legacyKey}`,
+            },
+            body: JSON.stringify({
+              channel: 'feishu',
+              sender: 'owner',
+              externalId: 'cli-legacy',
+              text: 'should be rejected',
+            }),
+          });
+          assert.equal(legacyAttempt.status, 401);
+
+          const primaryAttempt = await fetch(srv.url, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `${AUTH_SCHEME} ${primaryKey}`,
+            },
+            body: JSON.stringify({
+              channel: 'feishu',
+              sender: 'owner',
+              externalId: 'cli-primary',
+              text: 'from primary secret',
+            }),
+          });
+          assert.equal(primaryAttempt.status, 200);
+          assert.equal((await primaryAttempt.json()).ok, true);
+        } finally {
+          controller.abort();
+        }
+      },
+    });
+    assert.equal(code, 0);
+    assert.equal(stderr.text(), '');
     assert.equal(openSupervisorInbox(home).list({ kind: 'message' }).length, 1);
   } finally {
     rmSync(home, { recursive: true, force: true });

@@ -509,3 +509,44 @@ process.exit(1);
     /Resource not accessible by integration/,
   );
 });
+
+test('git commitAll uses solosteward author name and email', async (t) => {
+  const { workspace, gitLog, parentEnv } = await workspaceWithBareRemote(t, { ghBody: baseFakeGh() });
+  const gitClient = await createGitClient({ workspace, env: parentEnv });
+  const wt = await gitClient.ensureWorktree(1186, 'rt/1186');
+  writeFileSync(join(wt, 'change.txt'), 'hello\n');
+  const sha = await gitClient.commitAll(wt, 'test commit');
+  assert.match(sha, /^[0-9a-f]{40}$/);
+  const commitCall = readLog(gitLog).find((args) => args.includes('commit'));
+  assert.ok(commitCall);
+  assert.ok(commitCall.includes('user.email=solosteward@invalid'));
+  assert.ok(commitCall.includes('user.name=solosteward'));
+  const author = execFileSync(GIT, ['-C', wt, 'log', '-1', '--format=%an <%ae>'], { encoding: 'utf8' }).trim();
+  assert.equal(author, 'solosteward <solosteward@invalid>');
+});
+
+test('forge prepareRevertBranch uses solosteward author name and email', async (t) => {
+  const { workspace, bare, gitLog, parentEnv, ghPath } = await workspaceWithBareRemote(t, { ghBody: baseFakeGh() });
+  writeFileSync(join(workspace, 'revert-me.txt'), 'content\n');
+  git(['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-C', workspace, 'add', 'revert-me.txt'], workspace);
+  git(['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-C', workspace, 'commit', '-q', '-m', 'add file'], workspace);
+  const mergeSha = execFileSync(GIT, ['-C', workspace, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  git(['-C', workspace, 'push', '-q', 'origin', 'main'], workspace);
+
+  const forge = await createForgeClient({ workspace, gh: ghPath, env: parentEnv });
+  const { branch, headSha } = await forge.prepareRevertBranch(mergeSha);
+  assert.match(headSha, /^[0-9a-f]{40}$/);
+
+  const revertCall = readLog(gitLog).find((args) => args.includes('revert'));
+  assert.ok(revertCall);
+  assert.ok(revertCall.includes('user.email=solosteward@invalid'));
+  assert.ok(revertCall.includes('user.name=solosteward'));
+
+  const pushCall = readLog(gitLog).find((args) => args.includes('push') && args.includes(`HEAD:refs/heads/${branch}`));
+  assert.ok(pushCall);
+  assert.ok(pushCall.includes('user.email=solosteward@invalid'));
+  assert.ok(pushCall.includes('user.name=solosteward'));
+
+  const author = execFileSync(GIT, ['-C', bare, 'log', '-1', '--format=%an <%ae>', headSha], { encoding: 'utf8' }).trim();
+  assert.equal(author, 'solosteward <solosteward@invalid>');
+});

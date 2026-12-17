@@ -177,6 +177,8 @@ test('a bad candidate leaves the pointer, is removed, and one issue is posted', 
   assert.equal(await readActiveSha(layout.releases), 'aaa1111');
   assert.equal(readlinkSync(join(layout.releases, CURRENT_LINK)), beforeLink);
   assert.equal(state.issues.length, 1);
+  assert.equal(state.issues[0].title, 'SoloSteward pin upgrade refused');
+  assert.match(state.issues[0].body, /^SoloSteward pin upgrade failed checks and the candidate was removed\./);
   assert.match(state.issues[0].body, /doctor/i);
   assert.deepEqual(state.issues[0].labels, ['type:bug', 'ss:self']);
   assert.equal(state.removed.length, 1);
@@ -199,7 +201,7 @@ test('exhausting the start limit on the new pin restores the previous pin and po
   assert.equal(await readActiveSha(layout.releases), 'good8888');
   assert.equal(readlinkSync(join(layout.releases, CURRENT_LINK)), 'good8888');
   assert.equal(state.issues.length, 1);
-  assert.match(state.issues[0].title, /rolled back/i);
+  assert.equal(state.issues[0].title, 'SoloSteward pin rolled back after restart budget');
   assert.deepEqual(state.issues[0].labels, ['type:bug', 'ss:self']);
 
   const again = await runPinRollback({

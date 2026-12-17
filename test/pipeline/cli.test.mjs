@@ -80,8 +80,8 @@ test('unknown command prints v2 usage and exits non-zero without legacy fallback
   });
   assert.equal(code, 2);
   const output = err.join('');
-  assert.match(output, /roundtable: unknown command: unknown-legacy-command/);
-  assert.match(output, /usage: roundtable <command>/);
+  assert.match(output, /solosteward: unknown command: unknown-legacy-command/);
+  assert.match(output, /usage: solosteward <command>/);
 });
 
 test('rendered systemd unit uses on-failure restart, hourly burst of five, and skips exit 78', async () => {
@@ -392,7 +392,7 @@ test('status prints version, last journal record, and counters without spawning 
 test('node runs the package bin and prints v2 usage', () => {
   const r = spawnSync(process.execPath, [BIN], { encoding: 'utf8' });
   assert.equal(r.status, 2);
-  assert.match(r.stderr, /usage: roundtable/);
+  assert.match(r.stderr, /usage: solosteward/);
   assert.match(r.stderr, /\binit\b/);
   assert.match(r.stderr, /\bdoctor\b/);
   assert.match(r.stderr, /\brun\b/);
@@ -624,4 +624,76 @@ test('chat --history prints transcript entries in chronological order with local
   }), 0);
   assert.equal(aliasOut.join(''), out.join(''));
   assert.equal(spawnCalls.length, 0);
+});
+
+test('SOLOSTEWARD_SUPERVISOR=launchd writes refused marker and run start, and SOLOSTEWARD_SUPERVISOR overrides ROUNDTABLE_SUPERVISOR', async (t) => {
+  const layout1 = pinLayout(t);
+  writeFileSync(
+    join(layout1.workspace, '.roundtable', 'settings.json'),
+    JSON.stringify({ ...VALID_SETTINGS, e2e: { command: '', timeoutMs: 600000, checkName: 'e2e' } }),
+  );
+  const doctorCode = await main(['doctor', '--workspace', layout1.workspace], {
+    entryPath: layout1.entryPath,
+    env: {
+      ...process.env,
+      SOLOSTEWARD_SUPERVISOR: 'launchd',
+      PATH: `${layout1.pathEntries.join(':')}:${process.env.PATH}`,
+    },
+    stderr: { write: () => {} },
+  });
+  assert.equal(doctorCode, CONFIG_REFUSAL);
+  assert.match(readFileSync(refusedMarkerPath(layout1.workspace), 'utf8'), /empty end-to-end command/);
+
+  const runCode = await main(['run', '--workspace', layout1.workspace], {
+    entryPath: layout1.entryPath,
+    env: {
+      ...process.env,
+      SOLOSTEWARD_SUPERVISOR: 'launchd',
+      PATH: `${layout1.pathEntries.join(':')}:${process.env.PATH}`,
+    },
+    resolveProductionClients: async () => {
+      throw new Error('context build failed');
+    },
+    stderr: { write: () => {} },
+  });
+  assert.equal(runCode, 1);
+  assert.equal(
+    readFileSync(join(layout1.workspace, '.roundtable', 'state', 'starts.jsonl'), 'utf8').trim().split('\n').length,
+    1,
+  );
+
+  // When both are set, SOLOSTEWARD_SUPERVISOR takes precedence over ROUNDTABLE_SUPERVISOR.
+  const layout2 = pinLayout(t);
+  writeFileSync(
+    join(layout2.workspace, '.roundtable', 'settings.json'),
+    JSON.stringify({ ...VALID_SETTINGS, e2e: { command: '', timeoutMs: 600000, checkName: 'e2e' } }),
+  );
+  const overrideDoctorCode = await main(['doctor', '--workspace', layout2.workspace], {
+    entryPath: layout2.entryPath,
+    env: {
+      ...process.env,
+      SOLOSTEWARD_SUPERVISOR: 'systemd',
+      ROUNDTABLE_SUPERVISOR: 'launchd',
+      PATH: `${layout2.pathEntries.join(':')}:${process.env.PATH}`,
+    },
+    stderr: { write: () => {} },
+  });
+  assert.equal(overrideDoctorCode, CONFIG_REFUSAL);
+  assert.equal(existsSync(refusedMarkerPath(layout2.workspace)), false);
+
+  const overrideRunCode = await main(['run', '--workspace', layout2.workspace], {
+    entryPath: layout2.entryPath,
+    env: {
+      ...process.env,
+      SOLOSTEWARD_SUPERVISOR: 'systemd',
+      ROUNDTABLE_SUPERVISOR: 'launchd',
+      PATH: `${layout2.pathEntries.join(':')}:${process.env.PATH}`,
+    },
+    resolveProductionClients: async () => {
+      throw new Error('context build failed');
+    },
+    stderr: { write: () => {} },
+  });
+  assert.equal(overrideRunCode, 1);
+  assert.equal(existsSync(join(layout2.workspace, '.roundtable', 'state', 'starts.jsonl')), false);
 });

@@ -362,7 +362,7 @@ test('loadWebhookAdapters and createDefaultOutboxSink support per-supervisor out
     await betaAdapters.feishu.send({ id: '6', channel: 'feishu', kind: 'notify', payload: {}, status: 'pending', attempts: 0, createdAt: '2026-12-10T00:00:00.000Z' });
     assert.deepEqual(calls.map((c) => c.url), ['https://base.example/default', 'https://base.example/feishu']);
 
-    // ROUNDTABLE_WEBHOOK_URL env still overrides default channel.
+    // ROUNDTABLE_WEBHOOK_URL env still overrides default channel as fallback.
     calls.length = 0;
     const envAdapters = await loadWebhookAdapters(
       home,
@@ -371,6 +371,32 @@ test('loadWebhookAdapters and createDefaultOutboxSink support per-supervisor out
     );
     await envAdapters.default.send({ id: '7', channel: 'default', kind: 'notify', payload: {}, status: 'pending', attempts: 0, createdAt: '2026-12-10T00:00:00.000Z' });
     assert.deepEqual(calls.map((c) => c.url), ['https://env.example/override']);
+
+    // SOLOSTEWARD_WEBHOOK_URL takes precedence over ROUNDTABLE_WEBHOOK_URL.
+    calls.length = 0;
+    const preferredEnvAdapters = await loadWebhookAdapters(
+      home,
+      {
+        SOLOSTEWARD_WEBHOOK_URL: 'https://solosteward.example/override',
+        ROUNDTABLE_WEBHOOK_URL: 'https://env.example/override',
+      },
+      { supervisor: 'alpha', fetch: fakeFetch },
+    );
+    await preferredEnvAdapters.default.send({ id: '8', channel: 'default', kind: 'notify', payload: {}, status: 'pending', attempts: 0, createdAt: '2026-12-10T00:00:00.000Z' });
+    assert.deepEqual(calls.map((c) => c.url), ['https://solosteward.example/override']);
+
+    // Blank SOLOSTEWARD_WEBHOOK_URL falls back to ROUNDTABLE_WEBHOOK_URL.
+    calls.length = 0;
+    const fallbackEnvAdapters = await loadWebhookAdapters(
+      home,
+      {
+        SOLOSTEWARD_WEBHOOK_URL: '   ',
+        ROUNDTABLE_WEBHOOK_URL: 'https://env.example/fallback',
+      },
+      { supervisor: 'alpha', fetch: fakeFetch },
+    );
+    await fallbackEnvAdapters.default.send({ id: '9', channel: 'default', kind: 'notify', payload: {}, status: 'pending', attempts: 0, createdAt: '2026-12-10T00:00:00.000Z' });
+    assert.deepEqual(calls.map((c) => c.url), ['https://env.example/fallback']);
 
     // createDefaultOutboxSink routes to isolated supervisor outbox and merged adapters.
     calls.length = 0;

@@ -113,7 +113,7 @@ export type PollContext = PollHook & {
 };
 
 const REFUSE_MISSING_TEST =
-  'Roundtable refused this issue: the body must include a `Test:` line with a repository-relative test path.';
+  'SoloSteward refused this issue: the body must include a `Test:` line with a repository-relative test path.';
 
 export function issueLabels(issue: ForgeIssue): string[] {
   return issue.labels.map((label) => (typeof label === 'string' ? label : String(label)));

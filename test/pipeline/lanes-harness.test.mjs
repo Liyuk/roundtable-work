@@ -9,6 +9,7 @@ import { formatAsk, parseAsk, postAsk, settleAsks } from '../../runtime/ask.ts';
 import { createForgeClient } from '../../runtime/forge-github.ts';
 import { assertLanePush, createGitClient } from '../../runtime/git-github.ts';
 import {
+  collect,
   createHarness,
   parseAgyUsage,
   quotaDecision,
@@ -351,32 +352,38 @@ test('an ask times out to the default and a split files linked children', async 
 });
 
 test('a pin that fails its start budget rolls back and reports the merged issue', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'rt-pin-home-'));
-  const releases = join(home, 'releases');
-  mkdirSync(join(releases, 'bbbb', 'bin'), { recursive: true });
-  writeFileSync(join(releases, 'bbbb', 'bin', 'roundtable.ts'), '#!/usr/bin/env node\n');
-  await writePreviousSha(releases, 'aaaa');
-  await writeActiveSha(releases, 'bbbb');
-  await writePendingPin(home, { sha: 'bbbb', slug: 'acme__widget', issue: 11 });
-  const startsAt = join(home, '.solosteward', 'supervisor-starts');
-  for (let i = 0; i < 5; i += 1) await recordSupervisedStart(startsAt);
-  const seen = [];
-  const code = await supervise({
-    home,
-    env: { ...process.env, ROUNDTABLE_SUPERVISOR: 'launchd' },
-    entryPath: join(releases, 'bbbb', 'bin', 'roundtable.ts'),
-    releasesRoot: releases,
-    once: true,
-    upgradeForge: {
-      async defaultBranchHead() { return 'aaaa'; },
-      async createIssue() { return { number: 99 }; },
-    },
-    onRollback: async (pending) => { seen.push(pending); },
-  });
-  assert.equal(code, UPGRADE_RESTART_EXIT);
-  assert.equal(seen[0].issue, 11);
-  assert.equal(await readActiveSha(releases), 'aaaa');
-  rmSync(home, { recursive: true, force: true });
+  for (const supervisorEnv of ['ROUNDTABLE_SUPERVISOR', 'SOLOSTEWARD_SUPERVISOR']) {
+    const home = mkdtempSync(join(tmpdir(), 'rt-pin-home-'));
+    const releases = join(home, 'releases');
+    mkdirSync(join(releases, 'bbbb', 'bin'), { recursive: true });
+    writeFileSync(join(releases, 'bbbb', 'bin', 'roundtable.ts'), '#!/usr/bin/env node\n');
+    await writePreviousSha(releases, 'aaaa');
+    await writeActiveSha(releases, 'bbbb');
+    await writePendingPin(home, { sha: 'bbbb', slug: 'acme__widget', issue: 11 });
+    const startsAt = join(home, '.solosteward', 'supervisor-starts');
+    for (let i = 0; i < 5; i += 1) await recordSupervisedStart(startsAt);
+    const seen = [];
+    const env = { ...process.env };
+    delete env.ROUNDTABLE_SUPERVISOR;
+    delete env.SOLOSTEWARD_SUPERVISOR;
+    env[supervisorEnv] = 'launchd';
+    const code = await supervise({
+      home,
+      env,
+      entryPath: join(releases, 'bbbb', 'bin', 'roundtable.ts'),
+      releasesRoot: releases,
+      once: true,
+      upgradeForge: {
+        async defaultBranchHead() { return 'aaaa'; },
+        async createIssue() { return { number: 99 }; },
+      },
+      onRollback: async (pending) => { seen.push(pending); },
+    });
+    assert.equal(code, UPGRADE_RESTART_EXIT);
+    assert.equal(seen[0].issue, 11);
+    assert.equal(await readActiveSha(releases), 'aaaa');
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 function makeHarnessConfig(overrides = {}) {
@@ -1178,4 +1185,19 @@ test('postAsk, settleAsks, and splitOpenRequirements handle ss:* labels and igno
   assert.equal(filed, 1);
   assert.equal(parent.labels.includes('ss:go'), false);
   assert.equal(created[0].labels.includes('ss:go'), true);
+});
+
+test('collect appends solosteward timeout prefix to stderr on harness timeout', async () => {
+  let killedWith = null;
+  const spawn = () => ({
+    stdout: { on() {} },
+    stderr: { on() {} },
+    on() {},
+    kill(signal) { killedWith = signal; },
+  });
+  const collected = await collect(spawn, 'fake-cli', [], {}, 1);
+  assert.equal(collected.code, 124);
+  assert.equal(killedWith, 'SIGKILL');
+  assert.ok(collected.stderr.includes('\nsolosteward: harness timed out'));
+  assert.equal(collected.stderr.includes('roundtable: harness timed out'), false);
 });
