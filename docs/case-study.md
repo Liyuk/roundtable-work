@@ -2,11 +2,59 @@
 
 > Legacy note: SoloSteward was previously named Roundtable (`roundtable-work`). The legacy v0.2 line is preserved on the `release/roundtable-v0.2` branch. The `460c8a7` snapshot below was measured prior to the SoloSteward rebrand using the legacy `~/.roundtable` state directory; current SoloSteward installs use `~/.solosteward`, `.solosteward.yml`, `ss:*` labels, and `ss/<N>` branches.
 
-Measured on **2026-12-14** against commit `460c8a7` (`Liyuk/roundtable-work`, legacy `release/roundtable-v0.2` era) using `rt-bench --summary --state-dir ~/.roundtable/projects/Liyuk__roundtable-work/state` (now `~/.solosteward/projects/<owner>__<repo>/state` in SoloSteward) after symlink fix `#1111` and the `#1111`–`#1116` batch merged. Every figure in this document comes verbatim from that live measurement, the corresponding project ledger snapshot, or verified repository and pull-request metadata. Unmeasurable metrics are reported as `n/m` (level `0`), never filled with zeros or estimates.
+Measured on **2026-12-17** using `rt-bench --summary --state-dir ~/.solosteward/projects/Liyuk__solosteward/state` (live SoloSteward project state), and compared against the **2026-11-16** baseline (`U0 L1 I1 D2`) in [autonomy-benchmark.md](autonomy-benchmark.md) and the **2026-12-14** pre-rebrand snapshot (`460c8a7`). Unmeasurable metrics are reported as `n/m` (level `0`), never filled with zeros or estimates.
 
 Benchmark specification: [autonomy-benchmark.md](autonomy-benchmark.md). Follow-up ledger-writer issue: [#1055](https://github.com/Liyuk/roundtable-work/issues/1055).
 
-## 1. Benchmark snapshot (`460c8a7`, 2026-12-14)
+## 1. Live snapshot (2026-12-17)
+
+Observed `rt-bench --summary --state-dir ~/.solosteward/projects/Liyuk__solosteward/state` output on **2026-12-17**:
+
+| Dim | Sub-metric | Current value | Level | Level-5 target |
+|---|---|---|---|---|
+| U | U1 MTBI | 120.1 h | 5 | ≥72 h |
+| U | U2 longest streak | 63.5 h | 4 | ≥72 h |
+| U | U3 manual starts | 0 | 5 | 0 |
+| U | U4 freeze self-recovery | 100.0% | 4 | 100% |
+| U | U5 lost stages | 2 | 3 | 0 |
+| U | U6 self-ledger slices | 4/7 | 2 | 7/7 |
+| L | L1 days with self merge | 0/7 | 0 | 7/7 |
+| L | L2 self acceptance | n/m | 0 | ≥80% |
+| L | L3 self share of merges | 0.0% | 0 | ≥40% |
+| L | L4 external issues/day | 19.1 | 0 | ≤3/week |
+| L | L5 idle hours | 47.9 h | 0 | ≤1 h |
+| L | L6 self targets weakest | n/m | 0 | 100%, cohort ≥5 |
+| L | L7 self completion | n/m | 0 | ≥80%, cohort ≥5 |
+| L | L8 invalid/duplicate rate | n/m | 0 | 0%, cohort ≥5 |
+| I | I1 PR-shipped changes | n/m | 0 | 100% |
+| I | I2 hand patches | n/m | 0 | 0 |
+| I | I3 repeat-failure closure | n/m | 0 | 100% |
+| I | I4 measured changes | n/m | 0 | 100% |
+| I | I5 first-pass rate | n/m | 0 | ≥0.95 |
+| D | D1 decision interventions | 1 | 4 | 0 |
+| D | D2 longest owner wait | 59.3 h | 1 | ≤4 h |
+| D | D3 self-settled | 92.9% | 3 | ≥98% |
+| D | D4 rollback rate | 0.0% | 5 | ≤2% |
+| D | D5 loop-merged share | 100.0% | 5 | 100% |
+| Q | Q1 rework/revert rate | n/m | 0 | ≤2% |
+| Q | Q2 14-day survival | n/m | 0 | ≥98% |
+| Q | Q3 per-issue bench delta | n/m | 0 | 100% |
+| C | C1 tokens per completed issue | n/m | 0 | ≤100k |
+| C | C2 cost per completed issue | n/m | 0 | ≤0.20 |
+| C | C3 idle overhead tokens | n/m | 0 | ≤10k |
+Scores: U 3 · L 0 · I 0 · D 2 · overall 0
+
+Summary counts: **15** sub-metrics measured (U1, U2, U3, U4, U5, U6, L1, L3, L4, L5, D1, D2, D3, D4, D5); **15** sub-metrics `n/m` (level `0`).
+
+**Progress vs. 2026-11-16 baseline (`U0 L1 I1 D2`):**
+
+- **Unsupervised (`U`: `0 → 3`)**: `U3` manual starts dropped `21 → 0` (level `5`), `U4` freeze self-recovery rose `62% → 100.0%` (level `4`), `U1` MTBI reached `120.1 h` (level `5`), and `U6` self-ledger coverage rose to `4/7` slices.
+- **Self-Decision (`D`: `2 → 2`)**: `D4` rollback rate improved `2.2% → 0.0%` (level `5`) and `D5` loop-merged share reached `100.0%` (level `5`, up from `94.0%`).
+- **Why `overall` remains `0`**: Under strict conjunction (`overall = min(U, L, I, D)`), `L = 0` (quiet idle queue at `47.9 h` and no `ss:self`-labelled self-originated merges in the 7-day window) and `I = 0` (unwired `I1`–`I5` runtime ledgers, all `n/m`) keep the overall score at `0`.
+
+## 2. Historical snapshot (`460c8a7`, 2026-12-14)
+
+Measured on **2026-12-14** against commit `460c8a7` (`Liyuk/roundtable-work`, legacy `release/roundtable-v0.2` era) using `rt-bench --summary --state-dir ~/.roundtable/projects/Liyuk__roundtable-work/state` (now `~/.solosteward/projects/<owner>__<repo>/state` in SoloSteward) after symlink fix `#1111` and the `#1111`–`#1116` batch merged. Every figure in this section comes verbatim from that live measurement, the corresponding project ledger snapshot, or verified repository and pull-request metadata.
 
 Observed `rt-bench --summary` output on the live v2 project directory:
 
@@ -47,7 +95,7 @@ Scores: **U 1 · L 0 · I 0 · D 3 · overall 0**
 
 Summary counts: **15** sub-metrics measured (U1, U2, U3, U5, U6, L1, L3, L4, L5, D1, D2, D3, D4, D5, Q3); **15** sub-metrics `n/m` (level `0`).
 
-## 2. Live ledger snapshot at measurement time
+## 3. Live ledger snapshot at measurement time (2026-12-14)
 
 Files present in the live v2 project directory at measurement time:
 
@@ -66,7 +114,7 @@ Missing ledgers in the live project state directory at measurement time:
 
 - `state/veto.jsonl`
 
-## 3. What is measured
+## 4. What is measured (2026-12-14)
 
 Fifteen of the 30 sub-metrics produced numeric values at `460c8a7`:
 
@@ -86,7 +134,7 @@ Fifteen of the 30 sub-metrics produced numeric values at `460c8a7`:
 - **D5 loop-merged share — `85.5%` (level `2`, target `100%`).** Computed from GitHub PR records; improved from `81.0%` (level `1`) at `e6c113d`, raising overall `D` score from `2` to `3`.
 - **Q3 per-issue bench delta — `100.0%` (level `4`, target `100%`).** Computed from `state/bench.jsonl` snapshots.
 
-## 4. What is `n/m` and why
+## 5. What is `n/m` and why (2026-12-14)
 
 The other **15** sub-metrics are `n/m` (level `0`) under the rule in [autonomy-benchmark.md](autonomy-benchmark.md) section 2 that a missing or stale source is never scored as zero:
 
@@ -101,7 +149,7 @@ The other **15** sub-metrics are `n/m` (level `0`) under the rule in [autonomy-b
 
 `state/veto.jsonl` is also absent. Per [autonomy-benchmark.md](autonomy-benchmark.md) section 12, a missing veto ledger means no recorded veto events rather than an `n/m` sub-metric.
 
-## 5. Relevant repository milestones
+## 6. Relevant repository milestones
 
 Commits on `main` leading up to this snapshot:
 
@@ -125,6 +173,6 @@ Commits on `main` leading up to this snapshot:
 | #1114 | #1120 | `f35f621` | `2026-12-14T10:48:01Z` | `docs: add CONTRIBUTING.md, SECURITY.md, and CODE_OF_CONDUCT.md for v2` |
 | #1116 | #1122 | `460c8a7` | `2026-12-14T10:56:03Z` | `docs: upgrade README.md with badges, architecture diagram, quickstart, and comparison` |
 
-## 6. Next step
+## 7. Next step
 
 Emitting the remaining ledger events (`state/veto.jsonl` and runtime sources for I1–I5 and C1–C3) is tracked in [#1055](https://github.com/Liyuk/roundtable-work/issues/1055).

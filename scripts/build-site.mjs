@@ -585,28 +585,46 @@ function renderPinAndChat(v2) {
 </section>`;
 }
 
+const LIVE_SNAPSHOT = {
+  date: '2026-12-17',
+  profile: 'U3 L0 I0 D2',
+  overallScore: 0,
+  dims: {
+    U: { levels: '5, 4, 5, 4, 3, 2', score: 3 },
+    L: { levels: '0, n/m, 0, 0, 0', score: 0 },
+    I: { levels: 'n/m, n/m, n/m, n/m, n/m', score: 0 },
+    D: { levels: '4, 1, 3, 5, 5', score: 2 },
+  },
+};
+
 function renderOptimization(bench) {
   const rows = bench.dims.map((d) => {
     const meta = DIM_META[d.id];
+    const live = LIVE_SNAPSHOT.dims[d.id];
     return `<tr>
 <th scope="row"><strong>${esc(d.id)}</strong> — ${esc(meta.name)}</th>
 <td data-label="Sub-metrics">${esc(meta.focus)}</td>
-<td data-label="Baseline">${esc(d.levels)} (score <strong>${d.score}</strong>)</td>
+<td data-label="Baseline (2026-11-16)">${esc(d.levels)} (score <strong>${d.score}</strong>)</td>
+<td data-label="Live (${esc(LIVE_SNAPSHOT.date)})">${esc(live.levels)} (score <strong>${live.score}</strong>)</td>
 <td data-label="Level-5 target">${esc(meta.target)}</td>
 </tr>`;
   }).join('\n');
 
   return `<section id="optimization" aria-labelledby="opt-h">
 <h2 id="opt-h"><span class="sec-num" aria-hidden="true">§8</span> U/L/I/D Baseline &amp; Sub-Metric Table</h2>
-<p>Detailed sub-metric breakdown for the committed baseline profile (<code>${esc(bench.profile)}</code>, overall <strong>${bench.overallScore}</strong>) against Level-5 exit targets.</p>
+<p>Sub-metric breakdown comparing the committed baseline profile (<code>${esc(bench.profile)}</code>, overall <strong>${bench.overallScore}</strong>) and the live <code>rt-bench</code> snapshot (<code>${esc(LIVE_SNAPSHOT.profile)}</code>, overall <strong>${LIVE_SNAPSHOT.overallScore}</strong>) against Level-5 exit targets.</p>
+<div class="abstract-box" role="note" aria-label="Progress since baseline">
+<p><strong>Progress since 2026-11-16 baseline:</strong> Unsupervised stability jumped <strong>U 0 → 3</strong> (<code>U3</code> manual starts <code>21 → 0</code>, <code>U4</code> freeze self-recovery <code>62% → 100%</code>), while delivery reliability reached <strong>D4</strong> rollback rate <code>2.2% → 0%</code> and <strong>D5</strong> loop-merged share <code>94% → 100%</code>. Under strict conjunction (<code>overall = min(U, L, I, D)</code>), <strong>L = 0</strong> (quiet idle queue and unlabelled <code>ss:self</code> issues) and <strong>I = 0</strong> (unwired <code>I1–I5</code> runtime ledgers, reported as <code>n/m</code>) keep overall at <strong>0</strong>.</p>
+</div>
 <div class="table-wrap">
 <table>
-<caption>Autonomy benchmark dimensions, baseline profile (${esc(bench.profile)}), and Level-5 targets</caption>
+<caption>Autonomy benchmark dimensions: Baseline (2026-11-16, ${esc(bench.profile)}) vs. Live (${esc(LIVE_SNAPSHOT.date)}, ${esc(LIVE_SNAPSHOT.profile)}) and Level-5 targets</caption>
 <thead>
 <tr>
 <th scope="col">Dimension</th>
 <th scope="col">Sub-metrics</th>
-<th scope="col">Baseline</th>
+<th scope="col">Baseline (2026-11-16)</th>
+<th scope="col">Live (${esc(LIVE_SNAPSHOT.date)})</th>
 <th scope="col">Level-5 target</th>
 </tr>
 </thead>
