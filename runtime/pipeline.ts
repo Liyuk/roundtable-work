@@ -289,7 +289,7 @@ function finishWeeklyUsageRead(
 ): WeeklyUsageSnapshot {
   if (percent === null && unknownReason && !ctx.usagePercent) {
     const errStream = ctx.stderr ?? process.stderr;
-    errStream.write(`roundtable: ${describeWeeklyUsageUnknown(unknownReason)}\n`);
+    errStream.write(`solosteward: ${describeWeeklyUsageUnknown(unknownReason)}\n`);
   }
   return { percent, windowKey };
 }
