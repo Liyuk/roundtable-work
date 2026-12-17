@@ -349,7 +349,7 @@ test('CLI roundtable inbox serve supports --secret, ROUNDTABLE_INBOX_SECRET env 
     });
     assert.equal(code, 0);
     assert.equal(stderr.text(), '');
-    assert.match(stdout.text(), /roundtable inbox: listening on http:\/\/127\.0\.0\.1:\d+/);
+    assert.match(stdout.text(), /solosteward inbox: listening on http:\/\/127\.0\.0\.1:\d+/);
     assert.equal(openSupervisorInbox(home).list({ kind: 'message' }).length, 1);
   } finally {
     rmSync(home, { recursive: true, force: true });
