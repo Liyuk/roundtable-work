@@ -324,6 +324,7 @@ test('writer roles use bypassPermissions, deny paths, and the RoleResult contrac
     const denyAt = args.indexOf('--deny');
     assert.equal(args[denyAt + 1], 'docs/design/v2.md', role);
     assert.equal(prompt, ROLE_PROMPTS[role]);
+    assert.ok(prompt.startsWith(`You are the ${role} for SoloSteward.`), role);
     assert.match(prompt, /Test:/);
     assert.match(prompt, /node scripts\/run-tests\.mjs/);
     assert.match(prompt, /English message/);
@@ -337,13 +338,18 @@ test('writer roles use bypassPermissions, deny paths, and the RoleResult contrac
 test('reviewer argv uses auto and sandbox enabled without deny write', async () => {
   const worktree = await makeWorktree();
   let args;
+  let prompt = '';
   const spawn = mockSpawn(async (ctx) => {
     args = ctx.args;
+    const promptAt = ctx.args.indexOf('--system-prompt-file');
+    prompt = await readFile(ctx.args[promptAt + 1], 'utf8');
     ctx.emitStdout(JSON.stringify(validResult()));
     return { code: 0 };
   });
   const adapter = createAdapter({ settings: BASE_SETTINGS, native: { run: async () => validResult() }, spawn, grokCommand: 'grok' });
   await adapter.run(defaultRequest(worktree, { role: 'reviewer', write: false }));
+  assert.equal(prompt, ROLE_PROMPTS.reviewer);
+  assert.ok(prompt.startsWith('You are the reviewer for SoloSteward.'));
   const modeAt = args.indexOf('--permission-mode');
   assert.equal(args[modeAt + 1], 'auto');
   const sandboxAt = args.indexOf('--sandbox');
