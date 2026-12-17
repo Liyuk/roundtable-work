@@ -145,7 +145,7 @@ test('a retryable failure falls back to the configured model', async () => {
 
 test('the command adapter passes a free model id and puts the contract in the prompt', async () => {
   const spawn = fakeSpawn((call) => {
-    const prompt = call.options.env.ROUNDTABLE_PROMPT;
+    const prompt = call.options.env.SOLOSTEWARD_PROMPT;
     assert.match(prompt, /RoleResult/);
     assert.equal(prompt.includes(ROLE_RESULT_CONTRACT.slice(0, 20)), true);
     return { code: 0, stdout: JSON.stringify(okResult().structured_output) };
@@ -165,7 +165,7 @@ test('the command adapter passes a free model id and puts the contract in the pr
   assert.equal(outcome.result.status, 'ok');
   assert.equal(spawn.calls[0].command, 'fake-cli');
   assert.deepEqual(spawn.calls[0].args, ['--model', 'composer-2.5']);
-  assert.equal(spawn.calls[0].options.env.ROUNDTABLE_MODE, 'write');
+  assert.equal(spawn.calls[0].options.env.SOLOSTEWARD_MODE, 'write');
 });
 
 test('lane push refuses the default branch and any branch other than ss/<n> or rt/<n>', () => {
@@ -466,7 +466,7 @@ test('lane in fix stage with persisted lastFailure passes saved excerpt to fixer
     async updateFromDefault() { return { status: 'clean', head: 'sha-fixed' }; },
   };
   const spawn = fakeSpawn((call) => {
-    prompts.push(call.options.env.ROUNDTABLE_PROMPT);
+    prompts.push(call.options.env.SOLOSTEWARD_PROMPT);
     return { code: 0, stdout: JSON.stringify(okResult().structured_output) };
   });
 
@@ -544,7 +544,7 @@ test('reconcile() of an open PR with red CI and fixRound > 0 passes failed-check
     async updateFromDefault() { return { status: 'clean', head: headSha }; },
   };
   const spawn = fakeSpawn((call) => {
-    prompts.push(call.options.env.ROUNDTABLE_PROMPT);
+    prompts.push(call.options.env.SOLOSTEWARD_PROMPT);
     return { code: 0, stdout: JSON.stringify(okResult().structured_output) };
   });
 
@@ -649,7 +649,7 @@ test('runs.jsonl records implement, local-check, fix, review receipts and timeou
         ? { code: 2, stdout: `${'Bearer'} super-secret-token\ntest failed`, stderr: '' }
         : { code: 0, stdout: 'ok', stderr: '' };
     }
-    const prompt = call.options.env.ROUNDTABLE_PROMPT;
+    const prompt = call.options.env.SOLOSTEWARD_PROMPT;
     if (prompt.startsWith('Role: implementer') && stepNum === 1) {
       return {
         code: 0,
@@ -844,7 +844,7 @@ test('per-role timeouts fall back to checkTimeoutSec and override independently'
         checkCallCount += 1;
         return checkCallCount === 1 ? { code: 1, stdout: 'fail', stderr: '' } : { code: 0, stdout: 'ok', stderr: '' };
       }
-      const prompt = call.options.env.ROUNDTABLE_PROMPT;
+      const prompt = call.options.env.SOLOSTEWARD_PROMPT;
       const role = prompt.startsWith('Role: implementer')
         ? 'implementer'
         : prompt.startsWith('Role: fixer')
@@ -936,7 +936,7 @@ test('per-role timeouts fall back to checkTimeoutSec and override independently'
           checkCallCount += 1;
           return checkCallCount === 1 ? { code: 1, stdout: 'fail', stderr: '' } : { code: 0, stdout: 'ok', stderr: '' };
         }
-        const prompt = call.options.env.ROUNDTABLE_PROMPT;
+        const prompt = call.options.env.SOLOSTEWARD_PROMPT;
         const role = prompt.startsWith('Role: implementer')
           ? 'implementer'
           : prompt.startsWith('Role: fixer')
@@ -1014,7 +1014,7 @@ test('implementer retry carries dirty worktree context after timeout and stays u
     };
     const spawn = fakeSpawn((call) => {
       if (call.command === 'sh') return { code: 0, stdout: 'ok', stderr: '' };
-      const prompt = call.options.env.ROUNDTABLE_PROMPT;
+      const prompt = call.options.env.SOLOSTEWARD_PROMPT;
       if (prompt.startsWith('Role: implementer')) {
         prompts.push(prompt);
         if (prompts.length === 1) {
