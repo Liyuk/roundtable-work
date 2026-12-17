@@ -112,7 +112,7 @@ test('garbage usage JSON pauses with a stderr reason', async (t) => {
   });
   assert.equal(percent.percent, null);
   assert.ok(usageShouldPause(percent.percent, 90));
-  assert.match(stderr.text(), /grok usage JSON invalid/);
+  assert.match(stderr.text(), /^solosteward: grok usage JSON invalid/);
 });
 
 test('stale usage_pause with percent null does not block claim once usage reads below threshold', async (t) => {
