@@ -189,7 +189,7 @@ test('roundtable outbox list filters by status and channel and supports --json',
   }
 });
 
-test('roundtable outbox flush delivers via ROUNDTABLE_WEBHOOK_URL and supervisor.json and supports --channel', async (t) => {
+test('roundtable outbox flush delivers via SOLOSTEWARD_WEBHOOK_URL and supervisor.json and supports --channel', async (t) => {
   const { home, env } = makeHome(t);
   let now = 1_700_000_000_000;
 
@@ -222,7 +222,7 @@ test('roundtable outbox flush delivers via ROUNDTABLE_WEBHOOK_URL and supervisor
     const io = captureStreams();
     const code = await main(['outbox', 'flush', '--channel', 'slack'], {
       home,
-      env: { ...env, ROUNDTABLE_WEBHOOK_URL: 'https://hooks.example.test/default' },
+      env: { ...env, SOLOSTEWARD_WEBHOOK_URL: 'https://hooks.example.test/default' },
       fetch: mockFetch,
       now: () => now,
       stdout: io.stdout,
@@ -236,12 +236,12 @@ test('roundtable outbox flush delivers via ROUNDTABLE_WEBHOOK_URL and supervisor
     assert.equal(calls[0].id, 's1');
   }
 
-  // Flush remaining (telegram uses ROUNDTABLE_WEBHOOK_URL default adapter)
+  // Flush remaining (telegram uses SOLOSTEWARD_WEBHOOK_URL default adapter)
   {
     const io = captureStreams();
     const code = await main(['outbox', 'flush'], {
       home,
-      env: { ...env, ROUNDTABLE_WEBHOOK_URL: 'https://hooks.example.test/default' },
+      env: { ...env, SOLOSTEWARD_WEBHOOK_URL: 'https://hooks.example.test/default' },
       fetch: mockFetch,
       now: () => now,
       stdout: io.stdout,
@@ -291,7 +291,7 @@ test('bin/solosteward.ts executes outbox list and outbox flush end-to-end', asyn
   assert.equal(listBefore.status, 0, listBefore.stderr);
   assert.match(listBefore.stdout, /^e2e-1 pending \[im\] notification attempts=0\n$/);
 
-  const flush = await runBin(['outbox', 'flush'], { ...env, ROUNDTABLE_WEBHOOK_URL: webhookUrl });
+  const flush = await runBin(['outbox', 'flush'], { ...env, SOLOSTEWARD_WEBHOOK_URL: webhookUrl });
   assert.equal(flush.status, 0, flush.stderr);
   assert.equal(flush.stdout, 'outbox flush: delivered=1 retried=0 dead_lettered=0 skipped=0\n');
   assert.equal(received.length, 1);
