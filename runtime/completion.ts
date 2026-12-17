@@ -338,13 +338,13 @@ async function unhealedIncidentQuestion(
 }
 
 const QUESTION_RED_DEFAULT =
-  'Roundtable: the default branch is red and no squash commit recorded by this process is on the branch. Owner input is required.';
+  'SoloSteward: the default branch is red and no squash commit recorded by this process is on the branch. Owner input is required.';
 
 const QUESTION_REVERT_UNHEALED =
-  'Roundtable: the revert pull request merged but the default branch is still red. No further reverts will run until owner input.';
+  'SoloSteward: the revert pull request merged but the default branch is still red. No further reverts will run until owner input.';
 
 const APPROVE_COMMENT =
-  'Roundtable: this change needs owner approval before merge. The claim slot is released for the next issue.';
+  'SoloSteward: this change needs owner approval before merge. The claim slot is released for the next issue.';
 
 async function secretsClean(
   deps: CompletionDeps,
@@ -489,7 +489,7 @@ export async function runCompletionMerge(
     if (actions.state(mergeId) !== 'executed_pending_confirmation') {
       actions.setState(mergeId, 'executed_pending_confirmation');
       const notice = deps.enqueueNotice ?? ((n, b) => deps.forge.addComment(n, b));
-      await notice(issueNumber, 'Roundtable: merge completed; pending owner confirmation.');
+      await notice(issueNumber, 'SoloSteward: merge completed; pending owner confirmation.');
     }
   } else if (actions.state(mergeId) !== 'settled') {
     actions.setState(mergeId, 'settled');
@@ -703,7 +703,7 @@ export async function runRedDefaultBranchRevert(deps: CompletionDeps): Promise<R
 }
 
 const QUESTION_ACCEPT_CAP =
-  'Roundtable: requirement acceptance exhausted its round or usage budget. Owner input is required.';
+  'SoloSteward: requirement acceptance exhausted its round or usage budget. Owner input is required.';
 
 export function suiteJournalId(requirement: number, round: number): string {
   return `suite:${requirement}:${round}`;
