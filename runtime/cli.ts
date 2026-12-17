@@ -910,7 +910,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
   const isTTY = deps.isTTY ?? Boolean((stdin as { isTTY?: boolean }).isTTY);
-  const entryPath = deps.entryPath ?? fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
+  const entryPath = deps.entryPath ?? fileURLToPath(new URL('../bin/solosteward.ts', import.meta.url));
   const spawnFn = childSpawn(deps.spawnFn, env);
   const runLoopFn = deps.runLoop ?? runLoop;
 
@@ -1071,7 +1071,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         checkout,
         ...(supFlag.supervisor ? { supervisor: supFlag.supervisor } : {}),
       });
-      if (migrated) stdout.write('wrote .roundtable.yml\n');
+      if (migrated) stdout.write('wrote .solosteward.yml\n');
       stdout.write(`registered ${names.owner}/${names.repo}\n`);
       return 0;
     },
