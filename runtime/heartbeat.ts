@@ -123,6 +123,6 @@ export async function maybeWriteHeartbeat(
     await writeHeartbeatTimestamp(ctx.workspace, cycle.at);
   } catch (err) {
     const msg = String(err instanceof Error ? err.message : err).replace(/\r?\n+/g, ' ').trim();
-    (ctx.stderr ?? process.stderr).write(`roundtable: heartbeat edit failed: ${msg}\n`);
+    (ctx.stderr ?? process.stderr).write(`solosteward: heartbeat edit failed: ${msg}\n`);
   }
 }
