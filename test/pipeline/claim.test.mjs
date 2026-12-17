@@ -101,6 +101,7 @@ test('a body missing Test: is refused with one comment', async (t) => {
   const polled = await cycle(layout, forge, { usagePercent: 0 });
   assert.equal(polled.value, true);
   assert.equal(forge.state.comments.length, 1);
+  assert.match(forge.state.comments[0].body, /^SoloSteward refused this issue:/);
   assert.match(forge.state.comments[0].body, /Test:/);
   assert.equal(forge.state.roleRuns, 0);
   assert.ok(openInbox(layout.workspace).row('refuse:issue:10:missing-test'));
