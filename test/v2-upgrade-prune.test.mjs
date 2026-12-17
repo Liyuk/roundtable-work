@@ -23,7 +23,7 @@ function sha(ch) {
 function makeReleaseDir(releasesRoot, name, mtimeSec) {
   const dir = join(releasesRoot, name);
   mkdirSync(join(dir, 'bin'), { recursive: true });
-  writeFileSync(join(dir, 'bin', 'roundtable.ts'), `// ${name}\n`);
+  writeFileSync(join(dir, 'bin', 'solosteward.ts'), `// ${name}\n`);
   const t = new Date(mtimeSec * 1000);
   utimesSync(dir, t, t);
   return dir;
