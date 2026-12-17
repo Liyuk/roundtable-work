@@ -1034,9 +1034,9 @@ const WRITER_TASK = [
 ].join('\n');
 
 const ROLE_PROMPTS: Record<RoleName, string> = {
-  implementer: `You are the implementer for Roundtable v2.\n${WRITER_TASK}\n${ROLE_RESULT_CONTRACT}`,
-  reviewer: `You are the reviewer for Roundtable v2.\n${ROLE_RESULT_CONTRACT}`,
-  fixer: `You are the fixer for Roundtable v2.\n${WRITER_TASK}\n${ROLE_RESULT_CONTRACT}`,
+  implementer: `You are the implementer for SoloSteward.\n${WRITER_TASK}\n${ROLE_RESULT_CONTRACT}`,
+  reviewer: `You are the reviewer for SoloSteward.\n${ROLE_RESULT_CONTRACT}`,
+  fixer: `You are the fixer for SoloSteward.\n${WRITER_TASK}\n${ROLE_RESULT_CONTRACT}`,
 };
 
 const CAPTURE_LIMIT_BYTES = 1024 * 1024;
