@@ -11,7 +11,7 @@ import { main } from '../runtime/cli.ts';
 import { openOutbox, outboxPath } from '../runtime/outbox.ts';
 import { dataRoot } from '../runtime/registry.ts';
 
-const BIN = fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
+const BIN = fileURLToPath(new URL('../bin/solosteward.ts', import.meta.url));
 
 function makeHome(t) {
   const base = mkdtempSync(join(tmpdir(), 'rt-outbox-cli-'));
@@ -261,7 +261,7 @@ test('roundtable outbox flush delivers via ROUNDTABLE_WEBHOOK_URL and supervisor
   assert.equal(after.get('t2')?.attempts, 1);
 });
 
-test('bin/roundtable.ts executes outbox list and outbox flush end-to-end', async (t) => {
+test('bin/solosteward.ts executes outbox list and outbox flush end-to-end', async (t) => {
   const { home, env } = makeHome(t);
   const received = [];
   const server = createServer((req, res) => {
@@ -279,7 +279,7 @@ test('bin/roundtable.ts executes outbox list and outbox flush end-to-end', async
   const webhookUrl = `http://127.0.0.1:${addr.port}/webhook`;
 
   // Enqueue via openOutbox using the same XDG/HOME env?
-  // bin/roundtable.ts uses dataRoot(homedir()) which respects env.HOME (or XDG_STATE_HOME? Let's check: outboxPath uses dataRoot(home)).
+  // bin/solosteward.ts uses dataRoot(homedir()) which respects env.HOME (or XDG_STATE_HOME? Let's check: outboxPath uses dataRoot(home)).
   openOutbox(outboxPath(home)).enqueue({
     id: 'e2e-1',
     channel: 'im',
