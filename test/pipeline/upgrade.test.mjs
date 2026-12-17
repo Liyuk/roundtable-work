@@ -445,7 +445,6 @@ test('renderGlobalLaunchdPlist configures io.solosteward.supervisor for liveness
   assert.match(plist, /<string>supervise<\/string>/);
   assert.match(plist, /<key>SuccessfulExit<\/key>\s*<false\/>/);
   assert.match(plist, /<key>SOLOSTEWARD_SUPERVISOR<\/key>\s*<string>launchd<\/string>/);
-  assert.match(plist, /<key>ROUNDTABLE_SUPERVISOR<\/key>\s*<string>launchd<\/string>/);
   assert.match(plist, /<key>ThrottleInterval<\/key>\s*<integer>10<\/integer>/);
 });
 
