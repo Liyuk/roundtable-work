@@ -113,7 +113,7 @@ test('launchd plist starts with node, sets PATH, logs, supervisor env, and keep-
   assert.match(plist, /<key>KeepAlive<\/key>/);
   assert.match(plist, /<key>SuccessfulExit<\/key>\s*<false\/>/);
   assert.match(plist, /<key>ThrottleInterval<\/key>\s*<integer>720<\/integer>/);
-  assert.match(plist, /<key>ROUNDTABLE_SUPERVISOR<\/key>\s*<string>launchd<\/string>/);
+  assert.match(plist, /<key>SOLOSTEWARD_SUPERVISOR<\/key>\s*<string>launchd<\/string>/);
 });
 
 test('launchd supervisor turns config refusal into exit 78 and a refused marker', async (t) => {
