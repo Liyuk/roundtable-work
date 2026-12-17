@@ -150,11 +150,11 @@ test('lanes smoke: parallel claim, fixer, block, resume, and pin install', { tim
         return;
       }
       const env = options.env ?? {};
-      const prompt = env.ROUNDTABLE_PROMPT ?? '';
-      const role = env.ROUNDTABLE_ROLE ?? '';
-      const mode = env.ROUNDTABLE_MODE ?? 'write';
+      const prompt = env.SOLOSTEWARD_PROMPT ?? '';
+      const role = env.SOLOSTEWARD_ROLE ?? '';
+      const mode = env.SOLOSTEWARD_MODE ?? 'write';
       const issue = Number((prompt.match(/Issue #(\d+)/) ?? [])[1]);
-      calls.push({ role, issue, model: env.ROUNDTABLE_MODEL, mode });
+      calls.push({ role, issue, model: env.SOLOSTEWARD_MODEL, mode });
       if (role === 'implementer' && (issue === 11 || issue === 12)) {
         inflight += 1;
         if (inflight > maxInflight) maxInflight = inflight;
