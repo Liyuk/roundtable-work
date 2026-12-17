@@ -1,0 +1,29 @@
+name: Feature request
+description: Propose a new capability or enhancement to SoloSteward.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: Describe the problem you are trying to solve or the workflow this would enable.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe the behavior, CLI/config surface, or architecture you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any workarounds, existing features, or alternative designs you considered.
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and Constraints
+      description: Expected boundaries, non-goals, compatibility considerations, or links to related discussions/issues.
