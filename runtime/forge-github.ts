@@ -443,7 +443,7 @@ export async function createForgeClient(opts: ForgeGitHubOptions): Promise<Compl
       const prepDir = join(prepRoot, branch.replace(/\//g, '_'));
       await run('git', ['-C', opts.workspace, 'worktree', 'add', '-B', branch, prepDir, `origin/${r.defaultBranch}`], opts);
       try {
-        const gitUser = ['-c', 'user.email=roundtable@invalid', '-c', 'user.name=roundtable'];
+        const gitUser = ['-c', 'user.email=solosteward@invalid', '-c', 'user.name=solosteward'];
         await run('git', [...gitUser, '-C', prepDir, 'revert', '--no-edit', mergeSha], opts);
         const headSha = (await run('git', ['-C', prepDir, 'rev-parse', 'HEAD'], opts)).trim();
         await run('git', [...gitUser, '-C', prepDir, 'push', 'origin', `HEAD:refs/heads/${branch}`], opts);
