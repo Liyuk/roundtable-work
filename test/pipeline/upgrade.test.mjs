@@ -356,7 +356,7 @@ test('launchd start counting rolls back on the sixth start within an hour', asyn
   };
   const code = await main(['run', '--workspace', layout.workspace], {
     entryPath: layout.entryPath,
-    env: { ...process.env, ROUNDTABLE_SUPERVISOR: 'launchd', PATH: `${layout.grokBin}:${process.env.PATH}` },
+    env: { ...process.env, SOLOSTEWARD_SUPERVISOR: 'launchd', PATH: `${layout.grokBin}:${process.env.PATH}` },
     resolveProductionClients: stubClients,
     spawnFn,
     stderr: { write: () => {} },
@@ -473,7 +473,7 @@ test('launchd supervise rolls back to previous pin on sixth start within an hour
   const code = await main(['supervise', '--releases', layout.releases], {
     home,
     entryPath: layout.entryPath,
-    env: { ...process.env, ROUNDTABLE_SUPERVISOR: 'launchd' },
+    env: { ...process.env, SOLOSTEWARD_SUPERVISOR: 'launchd' },
     runOnce: true,
     stderr: { write: () => {} },
   });
