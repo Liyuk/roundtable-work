@@ -195,7 +195,7 @@ export async function createGitClient(opts: GitGitHubOptions): Promise<GitClient
       const status = await git(['-C', worktree, 'status', '--porcelain'], opts);
       if (status.trim()) {
         await git(
-          ['-c', 'user.email=roundtable@invalid', '-c', 'user.name=roundtable', '-C', worktree, 'commit', '-m', message],
+          ['-c', 'user.email=solosteward@invalid', '-c', 'user.name=solosteward', '-C', worktree, 'commit', '-m', message],
           opts,
         );
       }

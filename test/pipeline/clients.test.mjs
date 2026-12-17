@@ -509,3 +509,18 @@ process.exit(1);
     /Resource not accessible by integration/,
   );
 });
+
+test('git commitAll uses solosteward author name and email', async (t) => {
+  const { workspace, gitLog, parentEnv } = await workspaceWithBareRemote(t, { ghBody: baseFakeGh() });
+  const gitClient = await createGitClient({ workspace, env: parentEnv });
+  const wt = await gitClient.ensureWorktree(1186, 'rt/1186');
+  writeFileSync(join(wt, 'change.txt'), 'hello\n');
+  const sha = await gitClient.commitAll(wt, 'test commit');
+  assert.match(sha, /^[0-9a-f]{40}$/);
+  const commitCall = readLog(gitLog).find((args) => args.includes('commit'));
+  assert.ok(commitCall);
+  assert.ok(commitCall.includes('user.email=solosteward@invalid'));
+  assert.ok(commitCall.includes('user.name=solosteward'));
+  const author = execFileSync(GIT, ['-C', wt, 'log', '-1', '--format=%an <%ae>'], { encoding: 'utf8' }).trim();
+  assert.equal(author, 'solosteward <solosteward@invalid>');
+});
