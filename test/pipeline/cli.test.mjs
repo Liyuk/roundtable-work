@@ -80,7 +80,7 @@ test('unknown command prints v2 usage and exits non-zero without legacy fallback
   });
   assert.equal(code, 2);
   const output = err.join('');
-  assert.match(output, /roundtable: unknown command: unknown-legacy-command/);
+  assert.match(output, /solosteward: unknown command: unknown-legacy-command/);
   assert.match(output, /usage: solosteward <command>/);
 });
 

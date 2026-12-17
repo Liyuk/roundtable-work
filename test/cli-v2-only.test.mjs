@@ -24,7 +24,7 @@ test('unknown command prints unknown-command message and USAGE to stderr and ret
   assert.equal(code, 2);
   assert.equal(out.join(''), '');
   const stderrText = err.join('');
-  assert.match(stderrText, /^roundtable: unknown command: not-a-v2-command\n/);
+  assert.match(stderrText, /^solosteward: unknown command: not-a-v2-command\n/);
   assert.match(stderrText, /usage: solosteward <command>/);
 });
 
