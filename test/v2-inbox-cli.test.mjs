@@ -10,7 +10,7 @@ import { main } from '../runtime/cli.ts';
 import { ingestInboundMessage, parseInboundWebhookPayload } from '../runtime/inbox-ingest.ts';
 import { openSupervisorInbox } from '../runtime/supervisor-inbox.ts';
 
-const BIN = fileURLToPath(new URL('../bin/roundtable.ts', import.meta.url));
+const BIN = fileURLToPath(new URL('../bin/solosteward.ts', import.meta.url));
 
 function makeHome(t) {
   const base = mkdtempSync(join(tmpdir(), 'rt-inbox-cli-'));
@@ -223,7 +223,7 @@ test('roundtable inbox send and list deduplicate externalId and filter --pending
   }
 });
 
-test('bin/roundtable.ts executes inbox send and inbox list end-to-end', (t) => {
+test('bin/solosteward.ts executes inbox send and inbox list end-to-end', (t) => {
   const { env } = makeHome(t);
   const send = spawnSync(
     process.execPath,

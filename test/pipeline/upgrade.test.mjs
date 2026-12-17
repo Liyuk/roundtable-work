@@ -296,7 +296,7 @@ test('defaultReleasesRoot returns ~/.local/share/solosteward/releases with legac
 
 test('systemd unit template documents current entry and does not suppress upgrade restart exit', async () => {
   const template = await loadUnitTemplate();
-  assert.match(template, /current\/bin\/roundtable\.ts/);
+  assert.match(template, /current\/bin\/solosteward\.ts/);
   assert.match(template, /^RestartPreventExitStatus=78$/m);
   assert.match(template, /^OnFailure=solosteward-rollback\.service$/m);
   assert.doesNotMatch(template, /RestartPreventExitStatus=.*\b75\b/);
@@ -305,7 +305,7 @@ test('systemd unit template documents current entry and does not suppress upgrad
 test('rollback unit runs rollback and clears the main unit failure state', async () => {
   const template = await loadRollbackUnitTemplate();
   const unit = renderSystemdUnit(
-    { workspace: '/ws', entry: '/rel/current/bin/roundtable.ts' },
+    { workspace: '/ws', entry: '/rel/current/bin/solosteward.ts' },
     template,
   );
   assert.match(unit, /rollback --workspace \/ws/);
