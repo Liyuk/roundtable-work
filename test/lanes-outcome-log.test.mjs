@@ -128,19 +128,19 @@ function setupReviewReject(t, { issueNumber = 1081, prNumber = 2001, evidence = 
   const spawn = fakeSpawn((call) => {
     if (call.command !== 'fake-harness') return { code: 0, stdout: '' };
     const env = call.options.env ?? {};
-    if (env.ROUNDTABLE_ROLE === 'reviewer') {
+    if (env.SOLOSTEWARD_ROLE === 'reviewer') {
       const reviewCount = spawn.calls.filter(
-        (c) => c.command === 'fake-harness' && c.options.env?.ROUNDTABLE_ROLE === 'reviewer',
+        (c) => c.command === 'fake-harness' && c.options.env?.SOLOSTEWARD_ROLE === 'reviewer',
       ).length;
       if (reviewCount === 1) {
         return { code: 0, stdout: JSON.stringify(roleOutcome({ runId: 'rev-1', verdict: 'reject', evidence })) };
       }
       return { code: 0, stdout: JSON.stringify(roleOutcome({ runId: 'rev-2', verdict: 'pass', evidence: ['runtime/lanes.ts:1208 guard added'] })) };
     }
-    if (env.ROUNDTABLE_ROLE === 'fixer') {
+    if (env.SOLOSTEWARD_ROLE === 'fixer') {
       return { code: 0, stdout: JSON.stringify(roleOutcome({ runId: 'fix-1', verdict: 'pass', evidence: ['fixed'] })) };
     }
-    throw new Error(`unexpected role: ${env.ROUNDTABLE_ROLE}`);
+    throw new Error(`unexpected role: ${env.SOLOSTEWARD_ROLE}`);
   });
 
   return { state, t0, forge, git, spawn };
