@@ -65,7 +65,7 @@ test('supervise wakes immediately from cycleMs sleep when inbound webhook receiv
         now += 1000;
         return now;
       },
-      env: { ROUNDTABLE_INBOX_PORT: '0' },
+      env: { SOLOSTEWARD_INBOX_PORT: '0' },
       onNote: (line) => {
         const match = line.match(/^inbound webhook listening on (.+):(\d+)$/);
         if (match) {
@@ -142,7 +142,7 @@ test('supervise ignores duplicate webhook deliveries (deduplicated: true) and on
         now += 1000;
         return now;
       },
-      env: { ROUNDTABLE_INBOX_PORT: '0' },
+      env: { SOLOSTEWARD_INBOX_PORT: '0' },
       onNote: (line) => {
         const match = line.match(/^inbound webhook listening on (.+):(\d+)$/);
         if (match) {
@@ -235,7 +235,7 @@ test('supervise preserves deps.sleep override and ignores onMessage wakes in dep
     const supervisePromise = supervise({
       home,
       cycleMs: 4321,
-      env: { ROUNDTABLE_INBOX_PORT: '0' },
+      env: { SOLOSTEWARD_INBOX_PORT: '0' },
       now: () => {
         now += 1000;
         return now;
@@ -312,7 +312,7 @@ test('supervise preserves deps.sleep override and ignores onMessage wakes in dep
     const onceCode = await supervise({
       home,
       once: true,
-      env: { ROUNDTABLE_INBOX_PORT: '0' },
+      env: { SOLOSTEWARD_INBOX_PORT: '0' },
       now: () => now + 10_000,
       startWebhookServer: async (options) => {
         onceOnMessage = options.onMessage;
@@ -447,7 +447,7 @@ test('supervise leaves inbound webhook server disabled by default and skips unin
   const codeInvalidPort = await supervise({
     home,
     once: true,
-    env: { ROUNDTABLE_INBOX_PORT: 'not-a-port' },
+    env: { SOLOSTEWARD_INBOX_PORT: 'not-a-port' },
     supervisorBinding: harness.binding,
     startWebhookServer: async () => {
       startCalls += 1;
@@ -459,14 +459,14 @@ test('supervise leaves inbound webhook server disabled by default and skips unin
 
   // When once=true and startWebhookServer is NOT injected, real server does not bind even if port is set
   assert.deepEqual(
-    await loadInboundWebhookConfig(home, { ROUNDTABLE_INBOX_PORT: '0' }),
+    await loadInboundWebhookConfig(home, { SOLOSTEWARD_INBOX_PORT: '0' }),
     { host: '127.0.0.1', port: 0, ['secret']: undefined },
   );
   const notes = [];
   const codeOnceNoHook = await supervise({
     home,
     once: true,
-    env: { ROUNDTABLE_INBOX_PORT: '0' },
+    env: { SOLOSTEWARD_INBOX_PORT: '0' },
     supervisorBinding: harness.binding,
     onNote: (line) => { notes.push(line); },
   });
@@ -485,9 +485,9 @@ test('supervise starts and closes webhook server from env and supervisor.json co
     home,
     once: true,
     env: {
-      ROUNDTABLE_INBOX_PORT: '8787',
-      ROUNDTABLE_INBOX_HOST: '0.0.0.0',
-      ROUNDTABLE_INBOX_SECRET: 'env-secret',
+      SOLOSTEWARD_INBOX_PORT: '8787',
+      SOLOSTEWARD_INBOX_HOST: '0.0.0.0',
+      SOLOSTEWARD_INBOX_SECRET: 'env-secret',
     },
     supervisorBinding: harness.binding,
     startWebhookServer: async (opts) => {
@@ -554,8 +554,8 @@ test('supervise hosts real inbound webhook server during run and closes cleanly 
     home,
     once: false,
     env: {
-      ROUNDTABLE_INBOX_PORT: '0',
-      ROUNDTABLE_INBOX_SECRET: 'live-secret',
+      SOLOSTEWARD_INBOX_PORT: '0',
+      SOLOSTEWARD_INBOX_SECRET: 'live-secret',
     },
     onNote: (line) => {
       notes.push(line);
@@ -606,7 +606,7 @@ test('supervise isolates inbound webhook bind and close errors without crashing 
   const codeBindFail = await supervise({
     home,
     once: true,
-    env: { ROUNDTABLE_INBOX_PORT: '8787' },
+    env: { SOLOSTEWARD_INBOX_PORT: '8787' },
     supervisorBinding: harness.binding,
     startWebhookServer: async () => {
       throw new Error('listen EADDRINUSE: address already in use');
@@ -627,7 +627,7 @@ test('supervise isolates inbound webhook bind and close errors without crashing 
   const codeCloseFail = await supervise({
     home,
     once: true,
-    env: { ROUNDTABLE_INBOX_PORT: '8787' },
+    env: { SOLOSTEWARD_INBOX_PORT: '8787' },
     supervisorBinding: harness.binding,
     startWebhookServer: async () => ({
       port: 8787,
