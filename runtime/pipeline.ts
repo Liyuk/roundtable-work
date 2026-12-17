@@ -104,8 +104,8 @@ export type RunContext = DoctorDeps & PollContext & {
   heartbeatFirstCycle?: boolean;
 };
 
-const ROUNDTABLE_GIT_NAME = 'solosteward';
-const ROUNDTABLE_GIT_EMAIL = 'solosteward@users.noreply.github.com';
+const SOLOSTEWARD_GIT_NAME = 'solosteward';
+const SOLOSTEWARD_GIT_EMAIL = 'solosteward@users.noreply.github.com';
 
 const FORBIDDEN_ENV_EXACT = new Set([
   'GH_TOKEN',
@@ -143,10 +143,10 @@ export async function isolatedChildEnv(
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: gitConfigGlobal,
     GIT_TERMINAL_PROMPT: '0',
-    GIT_AUTHOR_NAME: ROUNDTABLE_GIT_NAME,
-    GIT_AUTHOR_EMAIL: ROUNDTABLE_GIT_EMAIL,
-    GIT_COMMITTER_NAME: ROUNDTABLE_GIT_NAME,
-    GIT_COMMITTER_EMAIL: ROUNDTABLE_GIT_EMAIL,
+    GIT_AUTHOR_NAME: SOLOSTEWARD_GIT_NAME,
+    GIT_AUTHOR_EMAIL: SOLOSTEWARD_GIT_EMAIL,
+    GIT_COMMITTER_NAME: SOLOSTEWARD_GIT_NAME,
+    GIT_COMMITTER_EMAIL: SOLOSTEWARD_GIT_EMAIL,
   };
   return {
     env,
