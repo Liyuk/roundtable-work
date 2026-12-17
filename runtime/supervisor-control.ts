@@ -78,6 +78,7 @@ export type ControlEvent = {
 
 export type ControlWakeResult = {
   restart?: boolean;
+  advanceFailed?: boolean;
   upgradeSha?: string;
   upgradeCheckout?: string;
   skippedPromotes?: Array<{ issue: number; reason: string }>;
@@ -114,7 +115,7 @@ export type ControlDeps = {
   stallMs?: number;
   binding?: SupervisorBinding;
   openForge?: (project: ProjectRecord) => Promise<LaneForge>;
-  advance?: () => Promise<{ restart: boolean }>;
+  advance?: () => Promise<{ restart: boolean; failed?: boolean }>;
   onNote?: (line: string) => void | Promise<void>;
   outbox?: OutboxSink;
   contextThresholdTokens?: number;
@@ -1084,7 +1085,7 @@ export async function executeSupervisorActions(
     home: string;
     supervisor?: string;
     now?: () => number;
-    advance?: () => Promise<{ restart: boolean }>;
+    advance?: () => Promise<{ restart: boolean; failed?: boolean }>;
     openForge?: (project: ProjectRecord) => Promise<LaneForge>;
     env?: NodeJS.ProcessEnv;
     maxNewGo?: number;
@@ -1094,6 +1095,7 @@ export async function executeSupervisorActions(
 ): Promise<ControlWakeResult> {
   const supervisor = input.supervisor === undefined ? undefined : assertSafeSupervisorName(input.supervisor);
   let restart = false;
+  let advanceFailed = false;
   let upgradeSha: string | undefined;
   let upgradeCheckout: string | undefined;
   const maxNewGo = input.maxNewGo ?? MAX_NEW_GO_PER_WAKE;
@@ -1124,6 +1126,7 @@ export async function executeSupervisorActions(
     if (action.type === 'advance' && input.advance) {
       const outcome = await input.advance();
       if (outcome.restart) restart = true;
+      if (outcome.failed) advanceFailed = true;
     }
     if (action.type === 'unblock' || action.type === 'block') {
       const outcome = await applySessionDecision(input.home, action, { ...input, supervisor });
@@ -1163,6 +1166,7 @@ export async function executeSupervisorActions(
   }
   return {
     ...(restart ? { restart } : {}),
+    ...(advanceFailed ? { advanceFailed } : {}),
     ...(upgradeSha ? { upgradeSha, upgradeCheckout: upgradeCheckout ?? '' } : {}),
     ...(skippedPromotes.length ? { skippedPromotes } : {}),
     ...(skippedCloses.length ? { skippedCloses } : {}),

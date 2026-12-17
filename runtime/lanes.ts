@@ -1427,7 +1427,12 @@ async function claimFree(
     const slot = state.lanes.findIndex((lane) => lane.issue == null);
     if (slot === -1) return;
     const free = state.lanes[slot];
-    await forge.addLabels(issue.number, ['ss:wip']);
+    try {
+      await forge.addLabels(issue.number, ['ss:wip']);
+    } catch (err) {
+      log(`lane ${free.id} failed to claim #${issue.number}: ${oneLine(err instanceof Error ? err.message : String(err))}`);
+      continue;
+    }
     issue.labels = [...issue.labels, 'ss:wip'];
     assign(free, issue, now);
     held.add(issue.number);

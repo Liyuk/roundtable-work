@@ -7,8 +7,8 @@ import test from 'node:test';
 import { openInbox } from '../../runtime/inbox.ts';
 import { defaultProjectConfig, writeProjectConfig } from '../../runtime/project-config.ts';
 import { addProject, emptyState, saveState } from '../../runtime/registry.ts';
-import { collectSupervisorSnapshot } from '../../runtime/supervisor-control.ts';
-import { DEFAULT_CI_POLL_MS, DEFAULT_CYCLE_MS, supervise, UPGRADE_RESTART_EXIT } from '../../runtime/supervisor.ts';
+import { collectSupervisorSnapshot, executeSupervisorActions } from '../../runtime/supervisor-control.ts';
+import { DEFAULT_CI_POLL_MS, DEFAULT_CYCLE_MS, runRegisteredCycles, supervise, UPGRADE_RESTART_EXIT } from '../../runtime/supervisor.ts';
 
 function makeCiForge(getChecks, getHeadSha = () => 'sha-1') {
   return {
@@ -276,6 +276,105 @@ test('supervise shortens sleep to 60s during ci-wait without waking model on unc
       [`tick:${t0 + 180_000 + SIX_HOURS}`],
       ['ev-done', `tick:${t0 + 480_000 + SIX_HOURS}`],
     ]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('runRegisteredCycles and executeSupervisorActions report advanceFailed when a project cycle throws', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-adv-fail-'));
+  try {
+    const config = defaultProjectConfig();
+    await writeProjectConfig(home, config);
+    await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+
+    const failCycle = await runRegisteredCycles(home, {
+      advanceProject: async () => {
+        throw new Error('transient GraphQL failure');
+      },
+    });
+    assert.deepEqual(failCycle, { restart: false, failed: true });
+
+    const wakeFail = await executeSupervisorActions([{ type: 'advance' }], {
+      home,
+      advance: () => runRegisteredCycles(home, {
+        advanceProject: async () => {
+          throw new Error('transient GraphQL failure');
+        },
+      }),
+    });
+    assert.equal(wakeFail.advanceFailed, true);
+
+    const wakeOk = await executeSupervisorActions([{ type: 'advance' }], {
+      home,
+      advance: () => runRegisteredCycles(home, {
+        advanceProject: async () => ({ restart: false }),
+      }),
+    });
+    assert.equal(wakeOk.advanceFailed, undefined);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('supervise schedules bounded backoff retries when advance fails on unchanged fingerprint and resets on success', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rt-sup-adv-backoff-'));
+  try {
+    const config = defaultProjectConfig();
+    config.requiredChecks = ['ci'];
+    await writeProjectConfig(home, config);
+
+    const project = await addProject(home, { slug: 'acme__widget', owner: 'acme', repo: 'widget', checkout: home });
+    const state = emptyState(1);
+    state.lanes[0].issue = 10;
+    state.lanes[0].stage = 'ci-wait';
+    state.lanes[0].pr = 42;
+    state.lanes[0].head = 'sha-1';
+    await saveState(home, project.slug, state);
+
+    const forge = makeCiForge(() => [{ name: 'ci', status: 'in_progress', conclusion: null }]);
+    const inbox = openInbox(home);
+
+    let nowMs = 1_700_000_000_000;
+    const sleepDurations = [];
+    const deliveredAt = [];
+    let attempt = 0;
+
+    const code = await supervise({
+      home,
+      inbox,
+      cycleMs: 300_000,
+      ciPollMs: 60_000,
+      retryBaseMs: 10_000,
+      retryMaxMs: 25_000,
+      openForge: async () => forge,
+      now: () => nowMs,
+      sleep: async (ms) => {
+        sleepDurations.push(ms);
+        nowMs += ms;
+        if (sleepDurations.length === 5) {
+          inbox.append({ id: 'ev-exit', kind: 'webhook', body: { ok: true } });
+        }
+      },
+      session: {
+        async ensureAlive() {},
+        async deliver(events) {
+          deliveredAt.push(events.map((e) => e.id));
+          if (events.some((e) => e.id === 'ev-exit')) {
+            return { restart: true };
+          }
+          attempt += 1;
+          if (attempt <= 3) {
+            return { advanceFailed: true };
+          }
+        },
+      },
+    });
+
+    assert.equal(code, UPGRADE_RESTART_EXIT);
+    assert.deepEqual(sleepDurations, [10_000, 20_000, 25_000, 60_000, 60_000]);
+    assert.equal(deliveredAt.length, 5);
+    assert.ok(deliveredAt[4].includes('ev-exit'));
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
