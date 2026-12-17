@@ -186,7 +186,50 @@ test('startInboundWebhookServer enforces shared auth via Authorization header or
     assert.equal(okHeader.status, 200);
     assert.equal((await okHeader.json()).ok, true);
 
-    assert.equal(openSupervisorInbox(home).list({ kind: 'message' }).length, 2);
+    const okSolostewardHeader = await fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-solosteward-secret': sharedKey },
+      body: JSON.stringify({ channel: 'telegram', sender: 'bob', externalId: 'tg-3', text: 'via solosteward header' }),
+    });
+    assert.equal(okSolostewardHeader.status, 200);
+    assert.equal((await okSolostewardHeader.json()).ok, true);
+
+    const preferValidSolosteward = await fetch(server.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-solosteward-secret': sharedKey,
+        'x-roundtable-secret': wrongKey,
+      },
+      body: JSON.stringify({ channel: 'telegram', sender: 'bob', externalId: 'tg-4', text: 'prefer solosteward' }),
+    });
+    assert.equal(preferValidSolosteward.status, 200);
+    assert.equal((await preferValidSolosteward.json()).ok, true);
+
+    const preferWrongSolosteward = await fetch(server.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-solosteward-secret': wrongKey,
+        'x-roundtable-secret': sharedKey,
+      },
+      body: payload,
+    });
+    assert.equal(preferWrongSolosteward.status, 401);
+
+    const fallbackWhenBlank = await fetch(server.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-solosteward-secret': '   ',
+        'x-roundtable-secret': sharedKey,
+      },
+      body: JSON.stringify({ channel: 'telegram', sender: 'bob', externalId: 'tg-5', text: 'fallback from blank' }),
+    });
+    assert.equal(fallbackWhenBlank.status, 200);
+    assert.equal((await fallbackWhenBlank.json()).ok, true);
+
+    assert.equal(openSupervisorInbox(home).list({ kind: 'message' }).length, 5);
   } finally {
     await server.close();
     rmSync(home, { recursive: true, force: true });

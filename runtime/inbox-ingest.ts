@@ -163,10 +163,12 @@ function extractRequestSecret(req: IncomingMessage): string | undefined {
     const match = authHeader.trim().match(/^Bearer\s+(.+)$/i);
     if (match?.[1]) return match[1].trim();
   }
-  const secretHeader = req.headers['x-roundtable-secret'];
-  if (typeof secretHeader === 'string') {
-    const trimmed = secretHeader.trim();
-    if (trimmed) return trimmed;
+  for (const headerName of ['x-solosteward-secret', 'x-roundtable-secret'] as const) {
+    const secretHeader = req.headers[headerName];
+    if (typeof secretHeader === 'string') {
+      const trimmed = secretHeader.trim();
+      if (trimmed) return trimmed;
+    }
   }
   return undefined;
 }
