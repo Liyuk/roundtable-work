@@ -32,11 +32,11 @@ function makeHarness(onCall) {
         return;
       }
       const env = options.env ?? {};
-      const role = env.ROUNDTABLE_ROLE ?? '';
-      const mode = env.ROUNDTABLE_MODE ?? 'write';
-      const prompt = env.ROUNDTABLE_PROMPT ?? '';
+      const role = env.SOLOSTEWARD_ROLE ?? '';
+      const mode = env.SOLOSTEWARD_MODE ?? 'write';
+      const prompt = env.SOLOSTEWARD_PROMPT ?? '';
       const issue = Number((prompt.match(/Issue #(\d+)/) ?? [])[1]);
-      const reply = onCall({ role, mode, issue, prompt, model: env.ROUNDTABLE_MODEL });
+      const reply = onCall({ role, mode, issue, prompt, model: env.SOLOSTEWARD_MODEL });
       handle.onOut?.(Buffer.from(JSON.stringify(reply)));
       handle.onClose?.(0, null);
     });
