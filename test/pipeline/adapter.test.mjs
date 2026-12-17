@@ -441,10 +441,10 @@ test('child env carries the roundtable git identity', async () => {
     },
   });
   await adapter.run(defaultRequest(worktree));
-  assert.equal(env.GIT_AUTHOR_NAME, 'roundtable');
-  assert.equal(env.GIT_AUTHOR_EMAIL, 'roundtable@users.noreply.github.com');
-  assert.equal(env.GIT_COMMITTER_NAME, 'roundtable');
-  assert.equal(env.GIT_COMMITTER_EMAIL, 'roundtable@users.noreply.github.com');
+  assert.equal(env.GIT_AUTHOR_NAME, 'solosteward');
+  assert.equal(env.GIT_AUTHOR_EMAIL, 'solosteward@users.noreply.github.com');
+  assert.equal(env.GIT_COMMITTER_NAME, 'solosteward');
+  assert.equal(env.GIT_COMMITTER_EMAIL, 'solosteward@users.noreply.github.com');
 });
 
 test('a failed run stores a redacted excerpt on the fail body', async () => {

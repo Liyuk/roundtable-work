@@ -104,8 +104,8 @@ export type RunContext = DoctorDeps & PollContext & {
   heartbeatFirstCycle?: boolean;
 };
 
-const ROUNDTABLE_GIT_NAME = 'roundtable';
-const ROUNDTABLE_GIT_EMAIL = 'roundtable@users.noreply.github.com';
+const ROUNDTABLE_GIT_NAME = 'solosteward';
+const ROUNDTABLE_GIT_EMAIL = 'solosteward@users.noreply.github.com';
 
 const FORBIDDEN_ENV_EXACT = new Set([
   'GH_TOKEN',
