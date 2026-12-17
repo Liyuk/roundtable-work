@@ -316,7 +316,7 @@ test('fixer prompt redacts secrets and sensitive paths from persisted lastFailur
     async updateFromDefault() { return { status: 'clean', head: NEW_HEAD }; },
   };
   const spawn = (_command, _args, options = {}) => {
-    prompts.push(options.env.ROUNDTABLE_PROMPT);
+    prompts.push(options.env.SOLOSTEWARD_PROMPT);
     const handle = {
       stdout: { on(event, fn) { if (event === 'data') handle.onOut = fn; } },
       stderr: { on() {} },
@@ -437,7 +437,7 @@ test('lane stops after fixer round 1 when local-check repeats the same failure s
     maxFixRounds: 3,
     spawnHandler: (command, _args, options) => {
       if (command === 'fake-harness') {
-        const prompt = options.env?.ROUNDTABLE_PROMPT ?? '';
+        const prompt = options.env?.SOLOSTEWARD_PROMPT ?? '';
         if (prompt.startsWith('Role: fixer')) fixerRuns += 1;
         return {
           code: 0,
@@ -495,7 +495,7 @@ test('lane gets all maxFixRounds when local-check failure changes between rounds
     maxFixRounds: 3,
     spawnHandler: (command, _args, options) => {
       if (command === 'fake-harness') {
-        const prompt = options.env?.ROUNDTABLE_PROMPT ?? '';
+        const prompt = options.env?.SOLOSTEWARD_PROMPT ?? '';
         if (prompt.startsWith('Role: fixer')) fixerRuns += 1;
         return {
           code: 0,
@@ -547,7 +547,7 @@ test('green open PR is recovered by blockOrRecover instead of blocked on repeate
       : null),
     spawnHandler: (command, _args, options) => {
       if (command === 'fake-harness') {
-        const prompt = options.env?.ROUNDTABLE_PROMPT ?? '';
+        const prompt = options.env?.SOLOSTEWARD_PROMPT ?? '';
         if (prompt.startsWith('Role: fixer')) fixerRuns += 1;
         if (prompt.startsWith('Role: reviewer')) {
           reviewerRuns += 1;
@@ -594,7 +594,7 @@ test('old state.json without failureSigs loads and runs', async (t) => {
     maxFixRounds: 3,
     spawnHandler: (command, _args, options) => {
       if (command === 'fake-harness') {
-        const prompt = options.env?.ROUNDTABLE_PROMPT ?? '';
+        const prompt = options.env?.SOLOSTEWARD_PROMPT ?? '';
         if (prompt.startsWith('Role: fixer')) fixerRuns += 1;
         return {
           code: 0,
