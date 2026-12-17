@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const BIN = join(root, 'bin', 'roundtable.ts');
+const BIN = join(root, 'bin', 'solosteward.ts');
 const SKILL_PATH = join(root, '.agents', 'skills', 'roundtable-work', 'SKILL.md');
 
 /** Parse top-level command names from `roundtable` USAGE output. */
