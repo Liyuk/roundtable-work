@@ -775,7 +775,7 @@ async function runSupervisorRepl(
         }
         writeActionNotes(opts.stdout, result.actions, result.wake.skippedActions);
       } catch (err) {
-        opts.stderr.write(`roundtable ${cmd}: ${err instanceof Error ? err.message : String(err)}\n`);
+        opts.stderr.write(`solosteward ${cmd}: ${err instanceof Error ? err.message : String(err)}\n`);
       }
     }
     return 0;
@@ -795,11 +795,11 @@ async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Prom
     try {
       explicitSupervisor = assertSafeSupervisorName(opts.supervisor);
     } catch (err) {
-      opts.stderr.write(`roundtable ${cmd}: ${err instanceof Error ? err.message : String(err)}\n`);
+      opts.stderr.write(`solosteward ${cmd}: ${err instanceof Error ? err.message : String(err)}\n`);
       return 2;
     }
     if (!(await hasSupervisor(opts.home, explicitSupervisor))) {
-      opts.stderr.write(`roundtable ${cmd}: unknown supervisor "${explicitSupervisor}"\n`);
+      opts.stderr.write(`solosteward ${cmd}: unknown supervisor "${explicitSupervisor}"\n`);
       return 2;
     }
   }
@@ -897,7 +897,7 @@ async function runSupervisorChat(cmd: string, opts: SupervisorChatOptions): Prom
     }
     return 0;
   } catch (err) {
-    opts.stderr.write(`roundtable ${cmd}: ${err instanceof Error ? err.message : String(err)}\n`);
+    opts.stderr.write(`solosteward ${cmd}: ${err instanceof Error ? err.message : String(err)}\n`);
     return 1;
   }
 }
@@ -963,7 +963,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       strict: true,
     });
   } catch (err) {
-    stderr.write(`roundtable: ${err instanceof Error ? err.message : String(err)}\n${USAGE}`);
+    stderr.write(`solosteward: ${err instanceof Error ? err.message : String(err)}\n${USAGE}`);
     return 2;
   }
 
@@ -974,14 +974,14 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     if (raw === undefined) return { ok: true, supervisor: undefined };
     const trimmed = raw.trim();
     if (!trimmed) {
-      stderr.write(`roundtable ${cmd}: --supervisor must not be empty\n`);
+      stderr.write(`solosteward ${cmd}: --supervisor must not be empty\n`);
       return { ok: false, code: 2 };
     }
     try {
       const { assertSafeSupervisorName } = await import('./registry.ts');
       return { ok: true, supervisor: assertSafeSupervisorName(trimmed) };
     } catch (err) {
-      stderr.write(`roundtable ${cmd}: ${err instanceof Error ? err.message : String(err)}\n`);
+      stderr.write(`solosteward ${cmd}: ${err instanceof Error ? err.message : String(err)}\n`);
       return { ok: false, code: 2 };
     }
   }
@@ -994,7 +994,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       const settingsPath = join(root, 'settings.json');
       try {
         await access(settingsPath, constants.F_OK);
-        stderr.write('roundtable init: settings already exist\n');
+        stderr.write('solosteward init: settings already exist\n');
         return 1;
       } catch {
         const settings = structuredClone(DEFAULT_SETTINGS);
@@ -1013,31 +1013,31 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     async install() {
       const sha = parsed.values.sha?.trim();
       if (!sha) {
-        stderr.write('roundtable install: --sha is required\n');
+        stderr.write('solosteward install: --sha is required\n');
         return 2;
       }
       const repoRoot = resolve(cwd, parsed.values.repo ?? '.');
       try {
         await access(join(repoRoot, '.git'), constants.F_OK);
       } catch {
-        stderr.write('roundtable install: not a git work tree\n');
+        stderr.write('solosteward install: not a git work tree\n');
         return 2;
       }
       const releasesRoot = resolve(parsed.values.releases ?? defaultReleasesRoot(home, env));
       if (await pinInstallIsCurrent(releasesRoot, sha)) {
-        stdout.write(`roundtable install: ${sha} already active\n`);
+        stdout.write(`solosteward install: ${sha} already active\n`);
         return 0;
       }
       const destDir = candidateInstallDir(releasesRoot, sha);
       await extractPinFromGitArchive(repoRoot, sha, destDir, spawnFn);
       await activateInstalledPin(releasesRoot, sha);
-      stdout.write(`roundtable install: active pin ${sha}\n`);
+      stdout.write(`solosteward install: active pin ${sha}\n`);
       return 0;
     },
     async add() {
       const arg = parsed.positionals[1];
       if (!arg) {
-        stderr.write('roundtable add: repository path or owner/repo is required\n');
+        stderr.write('solosteward add: repository path or owner/repo is required\n');
         return 2;
       }
       const supFlag = await resolveSupervisorFlag();
@@ -1049,18 +1049,18 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       try {
         remote = (await promisify(execFile)('git', ['-C', checkout, 'remote', 'get-url', 'origin'])).stdout.trim();
       } catch {
-        stderr.write('roundtable add: origin remote is required\n');
+        stderr.write('solosteward add: origin remote is required\n');
         return 1;
       }
       const { slugFromRemote, slugFor, addProject, hasSupervisor } = await import('./registry.ts');
       if (supFlag.supervisor && !(await hasSupervisor(home, supFlag.supervisor))) {
-        stderr.write(`roundtable add: unknown supervisor: ${supFlag.supervisor}\n`);
+        stderr.write(`solosteward add: unknown supervisor: ${supFlag.supervisor}\n`);
         return 1;
       }
       const { migrateWorkspaceSettings } = await import('./project-config.ts');
       const names = slugFromRemote(remote);
       if (!names) {
-        stderr.write('roundtable add: origin must be owner/repo\n');
+        stderr.write('solosteward add: origin must be owner/repo\n');
         return 1;
       }
       const migrated = await migrateWorkspaceSettings(checkout);
@@ -1126,11 +1126,11 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       if (sub === 'add') {
         const name = parsed.positionals[2]?.trim();
         if (!name) {
-          stderr.write('roundtable supervisor add: supervisor name is required\n');
+          stderr.write('solosteward supervisor add: supervisor name is required\n');
           return 2;
         }
         if (parsed.positionals.length > 3) {
-          stderr.write(`roundtable supervisor add: unexpected positional argument "${parsed.positionals[3]}"\n`);
+          stderr.write(`solosteward supervisor add: unexpected positional argument "${parsed.positionals[3]}"\n`);
           return 2;
         }
         const { addSupervisor, assertSafeSupervisorName, supervisorConfigPath } = await import('./registry.ts');
@@ -1138,7 +1138,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         try {
           safeName = assertSafeSupervisorName(name);
         } catch (err) {
-          stderr.write(`roundtable supervisor add: ${err instanceof Error ? err.message : String(err)}\n`);
+          stderr.write(`solosteward supervisor add: ${err instanceof Error ? err.message : String(err)}\n`);
           return 2;
         }
         const record = await addSupervisor(home, safeName);
@@ -1170,7 +1170,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       }
       if (sub === 'list') {
         if (parsed.positionals.length > 2) {
-          stderr.write(`roundtable supervisor list: unexpected positional argument "${parsed.positionals[2]}"\n`);
+          stderr.write(`solosteward supervisor list: unexpected positional argument "${parsed.positionals[2]}"\n`);
           return 2;
         }
         const { DEFAULT_SUPERVISOR, groupProjectsBySupervisor, listSupervisors } = await import('./registry.ts');
@@ -1207,11 +1207,11 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       if (sub === 'bind') {
         const projectArg = parsed.positionals[2]?.trim();
         if (!projectArg) {
-          stderr.write('roundtable supervisor bind: project is required\n');
+          stderr.write('solosteward supervisor bind: project is required\n');
           return 2;
         }
         if (parsed.positionals.length > 4) {
-          stderr.write(`roundtable supervisor bind: unexpected positional argument "${parsed.positionals[4]}"\n`);
+          stderr.write(`solosteward supervisor bind: unexpected positional argument "${parsed.positionals[4]}"\n`);
           return 2;
         }
         const supFlag = await resolveSupervisorFlag();
@@ -1230,11 +1230,11 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       if (sub === 'unbind') {
         const projectArg = parsed.positionals[2]?.trim();
         if (!projectArg) {
-          stderr.write('roundtable supervisor unbind: project is required\n');
+          stderr.write('solosteward supervisor unbind: project is required\n');
           return 2;
         }
         if (parsed.positionals.length > 3) {
-          stderr.write(`roundtable supervisor unbind: unexpected positional argument "${parsed.positionals[3]}"\n`);
+          stderr.write(`solosteward supervisor unbind: unexpected positional argument "${parsed.positionals[3]}"\n`);
           return 2;
         }
         const { unbindProjectSupervisor } = await import('./registry.ts');
@@ -1257,7 +1257,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         if (parsed.values.port !== undefined) {
           const parsedPort = Number(parsed.values.port);
           if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
-            stderr.write(`roundtable inbox serve: invalid --port "${parsed.values.port}"\n`);
+            stderr.write(`solosteward inbox serve: invalid --port "${parsed.values.port}"\n`);
             return 2;
           }
           port = parsedPort;
@@ -1275,7 +1275,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           ['secret']: sharedSecret,
           now: deps.now,
         });
-        stdout.write(`roundtable inbox: listening on ${server.url}\n`);
+        stdout.write(`solosteward inbox: listening on ${server.url}\n`);
         try {
           await deps.onInboxServerReady?.(server);
           if (deps.runOnce) return 0;
@@ -1302,13 +1302,13 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         if (!supFlag.ok) return supFlag.code;
         const text = parsed.values.text?.trim() ?? '';
         if (!text) {
-          stderr.write('roundtable inbox send: --text is required\n');
+          stderr.write('solosteward inbox send: --text is required\n');
           return 2;
         }
         let issue: number | undefined;
         if (parsed.values.issue !== undefined) {
           if (!/^\d+$/.test(parsed.values.issue.trim())) {
-            stderr.write('roundtable inbox send: --issue must be a non-negative integer\n');
+            stderr.write('solosteward inbox send: --issue must be a non-negative integer\n');
             return 2;
           }
           issue = Number(parsed.values.issue.trim());
@@ -1362,17 +1362,17 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         }
         return 0;
       }
-      stderr.write('roundtable inbox: subcommand must be send, list, or serve\n');
+      stderr.write('solosteward inbox: subcommand must be send, list, or serve\n');
       return 2;
     },
     async outbox() {
       const sub = parsed.positionals[1];
       if (sub !== 'list' && sub !== 'flush') {
-        stderr.write('roundtable outbox: subcommand must be list or flush\n');
+        stderr.write('solosteward outbox: subcommand must be list or flush\n');
         return 2;
       }
       if (parsed.positionals.length > 2) {
-        stderr.write(`roundtable outbox ${sub}: unexpected positional argument "${parsed.positionals[2]}"\n`);
+        stderr.write(`solosteward outbox ${sub}: unexpected positional argument "${parsed.positionals[2]}"\n`);
         return 2;
       }
 
@@ -1383,7 +1383,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       if (parsed.values.channel !== undefined) {
         channel = parsed.values.channel.trim();
         if (!channel) {
-          stderr.write(`roundtable outbox ${sub}: --channel must not be empty\n`);
+          stderr.write(`solosteward outbox ${sub}: --channel must not be empty\n`);
           return 2;
         }
       }
@@ -1400,7 +1400,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           const rawStatus = parsed.values.status.trim();
           if (rawStatus !== 'pending' && rawStatus !== 'delivered' && rawStatus !== 'dead_letter') {
             stderr.write(
-              `roundtable outbox list: invalid --status "${parsed.values.status}" (expected pending, delivered, or dead_letter)\n`,
+              `solosteward outbox list: invalid --status "${parsed.values.status}" (expected pending, delivered, or dead_letter)\n`,
             );
             return 2;
           }
@@ -1429,7 +1429,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       }
 
       if (parsed.values.status !== undefined) {
-        stderr.write('roundtable outbox flush: --status is not supported for flush\n');
+        stderr.write('solosteward outbox flush: --status is not supported for flush\n');
         return 2;
       }
 
@@ -1462,7 +1462,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       if (parsed.values.global) {
         const logDir = parsed.values['log-dir'];
         if (!logDir) {
-          stderr.write('roundtable launchd-plist: --global requires --log-dir\n');
+          stderr.write('solosteward launchd-plist: --global requires --log-dir\n');
           return 2;
         }
         stdout.write(renderGlobalLaunchdPlist({
@@ -1473,7 +1473,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         return 0;
       }
       if (!workspaceFlag) {
-        stderr.write('roundtable launchd-plist: --workspace is required\n');
+        stderr.write('solosteward launchd-plist: --workspace is required\n');
         return 2;
       }
       const workspace = await resolveWorkspace(cwd, workspaceFlag);
@@ -1487,12 +1487,12 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     },
     async 'systemd-unit'() {
       if (!parsed.values.global) {
-        stderr.write('roundtable systemd-unit: --global is required\n');
+        stderr.write('solosteward systemd-unit: --global is required\n');
         return 2;
       }
       const logDir = parsed.values['log-dir'];
       if (!logDir) {
-        stderr.write('roundtable systemd-unit: --global requires --log-dir\n');
+        stderr.write('solosteward systemd-unit: --global requires --log-dir\n');
         return 2;
       }
       stdout.write(renderGlobalSystemdUnit({
@@ -1517,11 +1517,11 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         });
         await (deps.resolveProductionClients ?? resolveProductionClients)(workspace);
         await clearRefusedMarker(workspace);
-        stdout.write(`roundtable doctor: ok (${settings.e2e.checkName})\n`);
+        stdout.write(`solosteward doctor: ok (${settings.e2e.checkName})\n`);
         return 0;
       } catch (err) {
         if (err instanceof ConfigRefusal) {
-          stderr.write(`roundtable doctor: ${err.message}\n`);
+          stderr.write(`solosteward doctor: ${err.message}\n`);
           return await finishConfigRefusal(workspace, env, err.message);
         }
         throw err;
@@ -1536,7 +1536,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         : await (deps.resolveProductionClients ?? resolveProductionClients)(workspace);
       const upgradeForge = upgradeForgeFromClients(clients.forge);
       if (!upgradeForge) {
-        stderr.write('roundtable rollback: missing forge client\n');
+        stderr.write('solosteward rollback: missing forge client\n');
         return 1;
       }
       const ok = await runPinRollback({
@@ -1546,10 +1546,10 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         forge: upgradeForge,
       });
       if (!ok) {
-        stderr.write('roundtable rollback: no previous pin to restore\n');
+        stderr.write('solosteward rollback: no previous pin to restore\n');
         return 1;
       }
-      stdout.write('roundtable rollback: restored previous pin\n');
+      stdout.write('solosteward rollback: restored previous pin\n');
       return 0;
     },
     async run() {
@@ -1586,7 +1586,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         ctx = await buildProductionRunContext(workspace, entryPath, { ...deps, spawnFn });
       } catch (err) {
         if (err instanceof ConfigRefusal) {
-          stderr.write(`roundtable run: ${err.message}\n`);
+          stderr.write(`solosteward run: ${err.message}\n`);
           return await finishConfigRefusal(workspace, env, err.message);
         }
         throw err;
@@ -1605,7 +1605,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         });
       } catch (err) {
         if (err instanceof ConfigRefusal) {
-          stderr.write(`roundtable run: ${err.message}\n`);
+          stderr.write(`solosteward run: ${err.message}\n`);
           return await finishConfigRefusal(workspace, env, err.message);
         }
         throw err;
@@ -1655,10 +1655,10 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
   } catch (err) {
     const message = String(err instanceof Error ? err.message : err).replaceAll(home, '~');
     if (message.includes('not a git work tree')) {
-      stderr.write(`roundtable: not a git work tree\n`);
+      stderr.write(`solosteward: not a git work tree\n`);
       return 2;
     }
-    stderr.write(`roundtable ${cmd}: ${message}\n`);
+    stderr.write(`solosteward ${cmd}: ${message}\n`);
     return 1;
   }
 }
