@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { main } from '../runtime/cli.ts';
+import { loadSupervisorBinding } from '../runtime/supervisor-control.ts';
 import { openOutbox, outboxPath } from '../runtime/outbox.ts';
 import {
   addProject,
@@ -468,4 +469,18 @@ test('status groups projects by supervisor and supports --supervisor filtering',
     assert.doesNotMatch(io.out, /org\/repo-b/);
     assert.doesNotMatch(io.out, /sess-default/);
   }
+});
+
+test('loadSupervisorBinding reports solosteward paths when supervisor harness is unconfigured', async (t) => {
+  const { home } = makeHome(t);
+  await assert.rejects(
+    () => loadSupervisorBinding(home),
+    (err) => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /~\/\.solosteward\/supervisor\.json/);
+      assert.match(err.message, /solosteward supervise will not claim lanes on its own\./);
+      assert.doesNotMatch(err.message, /roundtable/);
+      return true;
+    },
+  );
 });

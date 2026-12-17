@@ -670,9 +670,9 @@ export async function loadSupervisorBinding(home: string, deps: ControlDeps = {}
   const fromProject = await bindingFromProjects(home, deps, supervisor);
   if (fromProject) return fromProject;
   throw new Error(
-    'supervisor session harness is not configured. Write ~/.roundtable/supervisor.json '
+    'supervisor session harness is not configured. Write ~/.solosteward/supervisor.json '
     + '({ "harness", "model", "worktree" }) using agy or command. '
-    + 'roundtable supervise will not claim lanes on its own.',
+    + 'solosteward supervise will not claim lanes on its own.',
   );
 }
 
