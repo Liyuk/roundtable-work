@@ -524,3 +524,29 @@ test('git commitAll uses solosteward author name and email', async (t) => {
   const author = execFileSync(GIT, ['-C', wt, 'log', '-1', '--format=%an <%ae>'], { encoding: 'utf8' }).trim();
   assert.equal(author, 'solosteward <solosteward@invalid>');
 });
+
+test('forge prepareRevertBranch uses solosteward author name and email', async (t) => {
+  const { workspace, bare, gitLog, parentEnv, ghPath } = await workspaceWithBareRemote(t, { ghBody: baseFakeGh() });
+  writeFileSync(join(workspace, 'revert-me.txt'), 'content\n');
+  git(['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-C', workspace, 'add', 'revert-me.txt'], workspace);
+  git(['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-C', workspace, 'commit', '-q', '-m', 'add file'], workspace);
+  const mergeSha = execFileSync(GIT, ['-C', workspace, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  git(['-C', workspace, 'push', '-q', 'origin', 'main'], workspace);
+
+  const forge = await createForgeClient({ workspace, gh: ghPath, env: parentEnv });
+  const { branch, headSha } = await forge.prepareRevertBranch(mergeSha);
+  assert.match(headSha, /^[0-9a-f]{40}$/);
+
+  const revertCall = readLog(gitLog).find((args) => args.includes('revert'));
+  assert.ok(revertCall);
+  assert.ok(revertCall.includes('user.email=solosteward@invalid'));
+  assert.ok(revertCall.includes('user.name=solosteward'));
+
+  const pushCall = readLog(gitLog).find((args) => args.includes('push') && args.includes(`HEAD:refs/heads/${branch}`));
+  assert.ok(pushCall);
+  assert.ok(pushCall.includes('user.email=solosteward@invalid'));
+  assert.ok(pushCall.includes('user.name=solosteward'));
+
+  const author = execFileSync(GIT, ['-C', bare, 'log', '-1', '--format=%an <%ae>', headSha], { encoding: 'utf8' }).trim();
+  assert.equal(author, 'solosteward <solosteward@invalid>');
+});
