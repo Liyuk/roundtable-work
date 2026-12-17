@@ -363,7 +363,7 @@ export function formatProjectConfig(config: ProjectConfig): string {
 }
 
 export async function writeProjectConfig(checkout: string, config: ProjectConfig): Promise<string> {
-  const path = join(checkout, '.roundtable.yml');
+  const path = join(checkout, '.solosteward.yml');
   await writeFile(path, formatProjectConfig(config));
   return path;
 }
@@ -398,7 +398,7 @@ export function projectConfigFromSettings(raw: unknown): ProjectConfig {
   return config;
 }
 
-/** Copy `.roundtable/settings.json` into `.roundtable.yml` once. Returns true when it wrote the file. */
+/** Copy `.roundtable/settings.json` into `.solosteward.yml` once. Returns true when it wrote the file. */
 export async function migrateWorkspaceSettings(checkout: string): Promise<boolean> {
   if (await findConfigPath(checkout)) return false;
   const settingsPath = join(checkout, '.roundtable', 'settings.json');

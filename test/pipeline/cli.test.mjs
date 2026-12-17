@@ -20,6 +20,10 @@ import {
   renderSystemdUnit,
 } from '../../runtime/cli.ts';
 import {
+  defaultProjectConfig,
+  writeProjectConfig,
+} from '../../runtime/project-config.ts';
+import {
   CURRENT_LINK,
   PACKAGE_BIN,
   readActiveSha,
@@ -696,4 +700,45 @@ test('SOLOSTEWARD_SUPERVISOR=launchd writes refused marker and run start, and SO
   });
   assert.equal(overrideRunCode, 1);
   assert.equal(existsSync(join(layout2.workspace, '.roundtable', 'state', 'starts.jsonl')), false);
+});
+
+test('writeProjectConfig writes .solosteward.yml', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ss-write-config-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const cfg = defaultProjectConfig();
+  cfg.checkCommand = 'npm test';
+  const writtenPath = await writeProjectConfig(dir, cfg);
+
+  assert.equal(writtenPath, join(dir, '.solosteward.yml'));
+  assert.equal(existsSync(join(dir, '.solosteward.yml')), true);
+  assert.equal(existsSync(join(dir, '.roundtable.yml')), false);
+});
+
+test('solosteward add writes .solosteward.yml on migration and prints wrote .solosteward.yml', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ss-add-migrate-'));
+  const home = mkdtempSync(join(tmpdir(), 'ss-add-home-'));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  gitInit(dir);
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/octocat/hello-world.git'], { cwd: dir });
+  mkdirSync(join(dir, '.roundtable'), { recursive: true });
+  writeFileSync(join(dir, '.roundtable', 'settings.json'), JSON.stringify(VALID_SETTINGS));
+
+  let out = '';
+  let err = '';
+  const code = await main(['add', dir], {
+    home,
+    cwd: dir,
+    stdout: { write: (s) => { out += s; } },
+    stderr: { write: (s) => { err += s; } },
+  });
+
+  assert.equal(code, 0, err);
+  assert.equal(existsSync(join(dir, '.solosteward.yml')), true);
+  assert.equal(existsSync(join(dir, '.roundtable.yml')), false);
+  assert.match(out, /^wrote \.solosteward\.yml\nregistered octocat\/hello-world\n$/);
 });
