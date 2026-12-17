@@ -9,6 +9,7 @@ import { formatAsk, parseAsk, postAsk, settleAsks } from '../../runtime/ask.ts';
 import { createForgeClient } from '../../runtime/forge-github.ts';
 import { assertLanePush, createGitClient } from '../../runtime/git-github.ts';
 import {
+  collect,
   createHarness,
   parseAgyUsage,
   quotaDecision,
@@ -1178,4 +1179,19 @@ test('postAsk, settleAsks, and splitOpenRequirements handle ss:* labels and igno
   assert.equal(filed, 1);
   assert.equal(parent.labels.includes('ss:go'), false);
   assert.equal(created[0].labels.includes('ss:go'), true);
+});
+
+test('collect appends solosteward timeout prefix to stderr on harness timeout', async () => {
+  let killedWith = null;
+  const spawn = () => ({
+    stdout: { on() {} },
+    stderr: { on() {} },
+    on() {},
+    kill(signal) { killedWith = signal; },
+  });
+  const collected = await collect(spawn, 'fake-cli', [], {}, 1);
+  assert.equal(collected.code, 124);
+  assert.equal(killedWith, 'SIGKILL');
+  assert.ok(collected.stderr.includes('\nsolosteward: harness timed out'));
+  assert.equal(collected.stderr.includes('roundtable: harness timed out'), false);
 });
