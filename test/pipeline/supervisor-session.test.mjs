@@ -187,10 +187,10 @@ test('agyAdapter.runSession sends natural-language turns and passes --conversati
 
 test('commandAdapter.runSession passes session placeholders and supports plain-text replies', async () => {
   const spawn = fakeSpawn((call) => {
-    assert.equal(call.options.env.ROUNDTABLE_SESSION_ID, 'cmd-sess-9');
-    assert.equal(call.options.env.ROUNDTABLE_RESUME, '1');
-    assert.equal(call.options.env.ROUNDTABLE_PROMPT, 'Summarize status');
-    assert.equal(call.options.env.ROUNDTABLE_PROMPT.includes('RoleResult'), false);
+    assert.equal(call.options.env.SOLOSTEWARD_SESSION_ID, 'cmd-sess-9');
+    assert.equal(call.options.env.SOLOSTEWARD_RESUME, '1');
+    assert.equal(call.options.env.SOLOSTEWARD_PROMPT, 'Summarize status');
+    assert.equal(call.options.env.SOLOSTEWARD_PROMPT.includes('RoleResult'), false);
     assert.deepEqual(call.args, ['--session', 'cmd-sess-9', '--resume', '1']);
     return { code: 0, stdout: 'All lanes idle.\n' };
   });
@@ -452,7 +452,7 @@ test('project and global configs support optional supervisor role configuration'
     });
     assert.equal(code, 0);
     assert.equal(spawn.calls[0].command, 'my-sup');
-    assert.equal(spawn.calls[0].options.env.ROUNDTABLE_MODEL, 'sup-custom');
+    assert.equal(spawn.calls[0].options.env.SOLOSTEWARD_MODEL, 'sup-custom');
     assert.equal(out.join('').trim(), 'Supervisor online.');
   } finally {
     rmSync(home, { recursive: true, force: true });
