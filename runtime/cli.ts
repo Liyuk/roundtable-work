@@ -142,7 +142,7 @@ export const DEFAULT_SETTINGS: Settings = {
     autoPaths: [],
     silentPaths: [],
     testGlobs: ['test/**', '**/*.test.*', '**/*.spec.*'],
-    safetyPaths: ['runtime/intake.ts', 'runtime/inbox.ts', 'runtime/pipeline.ts', 'runtime/completion.ts', 'runtime/outbox.ts', 'bin/roundtable.ts', '.github/workflows/', 'scripts/rt-bench.mjs', 'scripts/rt-bench/', 'docs/autonomy-benchmark.md', 'docs/design/v2.md'],
+    safetyPaths: ['runtime/intake.ts', 'runtime/inbox.ts', 'runtime/pipeline.ts', 'runtime/completion.ts', 'runtime/outbox.ts', 'bin/solosteward.ts', 'bin/roundtable.ts', '.github/workflows/', 'scripts/rt-bench.mjs', 'scripts/rt-bench/', 'docs/autonomy-benchmark.md', 'docs/design/v2.md'],
     requiredChecks: [],
   },
   upgrade: { follow: false },
