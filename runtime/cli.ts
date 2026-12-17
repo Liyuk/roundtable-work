@@ -916,7 +916,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
 
   const cmd = argv[0];
   if (!cmd || !V2_COMMANDS.has(cmd)) {
-    if (cmd) stderr.write(`roundtable: unknown command: ${cmd}\n`);
+    if (cmd) stderr.write(`solosteward: unknown command: ${cmd}\n`);
     stderr.write(USAGE);
     return 2;
   }
