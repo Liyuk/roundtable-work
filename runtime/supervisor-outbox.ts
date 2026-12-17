@@ -116,7 +116,9 @@ export async function loadWebhookAdapters(
     }
   }
 
-  const envWebhookUrl = typeof env.ROUNDTABLE_WEBHOOK_URL === 'string' ? env.ROUNDTABLE_WEBHOOK_URL.trim() : '';
+  const solostewardWebhookUrl = typeof env.SOLOSTEWARD_WEBHOOK_URL === 'string' ? env.SOLOSTEWARD_WEBHOOK_URL.trim() : '';
+  const roundtableWebhookUrl = typeof env.ROUNDTABLE_WEBHOOK_URL === 'string' ? env.ROUNDTABLE_WEBHOOK_URL.trim() : '';
+  const envWebhookUrl = solostewardWebhookUrl || roundtableWebhookUrl;
   if (envWebhookUrl) {
     adapters.default = buildWebhookAdapter({ url: envWebhookUrl }, options);
   }
