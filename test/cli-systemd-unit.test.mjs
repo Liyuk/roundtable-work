@@ -5,7 +5,13 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { main, renderGlobalSystemdUnit } from '../runtime/cli.ts';
+import {
+  loadRollbackUnitTemplate,
+  loadUnitTemplate,
+  main,
+  renderGlobalSystemdUnit,
+  renderSystemdUnit,
+} from '../runtime/cli.ts';
 import { CURRENT_LINK, PACKAGE_BIN } from '../runtime/upgrade.ts';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -88,4 +94,30 @@ test('usage help and deploy docs document systemd-unit and systemd --user setup'
   assert.match(deployDoc, /solosteward systemd-unit --global --log-dir/);
   assert.match(deployDoc, /systemctl --user enable --now/);
   assert.match(deployDoc, /loginctl enable-linger/);
+});
+
+test('loadUnitTemplate and loadRollbackUnitTemplate prefer solosteward templates and render cleanly', async () => {
+  const executableLines = (unit) => unit.split('\n').filter((l) => l.trim() && !l.trimStart().startsWith('#')).join('\n');
+
+  const unitTemplate = await loadUnitTemplate();
+  assert.match(unitTemplate, /^Description=SoloSteward queue drainer$/m);
+  assert.match(unitTemplate, /^OnFailure=solosteward-rollback\.service$/m);
+  const renderedUnit = renderSystemdUnit(
+    { workspace: '/ws', entry: `/opt/pins/${CURRENT_LINK}/${PACKAGE_BIN}` },
+    unitTemplate,
+  );
+  assert.match(renderedUnit, /^WorkingDirectory=\/ws$/m);
+  assert.match(renderedUnit, new RegExp(`^ExecStart=/opt/pins/${CURRENT_LINK}/${PACKAGE_BIN} run --workspace /ws$`, 'm'));
+  assert.doesNotMatch(executableLines(renderedUnit), /<[a-z-]+>/);
+
+  const rollbackTemplate = await loadRollbackUnitTemplate();
+  assert.match(rollbackTemplate, /^Description=SoloSteward pin rollback after unit failure$/m);
+  assert.match(rollbackTemplate, /^ExecStartPost=systemctl --user reset-failed solosteward\.service$/m);
+  assert.match(rollbackTemplate, /^ExecStartPost=systemctl --user start solosteward\.service$/m);
+  const renderedRollback = renderSystemdUnit(
+    { workspace: '/ws', entry: `/opt/pins/${CURRENT_LINK}/${PACKAGE_BIN}` },
+    rollbackTemplate,
+  );
+  assert.match(renderedRollback, new RegExp(`^ExecStart=/opt/pins/${CURRENT_LINK}/${PACKAGE_BIN} rollback --workspace /ws$`, 'm'));
+  assert.doesNotMatch(executableLines(renderedRollback), /<[a-z-]+>/);
 });

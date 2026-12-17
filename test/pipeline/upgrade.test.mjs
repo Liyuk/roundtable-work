@@ -298,7 +298,7 @@ test('systemd unit template documents current entry and does not suppress upgrad
   const template = await loadUnitTemplate();
   assert.match(template, /current\/bin\/roundtable\.ts/);
   assert.match(template, /^RestartPreventExitStatus=78$/m);
-  assert.match(template, /^OnFailure=roundtable-rollback\.service$/m);
+  assert.match(template, /^OnFailure=solosteward-rollback\.service$/m);
   assert.doesNotMatch(template, /RestartPreventExitStatus=.*\b75\b/);
 });
 
@@ -309,8 +309,8 @@ test('rollback unit runs rollback and clears the main unit failure state', async
     template,
   );
   assert.match(unit, /rollback --workspace \/ws/);
-  assert.match(unit, /reset-failed roundtable\.service/);
-  assert.match(unit, /start roundtable\.service/);
+  assert.match(unit, /reset-failed solosteward\.service/);
+  assert.match(unit, /start solosteward\.service/);
 });
 
 test('rollback command restores the previous pin and exits 0', async (t) => {
