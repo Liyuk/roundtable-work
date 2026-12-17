@@ -1,5 +1,5 @@
 # TEMPLATE ONLY. systemd --user oneshot: rollback the pin after the main unit fails.
-# Install beside solosteward.service. <entry> is the same releases/current/bin/roundtable.ts path.
+# Install beside solosteward.service. <entry> is the same <releases>/current/bin/solosteward.ts path.
 [Unit]
 Description=SoloSteward pin rollback after unit failure
 
