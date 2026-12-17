@@ -11,7 +11,8 @@ export const SYSTEMD_UNIT_NAME = 'solosteward.service';
 
 const UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/solosteward.service', import.meta.url);
 const LEGACY_UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/roundtable.service', import.meta.url);
-const ROLLBACK_UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/roundtable-rollback.service', import.meta.url);
+const ROLLBACK_UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/solosteward-rollback.service', import.meta.url);
+const LEGACY_ROLLBACK_UNIT_TEMPLATE_URL = new URL('../deploy/systemd/user/roundtable-rollback.service', import.meta.url);
 
 export type UnitInput = { workspace: string; entry: string };
 
@@ -77,21 +78,25 @@ export function renderSystemdUnit(input: UnitInput, template = ''): string {
   return content;
 }
 
-/** Load the shipped systemd user unit template. */
-export async function loadUnitTemplate(): Promise<string> {
+async function readTemplateWithFallback(primary: URL, fallback: URL): Promise<string> {
   try {
-    return await readFile(fileURLToPath(UNIT_TEMPLATE_URL), 'utf8');
+    return await readFile(fileURLToPath(primary), 'utf8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return readFile(fileURLToPath(LEGACY_UNIT_TEMPLATE_URL), 'utf8');
+      return readFile(fileURLToPath(fallback), 'utf8');
     }
     throw err;
   }
 }
 
+/** Load the shipped systemd user unit template. */
+export async function loadUnitTemplate(): Promise<string> {
+  return readTemplateWithFallback(UNIT_TEMPLATE_URL, LEGACY_UNIT_TEMPLATE_URL);
+}
+
 /** Load the shipped systemd rollback unit template. */
 export async function loadRollbackUnitTemplate(): Promise<string> {
-  return readFile(fileURLToPath(ROLLBACK_UNIT_TEMPLATE_URL), 'utf8');
+  return readTemplateWithFallback(ROLLBACK_UNIT_TEMPLATE_URL, LEGACY_ROLLBACK_UNIT_TEMPLATE_URL);
 }
 
 /** Render the global machine supervisor systemd --user unit. */
