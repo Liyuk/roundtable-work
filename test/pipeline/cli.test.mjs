@@ -126,7 +126,7 @@ test('launchd supervisor turns config refusal into exit 78 and a refused marker'
     entryPath: layout.entryPath,
     env: {
       ...process.env,
-      ROUNDTABLE_SUPERVISOR: 'launchd',
+      SOLOSTEWARD_SUPERVISOR: 'launchd',
       PATH: `${layout.pathEntries.join(':')}:${process.env.PATH}`,
     },
     stderr: { write: () => {} },
@@ -241,7 +241,7 @@ test('launchd run records a start even when context build throws', async (t) => 
     entryPath: layout.entryPath,
     env: {
       ...process.env,
-      ROUNDTABLE_SUPERVISOR: 'launchd',
+      SOLOSTEWARD_SUPERVISOR: 'launchd',
       PATH: `${layout.pathEntries.join(':')}:${process.env.PATH}`,
     },
     resolveProductionClients: async () => {
@@ -266,7 +266,7 @@ test('launchd run refusal exits non-zero and still records a supervised start', 
     entryPath: layout.entryPath,
     env: {
       ...process.env,
-      ROUNDTABLE_SUPERVISOR: 'launchd',
+      SOLOSTEWARD_SUPERVISOR: 'launchd',
       PATH: `${layout.pathEntries.join(':')}:${process.env.PATH}`,
     },
     stderr: { write: () => {} },
