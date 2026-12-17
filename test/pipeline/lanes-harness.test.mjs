@@ -1049,7 +1049,7 @@ test('implementer retry carries dirty worktree context after timeout and stays u
   assert.equal(cleanPrompts[1], cleanPrompts[0]);
 });
 
-test('ProjectConfig round-trips role timeouts, ignores invalid values, and repo .roundtable.yml sets implementTimeoutSec', async (t) => {
+test('ProjectConfig round-trips role timeouts, ignores invalid values, and repo .solosteward.yml sets implementTimeoutSec', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rt-cfg-timeouts-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
