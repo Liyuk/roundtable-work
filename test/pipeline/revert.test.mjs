@@ -291,6 +291,7 @@ test('unattributed red posts one question and reverts nothing', async (t) => {
   assert.equal(state.prCreates, 0);
   assert.ok(openInbox(workspace).row('question:red-default'));
   assert.equal(state.comments.length, 1);
+  assert.match(state.comments[0].body, /^SoloSteward:/);
   await runRedDefaultBranchRevert(d);
   assert.equal(state.comments.length, 1);
 });
@@ -404,7 +405,9 @@ test('after a settled revert while still red, one question and no further revert
   assert.ok(openInbox(workspace).row('question:red-default-after-revert'));
   await runRedDefaultBranchRevert(d);
   assert.equal(state.prCreates, 0);
-  assert.equal(state.comments.filter((c) => c.body.includes('still red')).length, 1);
+  const unhealedComments = state.comments.filter((c) => c.body.includes('still red'));
+  assert.equal(unhealedComments.length, 1);
+  assert.match(unhealedComments[0].body, /^SoloSteward:/);
 });
 
 test('while the default branch is red, completion merge and new claims refuse', async (t) => {
