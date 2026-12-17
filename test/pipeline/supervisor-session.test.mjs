@@ -390,7 +390,7 @@ test('project and global configs support optional supervisor role configuration'
     });
 
     // Project config without roles.supervisor leaves it undefined and resolves to global.
-    writeFileSync(join(checkout, '.roundtable.yml'), [
+    writeFileSync(join(checkout, '.solosteward.yml'), [
       'checkCommand: npm test',
       'lanes: 2',
       'roles:',
@@ -404,7 +404,7 @@ test('project and global configs support optional supervisor role configuration'
     assert.deepEqual(resolveSupervisorRole(withoutSup, globalCfg), globalCfg.supervisor);
 
     // Project config with roles.supervisor overrides global and round-trips through formatProjectConfig.
-    writeFileSync(join(checkout, '.roundtable.yml'), [
+    writeFileSync(join(checkout, '.solosteward.yml'), [
       'checkCommand: npm test',
       'lanes: 2',
       'roles:',
@@ -427,7 +427,7 @@ test('project and global configs support optional supervisor role configuration'
 
     const formatted = formatProjectConfig(withSup);
     assert.match(formatted, /supervisor:/);
-    writeFileSync(join(checkout, '.roundtable.yml'), formatted);
+    writeFileSync(join(checkout, '.solosteward.yml'), formatted);
     const reparsed = await loadProjectConfig(checkout);
     assert.deepEqual(reparsed.roles.supervisor, withSup.roles.supervisor);
 
