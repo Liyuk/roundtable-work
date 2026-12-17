@@ -135,7 +135,7 @@ function setupReviewScenario(t, onHarness) {
   const spawn = fakeSpawn((call) => {
     if (call.command !== 'fake-harness') return { code: 0, stdout: '' };
     const env = call.options.env ?? {};
-    const entry = { role: env.ROUNDTABLE_ROLE, prompt: env.ROUNDTABLE_PROMPT ?? '', head: pr.headSha };
+    const entry = { role: env.SOLOSTEWARD_ROLE, prompt: env.SOLOSTEWARD_PROMPT ?? '', head: pr.headSha };
     roleCalls.push(entry);
     const reply = onHarness(entry, roleCalls);
     return { code: 0, stdout: JSON.stringify(reply) };
