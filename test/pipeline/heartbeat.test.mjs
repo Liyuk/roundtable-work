@@ -237,6 +237,25 @@ test('failed heartbeat edit logs one stderr line and never stops the loop or jou
   assert.equal(existsSync(join(layout.workspace, '.roundtable', 'state', 'actions.jsonl')), false);
 });
 
+test('failed heartbeat edit writes solosteward: heartbeat edit failed: prefix to stderr', async (t) => {
+  const layout = makeLayout(t);
+  const forge = makeForge({ failWith: new Error('edit rejected') });
+  const stderr = captureStream();
+  const code = await runLoop({
+    workspace: layout.workspace,
+    entryPath: layout.entryPath,
+    settings: baseSettings({ heartbeat: { issue: 88 } }),
+    pathEntries: layout.pathEntries,
+    forge,
+    usagePercent: async () => 10,
+    usagePauseAt: new Date('2026-12-08T04:00:00.000Z'),
+    stdout: captureStream().stream,
+    stderr: stderr.stream,
+  });
+  assert.equal(code, 0);
+  assert.equal(stderr.text(), 'solosteward: heartbeat edit failed: edit rejected\n');
+});
+
 test('github forge updateIssueBody invokes gh issue edit with --body', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'rt-gh-hb-'));
   const binDir = join(root, 'bin');
