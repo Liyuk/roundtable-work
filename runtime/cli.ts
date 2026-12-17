@@ -73,7 +73,7 @@ export {
 
 const V2_COMMANDS = new Set(['init', 'doctor', 'run', 'status', 'rollback', 'install', 'launchd-plist', 'systemd-unit', 'add', 'supervise', 'chat', 'supervisor', 'inbox', 'outbox']);
 
-const USAGE = `usage: roundtable <command> [--workspace <path>]
+const USAGE = `usage: solosteward <command> [--workspace <path>]
   init [--workspace <path>] [--e2e-command <cmd>] [--required-check <name>]...
                                   write .roundtable/settings.json and an empty state directory
   add <repo-path-or-owner/repo> [--supervisor <name>]

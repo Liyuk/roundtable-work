@@ -67,7 +67,7 @@ test('node runs the bin without starting a compiler process', (t) => {
 
   const usage = spawnSync(process.execPath, [BIN], { encoding: 'utf8', env });
   assert.equal(usage.status, 2, usage.stderr);
-  assert.match(usage.stderr, /usage: roundtable/);
+  assert.match(usage.stderr, /usage: solosteward/);
   assert.equal(spawnSync(process.execPath, ['-e', `require('fs').accessSync(${JSON.stringify(marker)})`]).status, 1);
 
   const pack = spawnSync('npm', ['pack', '--json', '--silent'], { cwd: root, encoding: 'utf8' });
@@ -85,7 +85,7 @@ test('node runs the bin without starting a compiler process', (t) => {
     const packedBin = join(packedRoot, binRel);
     const packed = spawnSync(process.execPath, [packedBin], { encoding: 'utf8', env, cwd: packedRoot });
     assert.equal(packed.status, 2, packed.stderr);
-    assert.match(packed.stderr, /usage: roundtable/);
+    assert.match(packed.stderr, /usage: solosteward/);
     assert.equal(spawnSync(process.execPath, ['-e', `require('fs').accessSync(${JSON.stringify(marker)})`]).status, 1);
   }
 });
