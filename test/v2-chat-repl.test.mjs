@@ -369,7 +369,7 @@ test('TTY supervisor with multiple supervisors prompts to pick and confirm, reco
   assert.match(out, /Invalid supervisor selection "99"\./);
   assert.match(out, /Confirm supervisor "beta"\? \[Y\/n\]/);
   assert.match(out, /supervisor session \(beta\):/);
-  assert.match(err, /roundtable supervisor: /);
+  assert.match(err, /solosteward supervisor: /);
   assert.match(out, /Recovered on turn 2/);
   assert.equal(calls.length, 2);
 
