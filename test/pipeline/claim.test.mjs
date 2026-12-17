@@ -56,7 +56,7 @@ function pinLayout(t) {
   const workspace = mkdtempSync(join(tmpdir(), 'rt-claim-ws-'));
   const install = mkdtempSync(join(tmpdir(), 'rt-claim-pin-'));
   mkdirSync(join(install, 'bin'), { recursive: true });
-  const entryPath = join(install, 'bin', 'roundtable');
+  const entryPath = join(install, 'bin', 'solosteward');
   writeFileSync(entryPath, '#!/usr/bin/env node\n');
   const grokBin = mkdtempSync(join(tmpdir(), 'rt-grok-'));
   const grok = join(grokBin, 'grok');
