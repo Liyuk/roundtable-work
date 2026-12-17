@@ -102,9 +102,10 @@ test('launchd plist starts with node, sets PATH, logs, supervisor env, and keep-
   const argsBlock = plist.split('<key>ProgramArguments</key>')[1].split('</array>')[0];
   assert.ok(argsBlock.includes(`<string>${nodePath}</string>`));
   assert.ok(argsBlock.includes(`<string>${entry}</string>`));
+  assert.match(plist, /<key>Label<\/key>\s*<string>io\.solosteward\.drainer<\/string>/);
   assert.match(plist, /<key>PATH<\/key>\s*<string>[^<]+\/usr\/bin:\/bin:\/usr\/sbin:\/sbin<\/string>/);
-  assert.match(plist, /<key>StandardOutPath<\/key>\s*<string>\/ws\/\.roundtable\/state\/roundtable\.out\.log<\/string>/);
-  assert.match(plist, /<key>StandardErrorPath<\/key>\s*<string>\/ws\/\.roundtable\/state\/roundtable\.err\.log<\/string>/);
+  assert.match(plist, /<key>StandardOutPath<\/key>\s*<string>\/ws\/\.solosteward\/state\/solosteward\.out\.log<\/string>/);
+  assert.match(plist, /<key>StandardErrorPath<\/key>\s*<string>\/ws\/\.solosteward\/state\/solosteward\.err\.log<\/string>/);
   assert.match(plist, /<key>KeepAlive<\/key>/);
   assert.match(plist, /<key>SuccessfulExit<\/key>\s*<false\/>/);
   assert.match(plist, /<key>ThrottleInterval<\/key>\s*<integer>720<\/integer>/);

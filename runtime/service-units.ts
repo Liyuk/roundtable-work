@@ -143,13 +143,13 @@ export function renderGlobalLaunchdPlist(input: GlobalServiceUnitInput): string 
 export function renderLaunchdPlist(input: LaunchdPlistInput): string {
   const nodePath = input.nodePath ?? process.execPath;
   const entry = unitEntryPath(input.releasesRoot);
-  const logDir = join(input.workspace, '.roundtable', 'state');
+  const logDir = join(input.workspace, '.solosteward', 'state');
   return renderLaunchdPlistXml({
-    label: 'io.roundtable.drainer',
+    label: 'io.solosteward.drainer',
     args: [nodePath, entry, 'run', '--workspace', input.workspace],
     workingDirectory: input.workspace,
-    stdoutPath: join(logDir, 'roundtable.out.log'),
-    stderrPath: join(logDir, 'roundtable.err.log'),
+    stdoutPath: join(logDir, 'solosteward.out.log'),
+    stderrPath: join(logDir, 'solosteward.err.log'),
     throttleInterval: 720,
     pathValue: defaultServicePath(nodePath),
   });
