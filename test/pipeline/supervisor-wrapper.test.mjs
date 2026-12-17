@@ -165,7 +165,7 @@ test('launchd crash-restart budget triggers rollbackPending before waking superv
 
     const code = await supervise({
       home,
-      env: { ...process.env, ROUNDTABLE_SUPERVISOR: 'launchd' },
+      env: { ...process.env, SOLOSTEWARD_SUPERVISOR: 'launchd' },
       entryPath: join(releases, 'newsha', 'bin', 'roundtable.ts'),
       releasesRoot: releases,
       once: true,
