@@ -254,8 +254,8 @@ test('add migrates settings once and registers the project', async () => {
   });
   assert.equal(code, 0, lines.join(''));
   assert.match(lines.join(''), /registered acme\/widget/);
-  assert.match(lines.join(''), /wrote \.roundtable\.yml/);
-  const yml = readFileSync(join(repo, '.roundtable.yml'), 'utf8');
+  assert.match(lines.join(''), /wrote \.solosteward\.yml/);
+  const yml = readFileSync(join(repo, '.solosteward.yml'), 'utf8');
   assert.match(yml, /node scripts\/check\.mjs/);
   assert.match(yml, /composer-2\.5/);
   const registry = JSON.parse(readFileSync(join(home, '.solosteward', 'registry.json'), 'utf8'));
@@ -1068,7 +1068,7 @@ test('ProjectConfig round-trips role timeouts, ignores invalid values, and repo 
   assert.equal(loaded.fixTimeoutSec, 900);
   assert.equal(loaded.reviewTimeoutSec, 300);
 
-  writeFileSync(join(dir, '.roundtable.yml'), [
+  writeFileSync(join(dir, '.solosteward.yml'), [
     'checkTimeoutSec: 0',
     'implementTimeoutSec: -10',
     'fixTimeoutSec: 0',
