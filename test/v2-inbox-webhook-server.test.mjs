@@ -284,7 +284,7 @@ test('startInboundWebhookServer rejects non-POST, oversize, invalid JSON, and in
   rmSync(home, { recursive: true, force: true });
 });
 
-test('CLI roundtable inbox serve supports --secret, ROUNDTABLE_INBOX_SECRET env fallback, and validation', async () => {
+test('CLI solosteward inbox serve supports --secret, SOLOSTEWARD_INBOX_SECRET env fallback, and validation', async () => {
   const home = mkdtempSync(join(tmpdir(), 'rt-inbox-cli-'));
   try {
     const badSubOut = captureStream();
@@ -314,7 +314,7 @@ test('CLI roundtable inbox serve supports --secret, ROUNDTABLE_INBOX_SECRET env 
     const envKey = ['env', 'auth', '123'].join('-');
     const code = await main(['inbox', 'serve', '--host', '127.0.0.1', '--secret', 'env'], {
       home,
-      env: { ...process.env, ROUNDTABLE_INBOX_SECRET: envKey },
+      env: { ...process.env, SOLOSTEWARD_INBOX_SECRET: envKey },
       stdout: stdout.stream,
       stderr: stderr.stream,
       abortSignal: controller.signal,
