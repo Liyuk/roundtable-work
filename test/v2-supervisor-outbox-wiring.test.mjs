@@ -114,7 +114,7 @@ test('openOutbox persists idempotently and flush leaves unconfigured channels qu
   }
 });
 
-test('supervise wires default openOutbox and flushes via ROUNDTABLE_WEBHOOK_URL idempotently', async () => {
+test('supervise wires default openOutbox and flushes via SOLOSTEWARD_WEBHOOK_URL idempotently', async () => {
   const home = mkdtempSync(join(tmpdir(), 'rt-sup-outbox-env-'));
   const webhook = await startWebhookServer();
   try {
@@ -138,7 +138,7 @@ test('supervise wires default openOutbox and flushes via ROUNDTABLE_WEBHOOK_URL 
     const code = await supervise({
       home,
       once: true,
-      env: { ROUNDTABLE_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
+      env: { SOLOSTEWARD_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
       now: () => 1_700_000_001_000,
       supervisorBinding: harness.binding,
     });
@@ -157,7 +157,7 @@ test('supervise wires default openOutbox and flushes via ROUNDTABLE_WEBHOOK_URL 
     const code2 = await supervise({
       home,
       once: true,
-      env: { ROUNDTABLE_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
+      env: { SOLOSTEWARD_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
       now: () => 1_700_000_002_000,
       supervisorBinding: harness.binding,
     });
@@ -251,7 +251,7 @@ test('supervise flush is best-effort on webhook errors and retries on next wake'
     const code1 = await supervise({
       home,
       once: true,
-      env: { ROUNDTABLE_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
+      env: { SOLOSTEWARD_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
       now: () => 1_700_000_001_000,
       supervisorBinding: harness.binding,
       onNote: (line) => { notes.push(line); },
@@ -265,7 +265,7 @@ test('supervise flush is best-effort on webhook errors and retries on next wake'
     const codeNetErr = await supervise({
       home,
       once: true,
-      env: { ROUNDTABLE_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
+      env: { SOLOSTEWARD_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
       now: () => 1_700_000_002_000,
       supervisorBinding: harness.binding,
       fetch: async () => {
@@ -282,7 +282,7 @@ test('supervise flush is best-effort on webhook errors and retries on next wake'
     const code2 = await supervise({
       home,
       once: true,
-      env: { ROUNDTABLE_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
+      env: { SOLOSTEWARD_WEBHOOK_URL: `${webhook.baseUrl}/hook` },
       now: () => 1_700_000_005_000,
       supervisorBinding: harness.binding,
     });
