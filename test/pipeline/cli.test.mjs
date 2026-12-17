@@ -31,7 +31,7 @@ import {
 } from '../../runtime/upgrade.ts';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
-const BIN = join(repoRoot, 'bin/roundtable.ts');
+const BIN = join(repoRoot, 'bin/solosteward.ts');
 
 const VALID_SETTINGS = {
   ...DEFAULT_SETTINGS,
@@ -90,7 +90,7 @@ test('unknown command prints v2 usage and exits non-zero without legacy fallback
 
 test('rendered systemd unit uses on-failure restart, hourly burst of five, and skips exit 78', async () => {
   const template = await loadUnitTemplate();
-  const unit = renderSystemdUnit({ workspace: '/ws', entry: '/pin/bin/roundtable' }, template);
+  const unit = renderSystemdUnit({ workspace: '/ws', entry: '/pin/bin/solosteward' }, template);
   assert.match(unit, /^Restart=on-failure$/m);
   assert.match(unit, /^StartLimitIntervalSec=3600$/m);
   assert.match(unit, /^StartLimitBurst=5$/m);
