@@ -74,6 +74,7 @@ export type SupervisorEvent = InboxRow;
 
 export type SupervisorWakeResult = {
   restart?: boolean;
+  advanceFailed?: boolean;
   upgradeSha?: string;
   upgradeCheckout?: string;
 };
@@ -211,6 +212,8 @@ export type SuperviseDeps = {
   cycleMs?: number;
   ciPollMs?: number;
   heartbeatMs?: number;
+  retryBaseMs?: number;
+  retryMaxMs?: number;
   stallMs?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -295,7 +298,15 @@ export async function loadInboundWebhookConfig(
 
 export const DEFAULT_CYCLE_MS = 300_000;
 export const DEFAULT_CI_POLL_MS = 60_000;
+export const DEFAULT_RETRY_BASE_MS = 30_000;
+export const DEFAULT_RETRY_MAX_MS = 30 * 60_000;
 const DEFAULT_HEARTBEAT_MS = 6 * 60 * 60 * 1000;
+
+function computeRetryBackoffMs(failures: number, baseMs: number, maxMs: number): number {
+  if (failures <= 0) return 0;
+  const exp = Math.min(failures - 1, 20);
+  return Math.min(maxMs, baseMs * 2 ** exp);
+}
 
 async function hasAnyCiWaitLane(home: string, supervisor?: string): Promise<boolean> {
   const projects = supervisor === undefined
@@ -321,6 +332,9 @@ type SupervisorWakeTracker = {
   lastDeliveredAt: number | null;
   wasQueueEmpty: boolean;
   hasCiWaitLanes: boolean;
+  consecutiveFailures: number;
+  retryAt: number | null;
+  lastCheckedAt: number | null;
 };
 
 async function loadConsumedGlobalIds(
@@ -532,6 +546,8 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
   const cycleMs = deps.cycleMs ?? DEFAULT_CYCLE_MS;
   const ciPollMs = deps.ciPollMs ?? DEFAULT_CI_POLL_MS;
   const heartbeatMs = deps.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+  const retryBaseMs = deps.retryBaseMs ?? DEFAULT_RETRY_BASE_MS;
+  const retryMaxMs = deps.retryMaxMs ?? DEFAULT_RETRY_MAX_MS;
   const gapThresholdMs = Math.max(cycleMs * 2, 120_000);
   const startBy: 'unit' | 'watchdog' | 'manual' = deps.startBy
     ?? (supervisorKind === 'launchd' ? 'unit' : 'manual');
@@ -634,23 +650,26 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
         };
 
         for (const sup of activeSupervisors) {
+          let tracker = trackers.get(sup);
+          if (!tracker) {
+            tracker = {
+              lastDeliveredFingerprint: null,
+              lastDeliveredAt: null,
+              wasQueueEmpty: false,
+              hasCiWaitLanes: false,
+              consecutiveFailures: 0,
+              retryAt: null,
+              lastCheckedAt: null,
+            };
+            trackers.set(sup, tracker);
+          }
+          const nowMs = deps.now?.() ?? Date.now();
+          tracker.lastCheckedAt = nowMs;
           try {
-            let tracker = trackers.get(sup);
-            if (!tracker) {
-              tracker = {
-                lastDeliveredFingerprint: null,
-                lastDeliveredAt: null,
-                wasQueueEmpty: false,
-                hasCiWaitLanes: false,
-              };
-              trackers.set(sup, tracker);
-            }
-
             const consumed = await ensureCursor(sup);
             const pending = unappliedGlobal.filter(
               (row) => (rowTargets.get(row.id) ?? []).includes(sup) && !consumed.has(row.id),
             );
-            const nowMs = deps.now?.() ?? Date.now();
             const snapshot = await collectSupervisorSnapshot(home, {
               supervisor: sup,
               openForge: deps.openForge,
@@ -691,11 +710,13 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
               && !tracker.wasQueueEmpty;
             const heartbeatDue = tracker.lastDeliveredAt !== null
               && (nowMs - tracker.lastDeliveredAt) >= heartbeatMs;
+            const retryDue = tracker.retryAt !== null && nowMs >= tracker.retryAt;
             const skipTick = pending.length === 0
               && tracker.lastDeliveredFingerprint !== null
               && snapshot.fingerprint === tracker.lastDeliveredFingerprint
               && !queueBecameEmpty
-              && !heartbeatDue;
+              && !heartbeatDue
+              && !retryDue;
 
             if (!skipTick) {
               const session = getSession(sup);
@@ -725,6 +746,14 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
               tracker.lastDeliveredFingerprint = snapshot.fingerprint;
               tracker.lastDeliveredAt = nowMs;
               tracker.wasQueueEmpty = snapshot.queueEmpty;
+              if (outcome?.advanceFailed) {
+                tracker.consecutiveFailures += 1;
+                const backoffMs = computeRetryBackoffMs(tracker.consecutiveFailures, retryBaseMs, retryMaxMs);
+                tracker.retryAt = nowMs + backoffMs;
+              } else {
+                tracker.consecutiveFailures = 0;
+                tracker.retryAt = null;
+              }
               if (outcome?.upgradeSha) {
                 await markConsumedGlobalRows();
                 await applyPinUpgrade(deps, home, startsAt, outcome.upgradeCheckout ?? '', outcome.upgradeSha, sup);
@@ -737,6 +766,9 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
               tracker.hasCiWaitLanes = await hasAnyCiWaitLane(home, sup);
             }
           } catch (err) {
+            tracker.consecutiveFailures += 1;
+            const backoffMs = computeRetryBackoffMs(tracker.consecutiveFailures, retryBaseMs, retryMaxMs);
+            tracker.retryAt = nowMs + backoffMs;
             const line = oneLine(err instanceof Error ? err.message : String(err));
             await appendSupervisorLog(home, line, sup);
             await deps.onError?.(err);
@@ -753,7 +785,14 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
       }
       if (deps.once) return 0;
       const anyCiWaitLanes = activeSupervisors.some((sup) => trackers.get(sup)?.hasCiWaitLanes);
-      const waitMs = anyCiWaitLanes && ciPollMs > 0 ? Math.min(cycleMs, ciPollMs) : cycleMs;
+      let waitMs = anyCiWaitLanes && ciPollMs > 0 ? Math.min(cycleMs, ciPollMs) : cycleMs;
+      for (const sup of activeSupervisors) {
+        const supTracker = trackers.get(sup);
+        if (supTracker?.retryAt != null && supTracker.lastCheckedAt != null) {
+          const untilRetry = Math.max(0, supTracker.retryAt - supTracker.lastCheckedAt);
+          if (untilRetry < waitMs) waitMs = untilRetry;
+        }
+      }
       await sleepController.wait(waitMs);
     }
   } finally {
@@ -776,11 +815,12 @@ export async function supervise(deps: SuperviseDeps = {}): Promise<number> {
 export async function runRegisteredCycles(
   home: string,
   deps: SuperviseDeps & { supervisor?: string } = {},
-): Promise<{ restart: boolean }> {
+): Promise<{ restart: boolean; failed: boolean }> {
   const projects = deps.supervisor !== undefined
     ? await projectsForSupervisor(home, deps.supervisor)
     : (await loadRegistry(home)).projects;
   let restart = false;
+  let failed = false;
   for (const project of projects) {
     try {
       const outcome = deps.advanceProject
@@ -788,11 +828,12 @@ export async function runRegisteredCycles(
         : await cycleProject(project, home, deps);
       if (outcome.restart) restart = true;
     } catch (err) {
+      failed = true;
       const line = oneLine(err instanceof Error ? err.message : String(err));
       await appendProjectLog(home, project.slug, line);
     }
   }
-  return { restart };
+  return { restart, failed };
 }
 
 export function createDefaultSupervisorSession(

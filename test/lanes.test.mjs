@@ -325,3 +325,106 @@ test('legacy rt:wip + rt:go orphan is resumed and existing rt/<N> PR is reviewed
   assert.equal(state.lanes[0].issue, null);
   assert.equal(issue.labels.includes('rt:wip'), false);
 });
+
+test('claimFree isolates addLabels failures so active ci-wait lanes still merge and other issues can claim', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'ss-lane-claim-err-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const failingIssue = { number: 1286, title: 'Transient label failure', body: 'Files: runtime/a.ts\n', labels: ['ss:go'], state: 'open' };
+  const nextIssue = { number: 1288, title: 'Next claimable issue', body: 'Files: runtime/c.ts\n', labels: ['ss:go'], state: 'open' };
+  const activeIssue = { number: 1282, title: 'Active ci-wait PR', body: 'Files: runtime/b.ts\n', labels: ['ss:go', 'ss:wip'], state: 'open' };
+  const pr1283 = { number: 1283, branch: 'ss/1282', headSha: 'sha-1282', merged: false, body: 'Closes #1282\n', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' };
+  const pulls = new Map([['ss/1282', pr1283]]);
+  const logs = [];
+
+  const forge = {
+    async listIssues() { return [failingIssue, nextIssue, activeIssue]; },
+    async addLabels(num, labels) {
+      if (num === 1286) {
+        throw new Error('GraphQL: Something went wrong while executing your query');
+      }
+      const target = [failingIssue, nextIssue, activeIssue].find((i) => i.number === num);
+      if (target) {
+        for (const l of labels) if (!target.labels.includes(l)) target.labels.push(l);
+      }
+    },
+    async removeLabels(num, labels) {
+      const target = [failingIssue, nextIssue, activeIssue].find((i) => i.number === num);
+      if (target) target.labels = target.labels.filter((l) => !labels.includes(l));
+    },
+    async comment() {},
+    async listComments() { return []; },
+    async closeIssue(num) {
+      const target = [failingIssue, nextIssue, activeIssue].find((i) => i.number === num);
+      if (target) target.state = 'closed';
+    },
+    async findPull(branch) { return pulls.get(branch) ?? null; },
+    async openPull({ branch, title, body }) {
+      const pr = { number: 1290, branch, headSha: 'sha-1288', merged: false, body, title, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' };
+      pulls.set(branch, pr);
+      return { number: 1290 };
+    },
+    async checks() { return [{ name: 'ci', status: 'completed', conclusion: 'success', runId: 'ci-1' }]; },
+    async failedLog() { return ''; },
+    async merge(num) {
+      for (const pr of pulls.values()) {
+        if (pr.number === num) pr.merged = true;
+      }
+    },
+    async defaultBranch() { return 'main'; },
+    async defaultHead() { return 'base-sha'; },
+    async createIssue() { return { number: 999 }; },
+    async diff() { return 'diff --git a/runtime/b.ts b/runtime/b.ts\n+ok\n'; },
+  };
+
+  const git = {
+    async ensureWorktree(num) {
+      const wt = join(root, String(num));
+      mkdirSync(wt, { recursive: true });
+      return wt;
+    },
+    async head(wt) { return wt.endsWith('1282') ? 'sha-1282' : 'sha-1288'; },
+    async ahead() { return true; },
+    async changedFiles() { return ['runtime/c.ts']; },
+    async commitAll() { return 'sha-1288'; },
+    async diff() { return 'diff --git a/runtime/c.ts b/runtime/c.ts\n+ok\n'; },
+    async pushLane() {},
+    async updateFromDefault(_wt, _base) { return { status: 'clean', head: 'sha-1282' }; },
+    async status() { return { dirty: [], stat: '' }; },
+  };
+
+  const createHarness = makeCreateHarness(() => roleOutcome({
+    runId: 'rev-ok',
+    verdict: 'pass',
+    evidence: ['runtime/b.ts:1 checked'],
+  }));
+
+  const config = makeConfig();
+  config.lanes = 2;
+  const state = emptyState(2);
+  state.usageCheckedAt = new Date().toISOString();
+  state.usageCache = null;
+  state.lanes[1].issue = 1282;
+  state.lanes[1].title = 'Active ci-wait PR';
+  state.lanes[1].stage = 'ci-wait';
+  state.lanes[1].pr = 1283;
+  state.lanes[1].head = 'sha-1282';
+
+  await runLaneCycle({
+    config,
+    forge,
+    git,
+    spawn: makeSpawn(),
+    createHarness,
+    state,
+    save: async () => {},
+    log: (line) => logs.push(line),
+  });
+
+  assert.ok(logs.some((line) => line.includes('failed to claim #1286') && line.includes('GraphQL')));
+  assert.equal(failingIssue.labels.includes('ss:wip'), false);
+  assert.equal(pr1283.merged, true);
+  assert.equal(state.lanes[1].issue, null);
+  assert.equal(nextIssue.labels.includes('ss:wip'), true);
+  assert.equal(pulls.has('ss/1288'), true);
+});
