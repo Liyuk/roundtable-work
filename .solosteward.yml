@@ -7,22 +7,22 @@ requiredChecks:
   - check (ubuntu-latest)
 pinAfterMerge: true
 implementTimeoutSec: 1800
-fallbackModel: gemini-4-neon-medium
-escalationModel: gemini-4-neon-high
+fallbackModel: radius/gemini-4-hydrogen
+escalationModel: google-ai-ultra/gemini-4-neon
 roles:
   implementer:
-    harness: agy
-    model: gemini-4-hydrogen-medium
+    harness: pi
+    model: google-ai-ultra/gemini-4-hydrogen
     effort: medium
   reviewer:
-    harness: agy
-    model: gemini-4-hydrogen-medium
+    harness: pi
+    model: google-ai-ultra/gemini-4-hydrogen
     effort: medium
   fixer:
-    harness: agy
-    model: gemini-4-hydrogen-medium
+    harness: pi
+    model: google-ai-ultra/gemini-4-hydrogen
     effort: medium
   splitter:
-    harness: agy
-    model: gemini-4-hydrogen-medium
+    harness: pi
+    model: google-ai-ultra/gemini-4-hydrogen
     effort: medium
