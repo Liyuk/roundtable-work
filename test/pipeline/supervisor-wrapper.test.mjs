@@ -667,6 +667,63 @@ test('parseSupervisorDirectives parses create directives and rejects invalid one
   ]);
 });
 
+test('parseSupervisorDirectives ignores nested directive fences inside JSON string bodies', () => {
+  const nestedBody = [
+    'Symptom details:',
+    '```solosteward-directives',
+    '{"actions":[{"type":"hold","reason":"inner"}]}',
+    '```',
+    'And also:',
+    '```roundtable-directives',
+    '[]',
+    '```',
+    'Trailing backslash\\',
+  ].join('\n');
+
+  const actions = parseSupervisorDirectives([
+    'Closing #1291, filing follow-up, and advancing.',
+    '```solosteward-directives',
+    JSON.stringify({
+      actions: [
+        { type: 'close', issue: 1291, reason: 'Resolved' },
+        {
+          type: 'create',
+          title: 'Handle nested directives fences',
+          body: nestedBody,
+          files: ['runtime/supervisor-directives.ts'],
+          acceptance: 'Outer directive block parses cleanly.',
+        },
+        { type: 'advance' },
+      ],
+    }),
+    '```',
+  ].join('\n'));
+
+  assert.deepEqual(actions, [
+    { type: 'close', issue: 1291, reason: 'Resolved' },
+    {
+      type: 'create',
+      title: 'Handle nested directives fences',
+      body: nestedBody,
+      files: ['runtime/supervisor-directives.ts'],
+      acceptance: 'Outer directive block parses cleanly.',
+    },
+    { type: 'advance' },
+  ]);
+
+  const withTrailingBrokenFence = parseSupervisorDirectives([
+    '```solosteward-directives',
+    JSON.stringify({ actions: [{ type: 'advance' }] }),
+    '```',
+    'Note with broken fence:',
+    '```solosteward-directives',
+    '{not valid json',
+    '```',
+  ].join('\n'));
+
+  assert.deepEqual(withTrailingBrokenFence, [{ type: 'advance' }]);
+});
+
 test('executeSupervisorActions creates standalone rt:go issues and enforces MAX_NEW_GO_PER_WAKE across create/split/promote', async () => {
   const home = mkdtempSync(join(tmpdir(), 'rt-sup-create-'));
   try {

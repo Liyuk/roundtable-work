@@ -81,24 +81,65 @@ export const DIRECTIVES = {
 } as const satisfies Record<SupervisorAction['type'], DirectiveMeta>;
 
 export function parseSupervisorDirectives(text: string): SupervisorAction[] {
-  const fence = /```(?:solosteward|roundtable)-directives\s*([\s\S]*?)```/g;
-  let body: string | null = null;
-  for (const match of text.matchAll(fence)) body = match[1] ?? null;
-  if (body == null) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return [];
+  const openFence = /```(?:solosteward|roundtable)-directives\s*/g;
+  let lastActions: SupervisorAction[] | null = null;
+  let minIndex = 0;
+
+  for (const match of text.matchAll(openFence)) {
+    const matchIndex = match.index ?? 0;
+    if (matchIndex < minIndex) continue;
+
+    const contentStart = matchIndex + match[0].length;
+    const closeIndex = findClosingFence(text, contentStart);
+    if (closeIndex < 0) continue;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text.slice(contentStart, closeIndex));
+    } catch {
+      continue;
+    }
+
+    const record = parsed && typeof parsed === 'object' ? parsed as { actions?: unknown } : null;
+    const raw = Array.isArray(parsed) ? parsed : record && Array.isArray(record.actions) ? record.actions : null;
+    if (!raw) continue;
+
+    const actions: SupervisorAction[] = [];
+    for (const item of raw) {
+      const action = normalizeAction(item);
+      if (action) actions.push(action);
+    }
+    lastActions = actions;
+    minIndex = closeIndex + 3;
   }
-  const record = parsed && typeof parsed === 'object' ? parsed as { actions?: unknown } : null;
-  const raw = Array.isArray(parsed) ? parsed : record && Array.isArray(record.actions) ? record.actions : [];
-  const actions: SupervisorAction[] = [];
-  for (const item of raw) {
-    const action = normalizeAction(item);
-    if (action) actions.push(action);
+
+  return lastActions ?? [];
+}
+
+function findClosingFence(text: string, start: number): number {
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (text.startsWith('```', i)) {
+      return i;
+    }
   }
-  return actions;
+  return -1;
 }
 
 function optionalTrimmedString(value: unknown): string | undefined {
