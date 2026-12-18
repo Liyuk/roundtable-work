@@ -176,7 +176,7 @@ test('deliverSupervisorWake includes Queue status when idleLanes > queuedRtGoCou
             name: 'fake',
             async runSession(opts) {
               prompts.push(opts.prompt);
-              return { ok: true, text: '```roundtable-directives\n{"actions":[{"type":"advance"}]}\n```', sessionId: 's1' };
+              return { ok: true, text: '```solosteward-directives\n{"actions":[{"type":"advance"}]}\n```', sessionId: 's1' };
             },
           },
         },
