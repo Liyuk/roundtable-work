@@ -82,7 +82,7 @@ test('supervisor rotates to a new conversation when context exceeds threshold an
           stdout: JSON.stringify({
             status: 'SUCCESS',
             conversation_id: 'agy-conv-1',
-            response: 'Turn 1 holding.\n```roundtable-directives\n{"actions":[{"type":"hold","reason":"ok"}]}\n```',
+            response: 'Turn 1 holding.\n```solosteward-directives\n{"actions":[{"type":"hold","reason":"ok"}]}\n```',
             usage: { input_tokens: 400, output_tokens: 100, cache_read_tokens: 500 },
           }),
         };
@@ -93,7 +93,7 @@ test('supervisor rotates to a new conversation when context exceeds threshold an
           stdout: JSON.stringify({
             status: 'SUCCESS',
             conversation_id: 'agy-conv-1',
-            response: 'Turn 2 advancing.\n```roundtable-directives\n{"actions":[{"type":"advance"}]}\n```',
+            response: 'Turn 2 advancing.\n```solosteward-directives\n{"actions":[{"type":"advance"}]}\n```',
             usage: { input_tokens: 500, output_tokens: 200, cache_read_tokens: 1_200 },
           }),
         };
@@ -103,7 +103,7 @@ test('supervisor rotates to a new conversation when context exceeds threshold an
         stdout: JSON.stringify({
           status: 'SUCCESS',
           conversation_id: 'agy-conv-2',
-          response: 'Turn 3 fresh conversation.\n```roundtable-directives\n{"actions":[{"type":"hold","reason":"seeded"}]}\n```',
+          response: 'Turn 3 fresh conversation.\n```solosteward-directives\n{"actions":[{"type":"hold","reason":"seeded"}]}\n```',
           usage: { input_tokens: 350, output_tokens: 80, cache_read_tokens: 0 },
         }),
       };
