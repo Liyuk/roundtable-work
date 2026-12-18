@@ -101,6 +101,26 @@ export function renderT2Prompt(armName) {
   throw new Error(`Unknown T2 arm: ${armName}`);
 }
 
+/**
+ * Separate `new file mode` sections from a git diff so `git apply -R` can
+ * revert PR #963 even if newly added files (e.g. tests) were edited later.
+ */
+function splitNewFileDiffs(patch) {
+  const sections = patch.split(/(?=^diff --git )/m);
+  const newFiles = [];
+  const remaining = [];
+  for (const section of sections) {
+    if (!section) continue;
+    const headerMatch = section.match(/^diff --git a\/.+ b\/(.+)\n/);
+    if (headerMatch && /^new file mode /m.test(section)) {
+      newFiles.push(headerMatch[1]);
+    } else {
+      remaining.push(section);
+    }
+  }
+  return { newFiles, remainingPatch: remaining.join('') };
+}
+
 export async function buildT1Base(destDir, prCommit) {
   const tracked = git(REPO_ROOT, ['ls-files', '-z']).split('\0').filter(Boolean);
   for (const rel of tracked) {
@@ -111,10 +131,16 @@ export async function buildT1Base(destDir, prCommit) {
   }
 
   const prPatch = await loadPrPatch(prCommit);
+  const { newFiles, remainingPatch } = splitNewFileDiffs(prPatch);
+  for (const rel of newFiles) {
+    await rm(join(destDir, rel), { force: true });
+  }
   git(destDir, ['init', '-b', 'main']);
   git(destDir, ['config', 'user.email', 'ablation@roundtable.local']);
   git(destDir, ['config', 'user.name', 'Prose Ablation']);
-  git(destDir, ['apply', '-R'], prPatch);
+  if (remainingPatch.trim()) {
+    git(destDir, ['apply', '-R'], remainingPatch);
+  }
   git(destDir, ['add', '-A']);
   git(destDir, ['commit', '-m', 'base: snapshot with PR #963 reverted']);
 }
